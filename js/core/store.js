@@ -7,6 +7,7 @@
  */
 
 import { DISTRICT_BY_ID } from '../data/config.js';
+import { addMoney } from './economy.js';
 import {
   STORE_CATEGORIES,
   STORE_PACKAGES,
@@ -86,6 +87,27 @@ export function storeDistrictLocked(state, entry) {
 
 export function storeBalance(state, currency) {
   return state?.wallets?.[currency]?.balance ?? 0;
+}
+
+/**
+ * Beta-only switch: simulated purchases credit the package total so the reward
+ * path can be tested. Set to false (and use completeStorePurchase) before the
+ * store takes real money.
+ */
+export const BETA_GRANT_STORE_PURCHASES = true;
+
+/**
+ * Credit one package's base + bonus to the wallet that pays for its category.
+ * Only the wallet changes: the catalog, prices and package totals stay as
+ * authored. Callers save and repaint; this function never renders or persists.
+ */
+export function grantStorePackage(state, packageId) {
+  const entry = storePackage(packageId);
+  if (!entry) return { ok: false, reason: 'unknown-package' };
+  const total = packageTotal(entry);
+  if (total <= 0) return { ok: false, reason: 'empty-package', package: entry };
+  addMoney(state, entry.category, total);
+  return { ok: true, package: entry, currency: entry.category, total };
 }
 
 /** Pre-flight for the confirmation dialog. Read-only. */

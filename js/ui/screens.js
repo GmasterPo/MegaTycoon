@@ -1043,7 +1043,7 @@ export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId
     <button type="button" class="btn ghost tiny" data-action="restorePurchases">Restore purchases</button>
   </div>
 
-  <p class="store-legal">Prototype storefront · every price is a placeholder · no payment provider, app store or API is connected · confirming a purchase never charges money or awards currency. A future Gem-to-currency exchange is a separate mechanic and is not active.</p>`;
+  <p class="store-legal">Beta storefront · prices are placeholders until the Play listing is live · purchases are simulated, never charge money, and credit their package total so the reward path can be tested. A future Gem-to-currency exchange is a separate mechanic and is not active.</p>`;
 }
 
 /* --------------------------------------------------------- services */

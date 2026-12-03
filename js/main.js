@@ -1607,14 +1607,26 @@ async function initBilling() {
   }
 }
 
-/** Provider success -> the existing bundle reward + save path. */
-function handlePurchaseSuccess({ sku } = {}) {
-  const result = Store.completeStorePurchase(game.state, sku);
+/** Provider success -> beta reward grant + save state. */
+function handlePurchaseSuccess({ sku, transactionId } = {}) {
   game.storePending = null;
   game.storePurchasing = false;
+  if (!Store.BETA_GRANT_STORE_PURCHASES) {
+    const refused = Store.completeStorePurchase(game.state, sku);
+    safeSave();
+    if (refused?.package) openModal(UI.modalStoreUnavailable(refused.package.id));
+    refresh(true);
+    return;
+  }
+  const result = Store.grantStorePackage(game.state, sku);
+  if (!result.ok) {
+    toast('Purchase completed, but that pack could not be credited.', 'bad');
+    refresh(true);
+    return;
+  }
+  const meta = CURRENCIES[result.currency] ?? CURRENCIES.gems;
   safeSave();
-  if (result?.package) openModal(UI.modalStoreUnavailable(result.package.id));
-  else toast('Purchase completed.', 'good');
+  toast(`+${result.total.toLocaleString('en-US')} ${meta.name} added · ${transactionId ?? sku}`, 'gold');
   refresh(true);
 }
 
