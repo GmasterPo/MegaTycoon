@@ -117,7 +117,7 @@ const SCENERY = (() => {
     return true;
   };
   const items = [];
-  for (let guard = 0; items.length < 240 && guard < 8000; guard += 1) {
+  for (let guard = 0; items.length < 400 && guard < 12000; guard += 1) {
     const x = 24 + rand() * (WORLD.w - 48);
     const y = 24 + rand() * (WORLD.h - 48);
     if (!clear(x, y, 22)) continue;
