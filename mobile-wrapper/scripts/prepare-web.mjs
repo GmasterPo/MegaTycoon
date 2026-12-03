@@ -22,6 +22,19 @@ const EXCLUDED = new Set(['server', 'tests', 'freebuff-sites-build', 'mobile-wra
 // The offline beta codes live here so the browser keeps the server-only table.
 const NATIVE_MODULES = [{ from: 'native/nativeCodes.js', to: 'js/net/nativeCodes.js' }];
 
+// The APK is signed with this committed debug key. Google Sign-In only accepts
+// the SHA-1 registered for the package, so a missing key (every build silently
+// signing with a fresh one) must fail here, not ship an APK Google rejects.
+const KEYSTORE = path.join(wrapperDir, 'android', 'debug.keystore');
+try {
+  const info = await stat(KEYSTORE);
+  if (!info.size) throw new Error('empty keystore');
+} catch {
+  throw new Error(
+    'prepare-web: mobile-wrapper/android/debug.keystore is missing; the APK would be signed with a new key and Google Sign-In would reject its SHA-1',
+  );
+}
+
 await rm(target, { recursive: true, force: true });
 await mkdir(target, { recursive: true });
 

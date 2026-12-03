@@ -75,6 +75,7 @@ const game = {
   cloudPending: false,
   cloudTimer: null,
   cloudConfig: null,
+  accountBusy: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -709,9 +710,81 @@ function showOffline(report) {
 
 /* --------------------------------------------------------------- actions */
 
+/** Plain explanations for every native Google Sign-In failure. */
+const GOOGLE_ERRORS = {
+  'not-native': 'Google Sign-In only works in the Android app',
+  'google-no-id-token': 'Google did not return an ID token',
+  'google-failed': 'Google Sign-In failed — nothing was changed',
+  'cancelled': '',
+  'already-linked': 'That Google account is already linked to another player',
+  'linking-disabled': 'Enable manual linking in the Supabase Auth settings first',
+  'sign-in-disabled': 'The Google provider is disabled in Supabase Auth',
+  'no-session': 'The cloud session could not be created',
+};
+
+const googleMessage = (result) => GOOGLE_ERRORS[result?.reason] ?? 'Cloud sign-in failed — nothing was changed';
+
 const actions = {
   toggleObjective() {
     game.objectiveOpen = !game.objectiveOpen;
+    refresh(true);
+  },
+  async linkGoogle() {
+    if (game.accountBusy) return;
+    game.accountBusy = true;
+    refresh(true);
+    let result;
+    try {
+      result = await Net.linkGoogleAccount();
+    } catch {
+      result = { ok: false, reason: 'google-failed' };
+    } finally {
+      game.accountBusy = false;
+    }
+    if (!result.ok) {
+      const message = googleMessage(result);
+      if (message) toast(message, 'bad');
+      refresh(true);
+      return;
+    }
+    await Net.refreshAccountStatus();
+    // Same player, so the current progress is pushed to the linked account.
+    const synced = await flushCloudSave();
+    toast(
+      synced
+        ? `Google linked — progress backed up as ${result.status?.email ?? 'your Google account'}`
+        : 'Google linked — this account now owns the cloud save',
+      'good',
+    );
+    refresh(true);
+  },
+  async recoverGoogle() {
+    if (game.accountBusy) return;
+    game.accountBusy = true;
+    refresh(true);
+    let result;
+    try {
+      result = await Net.recoverGoogleAccount();
+    } catch {
+      result = { ok: false, reason: 'google-failed' };
+    } finally {
+      game.accountBusy = false;
+    }
+    if (!result.ok) {
+      const message = googleMessage(result);
+      if (message) toast(message, 'bad');
+      refresh(true);
+      return;
+    }
+    await Net.refreshAccountStatus();
+    if (result.save) {
+      // The account's save wins over a stale local one after a reinstall.
+      adoptSave(result.save, `Progress recovered from ${result.status?.email ?? 'Google'}`, game.revision);
+      game.lastTick = Date.now();
+      await flushCloudSave();
+    } else {
+      toast(`Signed in as ${result.status?.email ?? 'Google'} — no cloud save is stored yet`, 'warn');
+    }
     refresh(true);
   },
   nav(el) {
@@ -1894,6 +1967,9 @@ async function start() {
   Net.fetchGameConfig()
     .then((config) => { game.cloudConfig = config; })
     .catch(() => { game.cloudConfig = {}; });
+  // Refresh the cached account state for the Account card. It reuses the
+  // session the cloud save already signed in, and never blocks the boot.
+  Net.refreshAccountStatus().catch(() => null);
   bindEvents();
   if (window.innerWidth < 720) game.cityMap.focusDistrict(game.state.currentDistrictId);
   else game.cityMap.overview();

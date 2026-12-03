@@ -651,6 +651,241 @@ export async function recordPurchase(transactionId, productId) {
   return { online: true, ok: true };
 }
 
+/* ------------------------------------------------------ Google accounts */
+
+/**
+ * Native Google Sign-In, linked to the anonymous Supabase player.
+ *
+ * New players keep the silent anonymous sign-in above: no dialog, no account.
+ * Linking is opt-in, and Supabase links the Google identity to the *existing*
+ * anonymous user, so `user_id` never changes and the rows in `player_saves`
+ * and `purchases` stay attached to this player.
+ *
+ * The ID token comes from the Capacitor plugin through the injected global,
+ * never from an imported module: `js/` stays dependency-free and a browser
+ * reports `not-native` instead of failing to load.
+ */
+export const GOOGLE_WEB_CLIENT_ID = '806547347284-btsaa3a6atf95dkuvg0qr7mu9svgsprd.apps.googleusercontent.com';
+
+let accountCache = { isAnonymous: true, email: null, userId: null };
+let accountPromise = null;
+let googleInit = null;
+
+/** The last known account state for rendering: never waits on the network. */
+export function accountStatus() {
+  const session = readSession();
+  return {
+    isAnonymous: accountCache.isAnonymous,
+    email: accountCache.email,
+    userId: accountCache.userId ?? session?.userId ?? null,
+  };
+}
+
+function socialLogin() {
+  try {
+    const plugins = globalThis.Capacitor?.Plugins ?? null;
+    return plugins?.SocialLogin ?? plugins?.SocialLoginPlugin ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `SocialLogin.login({ provider: 'google' })` resolves to
+ * `{ result: { idToken, accessToken: { token } | null, profile } }` on Android
+ * (Credential Manager). The plugin is initialized once, lazily; a failed
+ * initialization is retried on the next attempt instead of being cached.
+ */
+async function googleTokens() {
+  const plugin = socialLogin();
+  if (!plugin || typeof plugin.login !== 'function') throw new Error('google-not-native');
+  if (!googleInit) {
+    googleInit = Promise.resolve(
+      plugin.initialize({ google: { webClientId: GOOGLE_WEB_CLIENT_ID } }),
+    ).catch((error) => {
+      googleInit = null;
+      throw error;
+    });
+  }
+  await googleInit;
+  const response = await plugin.login({ provider: 'google' });
+  const result = response?.result ?? response ?? {};
+  const idToken = typeof result.idToken === 'string' ? result.idToken : null;
+  if (!idToken) throw new Error('google-no-id-token');
+  const accessToken = typeof result.accessToken === 'string'
+    ? result.accessToken
+    : typeof result.accessToken?.token === 'string' ? result.accessToken.token : null;
+  return { idToken, accessToken };
+}
+
+/** A native failure, classified so the UI can explain it plainly. */
+function googleFailure(error) {
+  const message = String(error?.message ?? error ?? '').toLowerCase();
+  console.error('Google sign-in error:', error);
+  if (message.includes('cancel')) return { ok: false, reason: 'cancelled', error };
+  if (message.includes('not-native') || message.includes('unimplemented') || message.includes('not implemented')) {
+    return { ok: false, reason: 'not-native', error };
+  }
+  if (message.includes('no-id-token') || message.includes('idtoken')) {
+    return { ok: false, reason: 'google-no-id-token', error };
+  }
+  return { ok: false, reason: 'google-failed', error };
+}
+
+async function fetchAccount() {
+  let session;
+  try {
+    session = await authReady();
+  } catch (error) {
+    return { ...authFailure(error), isAnonymous: true, email: null, userId: null };
+  }
+  const { response, body } = await cloudFetch(`${AUTH_URL}/user`, { headers: restHeaders(session) });
+  if (!response.ok) {
+    console.error('Supabase account error:', errorFrom('account', response.status, body));
+    return { ...accountStatus(), ok: false, reason: `account-${response.status}` };
+  }
+  accountCache = {
+    isAnonymous: body?.is_anonymous === true || !body?.email,
+    email: typeof body?.email === 'string' && body.email ? body.email : null,
+    userId: body?.id ?? session.userId,
+  };
+  return { ...accountCache, online: true, ok: true };
+}
+
+/**
+ * Refresh the cached account state (`{ isAnonymous, email, userId }`). Shared
+ * by concurrent callers, and never fatal to the game.
+ */
+export async function refreshAccountStatus() {
+  if (accountPromise) return accountPromise;
+  accountPromise = fetchAccount().finally(() => {
+    accountPromise = null;
+  });
+  return accountPromise;
+}
+
+/**
+ * Link Google to the active anonymous player: the same `user_id`, so the
+ * existing `player_saves` row and purchases stay this player's. Both tokens go
+ * to the same `/token?grant_type=id_token` endpoint `linkIdentity({ token })`
+ * uses, with `link_identity: true`, so no browser redirect is needed.
+ * Requires "Manual Linking" in the Supabase Auth settings.
+ */
+export async function linkGoogleAccount() {
+  let session;
+  try {
+    session = await authReady();
+  } catch (error) {
+    return authFailure(error);
+  }
+  if (!isJwt(session?.accessToken) || !session.userId) {
+    return authFailure(new Error('no-session'));
+  }
+
+  let tokens;
+  try {
+    tokens = await googleTokens();
+  } catch (error) {
+    return googleFailure(error);
+  }
+
+  let response;
+  let body;
+  try {
+    ({ response, body } = await cloudFetch(`${AUTH_URL}/token?grant_type=id_token`, {
+      method: 'POST',
+      headers: { ...restHeaders(session) },
+      body: JSON.stringify({
+        provider: 'google',
+        id_token: tokens.idToken,
+        access_token: tokens.accessToken ?? undefined,
+        link_identity: true,
+      }),
+    }));
+  } catch (error) {
+    return { ok: false, reason: reasonOf(cloudError('link', error)) };
+  }
+
+  if (!response.ok) {
+    const message = String(body?.msg ?? body?.message ?? body?.error_description ?? '').toLowerCase();
+    console.error('Supabase link error:', errorFrom('link', response.status, body));
+    if (String(body?.code ?? '') === 'identity_already_exists' || message.includes('already')) {
+      return { ok: false, reason: 'already-linked', body };
+    }
+    if (message.includes('manual linking') || message.includes('manual_linking')) {
+      return { ok: false, reason: 'linking-disabled', body };
+    }
+    return { ok: false, reason: reasonOf(errorFrom('link', response.status, body)), body };
+  }
+
+  // Supabase links the identity to the signed-in user: the player id must not
+  // move, or the cloud save and purchases would be left behind.
+  const linked = keepSession(body, session.userId);
+  if (linked.userId !== session.userId) {
+    console.error('Supabase link changed the player id:', {
+      before: session.userId,
+      after: linked.userId,
+    });
+  }
+  await refreshAccountStatus();
+  return { ok: true, userId: linked.userId, status: accountStatus() };
+}
+
+/**
+ * Recover on a reinstall or a new device: sign in with Google, then pull that
+ * account's `player_saves` row so the caller can replace a stale local save.
+ * A Google identity that was never linked signs in as a new, empty player.
+ */
+export async function recoverGoogleAccount() {
+  let tokens;
+  try {
+    tokens = await googleTokens();
+  } catch (error) {
+    return googleFailure(error);
+  }
+
+  let response;
+  let body;
+  try {
+    ({ response, body } = await cloudFetch(`${AUTH_URL}/token?grant_type=id_token`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        provider: 'google',
+        id_token: tokens.idToken,
+        access_token: tokens.accessToken ?? undefined,
+      }),
+    }));
+  } catch (error) {
+    return { ok: false, reason: reasonOf(cloudError('recover', error)) };
+  }
+
+  if (!response.ok) {
+    const message = String(body?.msg ?? body?.message ?? body?.error_description ?? '').toLowerCase();
+    console.error('Supabase recover error:', errorFrom('recover', response.status, body));
+    if (message.includes('provider is not enabled') || message.includes('disabled')) {
+      return { ok: false, reason: 'sign-in-disabled', body };
+    }
+    return { ok: false, reason: reasonOf(errorFrom('recover', response.status, body)), body };
+  }
+
+  let session;
+  try {
+    session = keepSession(body);
+  } catch (error) {
+    return authFailure(error);
+  }
+  await refreshAccountStatus();
+
+  const cloud = await loadFromCloud({ localSave: null, localUpdatedAt: 0 });
+  if (cloud.save) {
+    return { ok: true, save: cloud.save, updatedAt: cloud.updatedAt ?? 0, userId: session.userId, status: accountStatus() };
+  }
+  // No row yet (never linked, or a new Google player): the local save is
+  // uploaded on the next save, so nothing is silently lost.
+  return { ok: true, save: null, updatedAt: 0, userId: session.userId, status: accountStatus() };
+}
+
 /** Last-chance save when the page is being hidden or closed. */
 export function beaconSave(save, revision) {
   if (!navigator.sendBeacon) return false;

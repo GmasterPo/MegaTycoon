@@ -69,6 +69,15 @@ jobs:
           echo "Debug APK signing certificate (copy the SHA-1 into Google Cloud Console):"
           keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Verify the APK matches the committed debug key
+        working-directory: mobile-wrapper/android
+        run: |
+          apk_sha=$(keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk | sed -n 's/.*SHA1: //p' | tr -d ' ')
+          key_sha=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | sed -n 's/.*SHA1: //p' | tr -d ' ')
+          echo "APK SHA-1: $apk_sha"
+          echo "Key SHA-1: $key_sha"
+          test -n "$apk_sha" && test "$apk_sha" = "$key_sha"
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:

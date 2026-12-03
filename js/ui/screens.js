@@ -42,6 +42,7 @@ import {
   workerRarity,
 } from '../core/workers.js';
 import { STORAGE } from '../core/state.js';
+import { accountStatus } from '../net/server.js';
 import { CITY_BY_ID } from '../data/world.js';
 import { STORE_CATEGORIES } from '../data/store.js';
 import { BOOST_TIERS, STACKING_NOTE, TIME_SKIPS, VIP, VP } from '../data/vip.js';
@@ -1317,6 +1318,7 @@ export function modalVp(state, businessId) {
 /* -------------------------------------------------------------- settings */
 
 export function settingsScreen(state) {
+  const account = accountStatus();
   const saved = STORAGE.get(GAME.saveKey);
   const savedAt = state.lastSeenAt ? new Date(state.lastSeenAt).toLocaleString() : '—';
   const alerts = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
@@ -1339,6 +1341,22 @@ export function settingsScreen(state) {
         <button type="button" class="btn primary" data-action="redeemCode">Redeem</button>
       </div>
       <p class="muted small">Enter a code to apply it.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Account</h3><span class="muted">${account.isAnonymous ? 'Guest' : 'Google'}</span></div>
+      <div class="kv">
+        <span>Status</span><strong>${account.isAnonymous ? 'Guest · anonymous player' : 'Linked to Google'}</strong>
+        <span>Google</span><strong>${account.email ? esc(account.email) : '—'}</strong>
+        <span>Player ID</span><strong>${account.userId ? `${esc(String(account.userId).slice(0, 8))}…` : 'not signed in'}</strong>
+      </div>
+      <div class="panel-actions">
+        ${account.isAnonymous ? '<button type="button" class="btn primary" data-action="linkGoogle">Link Google Account (Back Up Progress)</button>' : ''}
+        <button type="button" class="btn ghost" data-action="recoverGoogle">Sign In / Recover Save</button>
+      </div>
+      <p class="muted small">${account.isAnonymous
+        ? 'Link Google to keep this empire: the guest progress is backed up to that account and restored after a reinstall or a new phone.'
+        : 'Signed in. Reinstalling or switching devices? Use Sign In / Recover Save to pull the cloud save stored on this account.'}</p>
     </div>
 
     <div class="card">

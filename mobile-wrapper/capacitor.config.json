@@ -1,5 +1,12 @@
 {
   "appId": "com.megacity.tycoon",
   "appName": "Mega City Tycoon",
-  "webDir": "www"
+  "webDir": "www",
+  "plugins": {
+    "SocialLogin": {
+      "google": {
+        "webClientId": "806547347284-btsaa3a6atf95dkuvg0qr7mu9svgsprd.apps.googleusercontent.com"
+      }
+    }
+  }
 }
