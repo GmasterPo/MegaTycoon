@@ -374,12 +374,12 @@ function queueCloudSave() {
  * pause/background are the moments where a frozen app would drop the timer.
  */
 function flushCloudSave() {
-  if (!game.state || game.serverOnline) return;
+  if (!game.state || game.serverOnline) return Promise.resolve(false);
   if (game.cloudTimer) {
     globalThis.clearTimeout(game.cloudTimer);
     game.cloudTimer = null;
   }
-  void pushCloudSave();
+  return pushCloudSave();
 }
 
 async function pushCloudSave() {
@@ -1504,9 +1504,14 @@ const actions = {
     safeSave();
     refresh(true);
   },
-  saveNow() {
+  async saveNow() {
     safeSave();
-    toast('Game saved', 'good');
+    // The button saves locally and then writes to Supabase itself, awaited, so
+    // a tap is a real cloud request and the result is reported honestly.
+    const synced = await flushCloudSave();
+    if (synced) toast('Game saved · cloud backup synced', 'good');
+    else if (game.serverOnline) toast('Game saved', 'good');
+    else if (game.state) toast('Saved on this device — the cloud write failed', 'warn');
     refresh(true);
   },
   exportSave() {
@@ -1607,9 +1612,12 @@ function gameTick() {
   updateAppBadge();
 }
 
-function autosave() {
+async function autosave() {
   if (!game.state) return;
   safeSave();
+  // Awaited: the periodic auto-save is a real Supabase write, not just the 3s
+  // debounce that a frozen Android page can drop before it ever fires.
+  await flushCloudSave();
 }
 
 function loop(frameTime) {

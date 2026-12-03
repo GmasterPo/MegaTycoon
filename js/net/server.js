@@ -31,7 +31,7 @@ async function request(path, options = {}) {
     } catch {
       body = null;
     }
-    return { online: true, status: response.status, body };
+    return { online: true, json: body !== null, status: response.status, body };
   } catch {
     return { online: false, status: 0, body: null };
   } finally {
@@ -39,9 +39,19 @@ async function request(path, options = {}) {
   }
 }
 
+/**
+ * Only the real game API answers with JSON. The Capacitor WebView answers its
+ * own paths itself (index.html or 404), so a resolved fetch alone must never
+ * be mistaken for a game server: with `serverOnline` true, main.js skips
+ * Supabase entirely and the cloud save is never written.
+ */
+function isApiResponse(result) {
+  return result.online && result.json && Boolean(result.body) && typeof result.body === 'object';
+}
+
 export async function loadSave() {
   const result = await request('/api/save');
-  if (!result.online) return { online: false, save: null, revision: 0 };
+  if (!isApiResponse(result)) return { online: false, save: null, revision: 0 };
   return {
     online: true,
     save: result.body?.save ?? null,
@@ -56,6 +66,11 @@ export async function pushSave(save, revision) {
     body: JSON.stringify(save),
   });
   if (!result.online) return { online: false };
+  // A 404/405/501 (or any non-JSON reply) is the WebView answering its own
+  // asset path, not the game server: report offline so main.js uses Supabase.
+  if (!result.json || result.status === 404 || result.status === 405 || result.status === 501) {
+    return { online: false };
+  }
   if (result.status === 409) {
     return {
       online: true,
@@ -165,7 +180,12 @@ const SESSION_SKEW_MS = 5 * 60 * 1000;
 
 let sessionPromise = null;
 
-const isOffline = () => {
+/**
+ * A hint for the log only, never a gate. Android's WebView reports
+ * `navigator.onLine === false` when the manifest lacks ACCESS_NETWORK_STATE,
+ * which used to make every cloud call return before any request was sent.
+ */
+const reportsOffline = () => {
   try {
     return typeof navigator !== 'undefined' && navigator.onLine === false;
   } catch {
@@ -458,7 +478,7 @@ async function restCall(label, path, { method = 'GET', prefer = null, body = nul
  */
 export async function saveToCloud(saveData) {
   if (!saveData || typeof saveData !== 'object') return { online: false, ok: false, reason: 'no-save' };
-  if (isOffline()) return { online: false, ok: false, reason: 'offline' };
+  if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
 
   // The session is awaited and checked before the upsert, exactly as
   // `recordPurchase` does: both call `restCall`, so both send the same
@@ -512,9 +532,7 @@ export async function saveToCloud(saveData) {
  * caller replaces a stale local save without ever discarding fresher progress.
  */
 export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {}) {
-  if (isOffline()) {
-    return { online: false, ok: false, save: null, newer: false, reason: 'offline' };
-  }
+  if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
 
   // The session is awaited and checked before this query is built, so the read
   // always carries this player's authenticated JWT and `user_id`.
@@ -577,7 +595,7 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
  */
 export async function fetchGameConfig(fallback = {}) {
   const config = fallback && typeof fallback === 'object' ? { ...fallback } : {};
-  if (isOffline()) return config;
+  if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
 
   // Authenticated first, like every other cloud call.
   const { response, body, error, auth } = await restCall(
@@ -607,7 +625,7 @@ export async function recordPurchase(transactionId, productId) {
   const id = String(transactionId ?? '').trim();
   const product = String(productId ?? '').trim();
   if (!id || !product) return { online: false, ok: false, reason: 'invalid-purchase' };
-  if (isOffline()) return { online: false, ok: false, reason: 'offline' };
+  if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
 
   // Authenticated first, keyed to that player: the unique `transaction_id`
   // keeps replays, restores and retries from logging the same sale twice.
