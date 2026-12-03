@@ -178,7 +178,7 @@ const reasonOf = (error) => {
   return String(error.message ?? error);
 };
 
-/** Retry the anonymous sign-in at most once a minute while it keeps failing. */
+/** A failed anonymous sign-in: reported, never fatal to the game. */
 const authFailure = (error) => {
   console.error('Supabase auth error:', error);
   return { online: false, ok: false, reason: reasonOf(error) };
@@ -306,22 +306,100 @@ async function refreshSession(session) {
   return keepSession(body, session.userId);
 }
 
-/** The stored session, refreshed when it is about to expire. */
-function ensureSession() {
+/**
+ * The one authentication promise every cloud call awaits.
+ *
+ * A stored session is reused until it is about to expire; otherwise the single
+ * in-flight sign-in/refresh is shared, so two saves can never start two
+ * sign-ins and no request is ever built before a JWT exists.
+ */
+function authReady() {
   const stored = readSession();
   if (stored && stored.expiresAt - SESSION_SKEW_MS > Date.now()) return Promise.resolve(stored);
-  if (!sessionPromise) {
-    sessionPromise = (stored ? refreshSession(stored) : signInAnonymously())
-      .then((session) => {
-        sessionPromise = null;
-        return session;
-      })
-      .catch((error) => {
-        sessionPromise = null;
-        throw error;
-      });
-  }
+  return startAuth(stored);
+}
+
+/** Start (or join) the sign-in/refresh, and never cache a failed one. */
+function startAuth(stored) {
+  if (sessionPromise) return sessionPromise;
+  sessionPromise = (stored ? refreshSession(stored) : signInAnonymously())
+    .then((session) => {
+      sessionPromise = null;
+      return session;
+    })
+    .catch((error) => {
+      sessionPromise = null;
+      throw error;
+    });
   return sessionPromise;
+}
+
+/**
+ * Replace a JWT that Supabase rejected, shared by every caller that hit the
+ * same 401: the first recovery signs in again, the others reuse the token it
+ * stored instead of creating another anonymous player.
+ */
+function reauthorize(rejectedToken) {
+  const stored = readSession();
+  if (
+    stored &&
+    stored.accessToken !== rejectedToken &&
+    stored.expiresAt - SESSION_SKEW_MS > Date.now()
+  ) {
+    return Promise.resolve(stored);
+  }
+  if (stored && stored.accessToken === rejectedToken) writeSession(null);
+  return startAuth(stored?.refreshToken ? stored : null);
+}
+
+/**
+ * One REST call that is always authenticated: `authReady()` is awaited before
+ * the URL or body is built, so no request can carry a missing JWT. A 401 (an
+ * expired, revoked or clock-skewed token) signs in again once and replays the
+ * same call, which closes the race between a refresh and a save.
+ */
+async function restCall(label, path, { method = 'GET', prefer = null, body = null } = {}) {
+  const send = (session) => {
+    const headers = authHeaders(session.accessToken);
+    if (prefer) headers.Prefer = prefer;
+    return cloudFetch(typeof path === 'function' ? path(session) : path, {
+      method,
+      headers,
+      body: typeof body === 'function' ? JSON.stringify(body(session)) : undefined,
+    });
+  };
+
+  let session;
+  try {
+    session = await authReady();
+  } catch (error) {
+    return { auth: true, error };
+  }
+
+  try {
+    let result = await send(session);
+    if (result.response.status === 401) {
+      console.error(`Supabase ${label} rejected the token:`, {
+        status: result.response.status,
+        body: result.body,
+      });
+      try {
+        session = await reauthorize(session.accessToken);
+      } catch (error) {
+        return { auth: true, error };
+      }
+      result = await send(session);
+      if (result.response.status === 401) {
+        console.error(`Supabase ${label} is still unauthorized after signing in again:`, {
+          status: result.response.status,
+          body: result.body,
+        });
+      }
+    }
+    return { ...result, session };
+  } catch (error) {
+    return { error };
+  }
 }
 
 /**
@@ -333,40 +411,37 @@ export async function saveToCloud(saveData) {
   if (!saveData || typeof saveData !== 'object') return { online: false, ok: false, reason: 'no-save' };
   if (isOffline()) return { online: false, ok: false, reason: 'offline' };
 
-  let session;
-  try {
-    session = await ensureSession();
-  } catch (error) {
-    return authFailure(error);
-  }
-
   const updatedAt = new Date().toISOString();
-  try {
-    const { response, body } = await cloudFetch(`${REST_URL}/player_saves?on_conflict=user_id`, {
+  // `restCall` awaits the anonymous session first, so the upsert below always
+  // runs with an authenticated JWT and the payload carries that player's id.
+  const { response, body, session, error, auth } = await restCall(
+    'player_saves',
+    `${REST_URL}/player_saves?on_conflict=user_id`,
+    {
       method: 'POST',
-      headers: {
-        ...authHeaders(session.accessToken),
-        Prefer: 'resolution=merge-duplicates,return=minimal',
-      },
-      body: JSON.stringify({
+      prefer: 'resolution=merge-duplicates,return=minimal',
+      body: (session) => ({
         user_id: session.userId,
         save_data: saveData,
         updated_at: updatedAt,
       }),
-    });
-    if (!response.ok) {
-      const error = new Error(body?.message ?? body?.msg ?? `player_saves-${response.status}`);
-      error.code = body?.code ?? `HTTP ${response.status}`;
-      error.details = body?.details ?? null;
-      error.hint = body?.hint ?? null;
-      console.error('Supabase player_saves error:', error, { status: response.status, body });
-      return { online: true, ok: false, reason: reasonOf(error) };
-    }
-    return { online: true, ok: true, updatedAt, userId: session.userId };
-  } catch (error) {
+    },
+  );
+
+  if (auth) return authFailure(error);
+  if (error) {
     console.error('Supabase player_saves error:', error);
-    return { online: true, ok: false, reason: reasonOf(error) };
+    return { online: false, ok: false, reason: reasonOf(error) };
   }
+  if (!response.ok) {
+    const failure = new Error(body?.message ?? body?.msg ?? `player_saves-${response.status}`);
+    failure.code = body?.code ?? `HTTP ${response.status}`;
+    failure.details = body?.details ?? null;
+    failure.hint = body?.hint ?? null;
+    console.error('Supabase player_saves error:', failure, { status: response.status, body });
+    return { online: true, ok: false, reason: reasonOf(failure) };
+  }
+  return { online: true, ok: true, updatedAt, userId: session.userId };
 }
 
 /**
@@ -380,58 +455,48 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
     return { online: false, ok: false, save: null, newer: false, reason: 'offline' };
   }
 
-  let session;
-  try {
-    session = await ensureSession();
-  } catch (error) {
-    return { ...authFailure(error), save: null, newer: false };
-  }
-
-  try {
-    const query = 'select=save_data,updated_at'
+  // `restCall` awaits the anonymous session before this query is built, so the
+  // read always carries a valid JWT and this player's `user_id`.
+  const { response, body, session, error, auth } = await restCall(
+    'player_saves',
+    (session) => `${REST_URL}/player_saves?select=save_data,updated_at`
       + `&user_id=eq.${encodeURIComponent(session.userId)}`
-      + '&order=updated_at.desc&limit=1';
-    const { response, body } = await cloudFetch(`${REST_URL}/player_saves?${query}`, {
-      headers: authHeaders(session.accessToken),
-    });
-    if (!response.ok) {
-      return {
-        online: true,
-        ok: false,
-        save: null,
-        newer: false,
-        reason: reasonOf(errorFrom('player_saves', response.status, body)),
-      };
-    }
+      + '&order=updated_at.desc&limit=1',
+  );
 
-    const row = Array.isArray(body) ? body[0] : null;
-    if (!row?.save_data) {
-      return { online: true, ok: true, save: null, newer: false, updatedAt: 0, userId: session.userId };
-    }
-
-    const updatedAt = timestampOf(row.updated_at);
-    const localAt = Math.max(
-      timestampOf(localUpdatedAt),
-      timestampOf(localSave?.lastSeenAt ?? localSave?.lastTickAt),
-    );
-    return {
-      online: true,
-      ok: true,
-      save: row.save_data,
-      updatedAt,
-      localUpdatedAt: localAt,
-      userId: session.userId,
-      newer: updatedAt > localAt,
-    };
-  } catch (error) {
+  if (auth) return { ...authFailure(error), save: null, newer: false };
+  if (error) {
+    return { online: false, ok: false, save: null, newer: false, reason: reasonOf(error) };
+  }
+  if (!response.ok) {
     return {
       online: true,
       ok: false,
       save: null,
       newer: false,
-      reason: reasonOf(cloudError('player_saves', error)),
+      reason: reasonOf(errorFrom('player_saves', response.status, body)),
     };
   }
+
+  const row = Array.isArray(body) ? body[0] : null;
+  if (!row?.save_data) {
+    return { online: true, ok: true, save: null, newer: false, updatedAt: 0, userId: session.userId };
+  }
+
+  const updatedAt = timestampOf(row.updated_at);
+  const localAt = Math.max(
+    timestampOf(localUpdatedAt),
+    timestampOf(localSave?.lastSeenAt ?? localSave?.lastTickAt),
+  );
+  return {
+    online: true,
+    ok: true,
+    save: row.save_data,
+    updatedAt,
+    localUpdatedAt: localAt,
+    userId: session.userId,
+    newer: updatedAt > localAt,
+  };
 }
 
 /**
@@ -442,28 +507,22 @@ export async function fetchGameConfig(fallback = {}) {
   const config = fallback && typeof fallback === 'object' ? { ...fallback } : {};
   if (isOffline()) return config;
 
-  let session;
-  try {
-    session = await ensureSession();
-  } catch (error) {
+  // Authenticated first, like every other cloud call.
+  const { response, body, error, auth } = await restCall(
+    'game_config',
+    `${REST_URL}/game_config?select=key,value`,
+  );
+  if (auth || error) {
     console.error('Supabase game_config error:', error);
     return config;
   }
-
-  try {
-    const { response, body } = await cloudFetch(`${REST_URL}/game_config?select=key,value`, {
-      headers: authHeaders(session.accessToken),
-    });
-    if (!response.ok) {
-      console.error('Supabase game_config error:', errorFrom('game_config', response.status, body));
-      return config;
-    }
-    for (const row of Array.isArray(body) ? body : []) {
-      if (!row || typeof row.key !== 'string' || !row.key) continue;
-      config[row.key] = row.value;
-    }
-  } catch (error) {
-    console.error('Supabase game_config error:', error);
+  if (!response.ok) {
+    console.error('Supabase game_config error:', errorFrom('game_config', response.status, body));
+    return config;
+  }
+  for (const row of Array.isArray(body) ? body : []) {
+    if (!row || typeof row.key !== 'string' || !row.key) continue;
+    config[row.key] = row.value;
   }
   return config;
 }
@@ -478,33 +537,28 @@ export async function recordPurchase(transactionId, productId) {
   if (!id || !product) return { online: false, ok: false, reason: 'invalid-purchase' };
   if (isOffline()) return { online: false, ok: false, reason: 'offline' };
 
-  let session;
-  try {
-    session = await ensureSession();
-  } catch (error) {
-    return authFailure(error);
-  }
-
-  try {
-    const { response, body } = await cloudFetch(`${REST_URL}/purchases?on_conflict=transaction_id`, {
+  // Authenticated first, keyed to that player: the unique `transaction_id`
+  // keeps replays, restores and retries from logging the same sale twice.
+  const { response, body, error, auth } = await restCall(
+    'purchases',
+    `${REST_URL}/purchases?on_conflict=transaction_id`,
+    {
       method: 'POST',
-      headers: {
-        ...authHeaders(session.accessToken),
-        Prefer: 'resolution=ignore-duplicates,return=minimal',
-      },
-      body: JSON.stringify({
+      prefer: 'resolution=ignore-duplicates,return=minimal',
+      body: (session) => ({
         user_id: session.userId,
         transaction_id: id,
         product_id: product,
       }),
-    });
-    if (!response.ok) {
-      return { online: true, ok: false, reason: reasonOf(errorFrom('purchases', response.status, body)) };
-    }
-    return { online: true, ok: true };
-  } catch (error) {
-    return { online: true, ok: false, reason: reasonOf(cloudError('purchases', error)) };
+    },
+  );
+
+  if (auth) return authFailure(error);
+  if (error) return { online: false, ok: false, reason: reasonOf(error) };
+  if (!response.ok) {
+    return { online: true, ok: false, reason: reasonOf(errorFrom('purchases', response.status, body)) };
   }
+  return { online: true, ok: true };
 }
 
 /** Last-chance save when the page is being hidden or closed. */
