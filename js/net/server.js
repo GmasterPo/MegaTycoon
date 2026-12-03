@@ -160,8 +160,8 @@ const REST_URL = `${SUPABASE_URL}/rest/v1`;
 /** The anonymous player, kept across launches so one player owns one row. */
 const SESSION_KEY = 'mct-cloud-session';
 const CLOUD_TIMEOUT_MS = 8000;
-/** Refresh a little early so a request never carries an expiring token. */
-const SESSION_SKEW_MS = 60000;
+/** Refresh well before expiry: a save must never carry an almost-dead JWT. */
+const SESSION_SKEW_MS = 5 * 60 * 1000;
 
 let sessionPromise = null;
 
@@ -216,12 +216,23 @@ function storage() {
   }
 }
 
+/** A real Supabase access token: three base64url parts, not a project key. */
+function isJwt(token) {
+  return typeof token === 'string' && token.split('.').length === 3 && token.length > 20;
+}
+
 function readSession() {
   try {
     const raw = storage()?.getItem(SESSION_KEY);
     if (!raw) return null;
     const session = JSON.parse(raw);
-    if (!session || typeof session.accessToken !== 'string' || !session.userId) return null;
+    // Only a real JWT is ever sent. A legacy or corrupt token would arrive at
+    // the gateway as the `anon` role, which is exactly the 401 (42501) logged
+    // against `player_saves`, so it is dropped here and replaced instead.
+    if (!session || !isJwt(session.accessToken) || !session.userId) {
+      writeSession(null);
+      return null;
+    }
     return session;
   } catch {
     return null;
@@ -254,9 +265,20 @@ async function cloudFetch(path, options = {}) {
   }
 }
 
-const authHeaders = (token) => ({
+/** The auth endpoints take the project key as their only credential. */
+const authHeaders = () => ({
   apikey: SUPABASE_PUBLISHABLE_KEY,
-  Authorization: `Bearer ${token ?? SUPABASE_PUBLISHABLE_KEY}`,
+  'Content-Type': 'application/json',
+});
+
+/**
+ * REST takes both: the project key in `apikey` and the player's own JWT in
+ * `Authorization`. Never the publishable key as a bearer, which the gateway
+ * treats as the `anon` role and refuses on `player_saves` with 401 (42501).
+ */
+const restHeaders = (session) => ({
+  apikey: SUPABASE_PUBLISHABLE_KEY,
+  Authorization: `Bearer ${session.accessToken}`,
   'Content-Type': 'application/json',
 });
 
@@ -280,7 +302,7 @@ function keepSession(body, fallbackUserId = null) {
 async function signInAnonymously() {
   const { response, body } = await cloudFetch(`${AUTH_URL}/signup`, {
     method: 'POST',
-    headers: authHeaders(null),
+    headers: authHeaders(),
     body: '{}',
   });
   if (!response.ok) {
@@ -295,7 +317,7 @@ async function refreshSession(session) {
   if (!session.refreshToken) return signInAnonymously();
   const { response, body } = await cloudFetch(`${AUTH_URL}/token?grant_type=refresh_token`, {
     method: 'POST',
-    headers: authHeaders(null),
+    headers: authHeaders(),
     body: JSON.stringify({ refresh_token: session.refreshToken }),
   });
   if (!response.ok) {
@@ -307,6 +329,24 @@ async function refreshSession(session) {
 }
 
 /**
+ * The earlier of the stored expiry and the token's own server-issued `exp`
+ * claim, so a token that is already expired is refreshed instead of sent.
+ */
+function sessionExpiry(session) {
+  const stored = Number(session?.expiresAt) || 0;
+  let claim = 0;
+  try {
+    const payload = String(session?.accessToken ?? '').split('.')[1] ?? '';
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'));
+    const exp = Number(JSON.parse(json)?.exp) || 0;
+    claim = exp > 0 ? exp * 1000 : 0;
+  } catch {
+    claim = 0;
+  }
+  return stored && claim ? Math.min(stored, claim) : stored || claim;
+}
+
+/**
  * The one authentication promise every cloud call awaits.
  *
  * A stored session is reused until it is about to expire; otherwise the single
@@ -315,7 +355,7 @@ async function refreshSession(session) {
  */
 function authReady() {
   const stored = readSession();
-  if (stored && stored.expiresAt - SESSION_SKEW_MS > Date.now()) return Promise.resolve(stored);
+  if (stored && sessionExpiry(stored) - SESSION_SKEW_MS > Date.now()) return Promise.resolve(stored);
   return startAuth(stored);
 }
 
@@ -344,7 +384,7 @@ function reauthorize(rejectedToken) {
   if (
     stored &&
     stored.accessToken !== rejectedToken &&
-    stored.expiresAt - SESSION_SKEW_MS > Date.now()
+    sessionExpiry(stored) - SESSION_SKEW_MS > Date.now()
   ) {
     return Promise.resolve(stored);
   }
@@ -358,9 +398,9 @@ function reauthorize(rejectedToken) {
  * expired, revoked or clock-skewed token) signs in again once and replays the
  * same call, which closes the race between a refresh and a save.
  */
-async function restCall(label, path, { method = 'GET', prefer = null, body = null } = {}) {
+async function restCall(label, path, { method = 'GET', prefer = null, body = null, session: ready = null } = {}) {
   const send = (session) => {
-    const headers = authHeaders(session.accessToken);
+    const headers = restHeaders(session);
     if (prefer) headers.Prefer = prefer;
     return cloudFetch(typeof path === 'function' ? path(session) : path, {
       method,
@@ -369,11 +409,18 @@ async function restCall(label, path, { method = 'GET', prefer = null, body = nul
     });
   };
 
-  let session;
-  try {
-    session = await authReady();
-  } catch (error) {
-    return { auth: true, error };
+  let session = ready;
+  if (!session) {
+    try {
+      session = await authReady();
+    } catch (error) {
+      return { auth: true, error };
+    }
+  }
+  // A request without a real JWT can only come back 401 (the gateway's `anon`
+  // role), so it is never sent: the caller authenticates again instead.
+  if (!isJwt(session?.accessToken) || !session.userId) {
+    return { auth: true, error: new Error('no-session') };
   }
 
   try {
@@ -394,6 +441,8 @@ async function restCall(label, path, { method = 'GET', prefer = null, body = nul
           status: result.response.status,
           body: result.body,
         });
+      } else {
+        console.info(`Supabase ${label}: recovered after signing in again`);
       }
     }
     return { ...result, session };
@@ -411,15 +460,27 @@ export async function saveToCloud(saveData) {
   if (!saveData || typeof saveData !== 'object') return { online: false, ok: false, reason: 'no-save' };
   if (isOffline()) return { online: false, ok: false, reason: 'offline' };
 
+  // The session is awaited and checked before the upsert, exactly as
+  // `recordPurchase` does: both call `restCall`, so both send the same
+  // `apikey` and `Authorization: Bearer <session.access_token>` headers.
+  let session;
+  try {
+    session = await authReady();
+  } catch (error) {
+    return authFailure(error);
+  }
+  if (!isJwt(session?.accessToken) || !session.userId) {
+    return authFailure(new Error('no-session'));
+  }
+
   const updatedAt = new Date().toISOString();
-  // `restCall` awaits the anonymous session first, so the upsert below always
-  // runs with an authenticated JWT and the payload carries that player's id.
-  const { response, body, session, error, auth } = await restCall(
+  const { response, body, session: active, error, auth } = await restCall(
     'player_saves',
     `${REST_URL}/player_saves?on_conflict=user_id`,
     {
       method: 'POST',
       prefer: 'resolution=merge-duplicates,return=minimal',
+      session,
       body: (session) => ({
         user_id: session.userId,
         save_data: saveData,
@@ -441,7 +502,7 @@ export async function saveToCloud(saveData) {
     console.error('Supabase player_saves error:', failure, { status: response.status, body });
     return { online: true, ok: false, reason: reasonOf(failure) };
   }
-  return { online: true, ok: true, updatedAt, userId: session.userId };
+  return { online: true, ok: true, updatedAt, userId: active.userId };
 }
 
 /**
@@ -455,13 +516,24 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
     return { online: false, ok: false, save: null, newer: false, reason: 'offline' };
   }
 
-  // `restCall` awaits the anonymous session before this query is built, so the
-  // read always carries a valid JWT and this player's `user_id`.
-  const { response, body, session, error, auth } = await restCall(
+  // The session is awaited and checked before this query is built, so the read
+  // always carries this player's authenticated JWT and `user_id`.
+  let session;
+  try {
+    session = await authReady();
+  } catch (error) {
+    return { ...authFailure(error), save: null, newer: false };
+  }
+  if (!isJwt(session?.accessToken) || !session.userId) {
+    return { ...authFailure(new Error('no-session')), save: null, newer: false };
+  }
+
+  const { response, body, session: active, error, auth } = await restCall(
     'player_saves',
     (session) => `${REST_URL}/player_saves?select=save_data,updated_at`
       + `&user_id=eq.${encodeURIComponent(session.userId)}`
       + '&order=updated_at.desc&limit=1',
+    { session },
   );
 
   if (auth) return { ...authFailure(error), save: null, newer: false };
@@ -480,7 +552,7 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
 
   const row = Array.isArray(body) ? body[0] : null;
   if (!row?.save_data) {
-    return { online: true, ok: true, save: null, newer: false, updatedAt: 0, userId: session.userId };
+    return { online: true, ok: true, save: null, newer: false, updatedAt: 0, userId: active.userId };
   }
 
   const updatedAt = timestampOf(row.updated_at);
@@ -494,7 +566,7 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
     save: row.save_data,
     updatedAt,
     localUpdatedAt: localAt,
-    userId: session.userId,
+    userId: active.userId,
     newer: updatedAt > localAt,
   };
 }
