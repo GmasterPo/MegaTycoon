@@ -11,6 +11,8 @@
  * localStorage exactly as before.
  */
 
+import { GAME_CONFIG_DEFAULTS, normalizeEconomyConfig } from '../data/config.js';
+
 const HEADERS = { 'Content-Type': 'application/json' };
 const TIMEOUT_MS = 8000;
 
@@ -234,6 +236,39 @@ function storage() {
   } catch {
     return null;
   }
+}
+
+/* ------------------------------------------------------ live game config */
+
+/** The last merged config, cached so a launch with no network keeps it. */
+const CONFIG_CACHE_KEY = 'mct-game-config';
+
+function readConfigCache() {
+  try {
+    const raw = storage()?.getItem(CONFIG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeConfigCache(config) {
+  try {
+    storage()?.setItem(CONFIG_CACHE_KEY, JSON.stringify(config));
+  } catch {
+    /* a blocked storage only costs the offline fallback */
+  }
+}
+
+/**
+ * The cached tuning merged over the safe defaults, synchronously: boot applies
+ * this before the first offline payout, then `fetchGameConfig` refreshes it.
+ */
+export function cachedGameConfig() {
+  const cached = normalizeEconomyConfig(readConfigCache()?.economy);
+  return { economy: { ...GAME_CONFIG_DEFAULTS.economy, ...cached } };
 }
 
 /** A real Supabase access token: three base64url parts, not a project key. */
@@ -590,30 +625,46 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
 }
 
 /**
- * Read every `game_config` row into a flat key-value map (`config.economy`).
- * Returns the supplied defaults whenever the table cannot be read.
+ * Fetch the live `game_config` table and merge it over the safe defaults.
+ *
+ * Same call as `supabase.from('game_config').select('*')`, over PostgREST: the
+ * table is `key` / `value` / `updated_at`, and this build reads the
+ * `economy` row (`{ offlineCapHours, incomeMultiplier }`). The merged config
+ * is cached in localStorage, so a launch with no network keeps the last known
+ * tuning instead of reverting to the built-in numbers.
  */
-export async function fetchGameConfig(fallback = {}) {
-  const config = fallback && typeof fallback === 'object' ? { ...fallback } : {};
+export async function fetchGameConfig() {
+  const defaults = GAME_CONFIG_DEFAULTS.economy;
+  const cached = normalizeEconomyConfig(readConfigCache()?.economy);
+  const fallback = () => ({
+    economy: { ...defaults, ...cached },
+    source: Object.keys(cached).length ? 'cache' : 'defaults',
+  });
   if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
 
   // Authenticated first, like every other cloud call.
   const { response, body, error, auth } = await restCall(
     'game_config',
-    `${REST_URL}/game_config?select=key,value`,
+    `${REST_URL}/game_config?select=*`,
   );
   if (auth || error) {
     console.error('Supabase game_config error:', error);
-    return config;
+    return fallback();
   }
   if (!response.ok) {
     console.error('Supabase game_config error:', errorFrom('game_config', response.status, body));
-    return config;
+    return fallback();
   }
-  for (const row of Array.isArray(body) ? body : []) {
-    if (!row || typeof row.key !== 'string' || !row.key) continue;
-    config[row.key] = row.value;
-  }
+
+  const rows = Array.isArray(body) ? body : [];
+  const row = rows.find((entry) => entry && entry.key === 'economy') ?? null;
+  // No `economy` row yet: the built-in defaults ARE the live values, and a
+  // stale cache must not be applied over a table that was just read.
+  if (!row) return { economy: { ...defaults }, source: 'defaults' };
+
+  const remote = normalizeEconomyConfig(row.value);
+  const config = { economy: { ...defaults, ...remote }, source: 'remote' };
+  writeConfigCache(config);
   return config;
 }
 

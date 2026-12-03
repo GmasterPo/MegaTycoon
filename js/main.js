@@ -6,7 +6,7 @@
  * Every number comes from `js/core/*`; nothing is faked in the UI.
  */
 
-import { BUSINESS_BY_ID, CURRENCIES, DISTRICT_BY_ID, DISTRICTS, GAME, formatNumber } from './data/config.js';
+import { BUSINESS_BY_ID, CURRENCIES, DISTRICT_BY_ID, DISTRICTS, GAME, applyEconomyConfig, formatNumber } from './data/config.js';
 import { addMoney, balanceOf, money } from './core/economy.js';
 import {
   createInitialState,
@@ -1770,6 +1770,8 @@ function bindEvents() {
       tick(game.state, gap, now);
     }
     game.lastTick = now;
+    // Resume: re-read the live tuning so an edit lands without a relaunch.
+    refreshGameConfig();
     refresh(true);
   });
 
@@ -1855,7 +1857,33 @@ function registerPwa() {
 
 registerPwa();
 
+/**
+ * Load the live `game_config` row, log it, and apply its economy values.
+ * Boot calls it without waiting, and the page calls it again on resume, so a
+ * dashboard edit lands without a rebuild or a relaunch.
+ */
+function refreshGameConfig() {
+  return Net.fetchGameConfig()
+    .then((config) => {
+      game.cloudConfig = config;
+      const economy = applyEconomyConfig(config?.economy);
+      console.info('Remote game_config:', config?.source ?? 'defaults', {
+        economy: config?.economy ?? null,
+        applied: economy,
+      });
+      return config;
+    })
+    .catch((error) => {
+      game.cloudConfig = Net.cachedGameConfig();
+      console.warn('Remote game_config unavailable:', error?.message ?? error);
+      return null;
+    });
+}
+
 async function start() {
+  // The cached tuning applies before the first offline payout, so a returning
+  // player is paid on the cap from the last fetch; the live fetch follows.
+  applyEconomyConfig(Net.cachedGameConfig().economy);
   // The server is authoritative when reachable: its save wins over the local
   // cache, which only exists for offline play and recovery.
   let server = null;
@@ -1964,9 +1992,7 @@ async function start() {
   await initBilling();
   // Live tuning data from Supabase; the built-in defaults stay in force when
   // the table cannot be read, and boot never waits on it.
-  Net.fetchGameConfig()
-    .then((config) => { game.cloudConfig = config; })
-    .catch(() => { game.cloudConfig = {}; });
+  refreshGameConfig();
   // Refresh the cached account state for the Account card. It reuses the
   // session the cloud save already signed in, and never blocks the boot.
   Net.refreshAccountStatus().catch(() => null);

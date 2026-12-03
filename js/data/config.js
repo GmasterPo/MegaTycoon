@@ -12,7 +12,11 @@
 import { createConfig } from '../../game-dev/tycoon-toolkit/src/config.js';
 import { CITY_CURRENCIES } from './world.js';
 
-export const GAME = Object.freeze({
+/**
+ * The built-in balance. `GAME` below exposes two values through getters, so
+ * the remote `game_config.economy` row can tune them without a rebuild.
+ */
+const BASE_GAME = {
   title: 'Mega City Tycoon',
   saveKey: 'mega-city-tycoon.save.v1',
   saveVersion: 1,
@@ -49,7 +53,77 @@ export const GAME = Object.freeze({
   workerLevelGrowth: 1.09,
   workerLevelMultiplierCap: 8,
   speeds: [1, 2, 4],
+};
+
+/**
+ * Live economy tuning. It starts at the built-in numbers and
+ * `applyEconomyConfig` replaces it from the `game_config.economy` row, so
+ * every calculation that reads `GAME` sees the current tuning immediately.
+ */
+const LIVE_ECONOMY = {
+  offlineCapMs: BASE_GAME.offlineCapMs,
+  incomeMultiplier: 1,
+};
+
+/**
+ * The frozen object the rest of the game reads. `offlineCapMs` and
+ * `ratePerProductivity` are getters over `LIVE_ECONOMY`: the shape stays
+ * frozen while a live edit still lands on the next calculation.
+ */
+export const GAME = Object.freeze(
+  Object.defineProperties({ ...BASE_GAME }, {
+    offlineCapMs: { enumerable: true, get: () => LIVE_ECONOMY.offlineCapMs },
+    ratePerProductivity: {
+      enumerable: true,
+      get: () => BASE_GAME.ratePerProductivity * LIVE_ECONOMY.incomeMultiplier,
+    },
+  }),
+);
+
+/**
+ * Safe defaults for the `game_config.economy` row: exactly the numbers this
+ * build ships with, so a missing or unreadable row changes nothing.
+ */
+export const GAME_CONFIG_DEFAULTS = Object.freeze({
+  economy: Object.freeze({
+    offlineCapHours: BASE_GAME.offlineCapMs / 3_600_000,
+    incomeMultiplier: 1,
+  }),
 });
+
+/** Keep only the `economy` fields this build applies, as usable numbers. */
+export function normalizeEconomyConfig(value) {
+  const economy = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return economy;
+  // A week is the sane ceiling for an offline cap; a negative, NaN or huge row
+  // is clamped rather than silently paying nothing or everything.
+  const hours = Number(value.offlineCapHours);
+  if (Number.isFinite(hours) && hours >= 0) economy.offlineCapHours = Math.min(hours, 168);
+  const multiplier = Number(value.incomeMultiplier);
+  if (Number.isFinite(multiplier) && multiplier > 0) {
+    economy.incomeMultiplier = Math.min(multiplier, 100);
+  }
+  return economy;
+}
+
+/**
+ * Apply the live `game_config.economy` row (`offlineCapHours`,
+ * `incomeMultiplier`). Called at boot from the cached copy, after every
+ * fetch and when the app resumes; returns the tuning now in force.
+ */
+export function applyEconomyConfig(economy) {
+  const values = normalizeEconomyConfig(economy);
+  if (values.offlineCapHours !== undefined) {
+    LIVE_ECONOMY.offlineCapMs = Math.round(values.offlineCapHours * 3_600_000);
+  }
+  if (values.incomeMultiplier !== undefined) {
+    LIVE_ECONOMY.incomeMultiplier = values.incomeMultiplier;
+  }
+  // The toolkit offline calculator caps at `TOOLKIT_CONFIG.offline.capMs`, so
+  // it is rebuilt from the getters; importers read the live binding.
+  TOOLKIT_CONFIG = buildToolkitConfig();
+  return { ...LIVE_ECONOMY };
+}
 
 export const CURRENCIES = Object.freeze({
   /** Premium currency. Store-only for now: it is displayed but never awarded. */
@@ -405,7 +479,7 @@ export const PITY = Object.freeze({
  * Toolkit configuration. Every module call passes this, so the reference
  * modules stay untouched while the game gets its own tuning.
  */
-export const TOOLKIT_CONFIG = createConfig({
+const TOOLKIT_OVERRIDES = {
   economy: { startingBalance: 0, currency: { code: 'CASH', symbol: '$', decimals: 0 } },
   business: {
     costGrowth: 1.95,
@@ -459,7 +533,25 @@ export const TOOLKIT_CONFIG = createConfig({
   idle: { tickMs: GAME.tickMs, maxCatchUpMs: GAME.offlineCapMs },
   offline: { capMs: GAME.offlineCapMs, efficiency: GAME.offlineEfficiency, minMs: 60 * 1000 },
   save: { version: GAME.saveVersion, key: GAME.saveKey, autoSaveMs: GAME.autosaveMs },
-});
+};
+
+/**
+ * Rebuilt after a remote tuning change so the toolkit's offline calculator
+ * sees the new cap: those two fields are read again from the live `GAME`.
+ */
+function buildToolkitConfig() {
+  return createConfig({
+    ...TOOLKIT_OVERRIDES,
+    idle: { ...TOOLKIT_OVERRIDES.idle, maxCatchUpMs: GAME.offlineCapMs },
+    offline: { ...TOOLKIT_OVERRIDES.offline, capMs: GAME.offlineCapMs },
+  });
+}
+
+/**
+ * Read by every caller through this live binding, so `applyEconomyConfig`
+ * replaces the object instead of editing a frozen copy.
+ */
+export let TOOLKIT_CONFIG = buildToolkitConfig();
 
 /** Customer / staff ambience counts per interior. */
 export const INTERIOR = Object.freeze({
