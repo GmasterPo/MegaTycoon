@@ -15,6 +15,9 @@ import {
 
 const PACKAGE_BY_ID = new Map(STORE_PACKAGES.map((entry) => [entry.id, entry]));
 
+/** Live price strings from the billing provider; empty until the store opens. */
+const LIVE_PRICES = new Map();
+
 export const STORE_NOTICE =
   'Purchases are currently unavailable. This store is a preview and no transactions are being processed.';
 
@@ -32,6 +35,32 @@ export function storePackages(categoryId) {
 
 export function storePackage(packageId) {
   return PACKAGE_BY_ID.get(packageId) ?? null;
+}
+
+/** Every catalog package id, which doubles as its store SKU. */
+export function storePackageSkus() {
+  return STORE_PACKAGES.map((entry) => entry.id);
+}
+
+/** Remember provider price strings; blank or unknown SKUs keep placeholders. */
+export function rememberStorePrices(products) {
+  const entries = products && typeof products === 'object' ? Object.entries(products) : [];
+  for (const [sku, product] of entries) {
+    if (!PACKAGE_BY_ID.has(sku)) continue;
+    const price = typeof product?.priceString === 'string' ? product.priceString.trim() : '';
+    if (price) LIVE_PRICES.set(sku, price);
+  }
+}
+
+/** Price to display: the live store price when known, else the placeholder. */
+export function storePriceLabel(entry) {
+  const price = entry?.id ? LIVE_PRICES.get(entry.id) : '';
+  return price || entry?.price || '';
+}
+
+/** Drop remembered prices (tests and a provider reset). */
+export function forgetStorePrices() {
+  LIVE_PRICES.clear();
 }
 
 /** Base + bonus. The total is always derived so it cannot drift from the data. */

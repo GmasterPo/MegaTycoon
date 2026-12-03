@@ -56,6 +56,7 @@ import {
   storeDistrictLocked,
   storePackage,
   storePackages,
+  storePriceLabel,
   storeTierLabel,
 } from '../core/store.js';
 
@@ -1021,9 +1022,9 @@ export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId
         <div class="store-card-title"><h3>${esc(entry.name)}</h3><span>${esc(meta.name)}</span></div>
         <div class="store-amount"><strong>${exact(total)}</strong><small>${esc(meta.name)} total</small></div>
         <div class="store-breakdown">${entry.bonus > 0 ? `${exact(entry.base)} base + ${exact(entry.bonus)} bonus` : `${exact(entry.base)} base · no bonus`}</div>
-        <div class="store-price"><strong>${esc(entry.price)}</strong><small>placeholder</small></div>
-        <button type="button" class="btn ${entry.featured ? 'gold' : 'primary'} store-buy ${isPending ? 'is-pending' : ''}" data-action="buyStorePackage" data-id="${entry.id}" ${unavailable ? 'disabled' : ''}>
-          ${unavailable ? 'Unavailable' : isPending ? 'Awaiting confirmation…' : `Buy ${esc(entry.price)}`}
+        <div class="store-price"><strong>${esc(storePriceLabel(entry))}</strong><small>price</small></div>
+        <button type="button" class="btn ${entry.featured ? 'gold' : 'primary'} store-buy ${isPending ? 'is-pending' : ''}" data-action="buyStorePackage" data-id="${entry.id}" ${unavailable || isPending ? 'disabled' : ''}>
+          ${unavailable ? 'Unavailable' : isPending ? 'Purchasing…' : `Buy ${esc(storePriceLabel(entry))}`}
         </button>
         ${cardLocked ? `<p class="store-lock">🔒 ${esc(district.name)} is not unlocked — browsing only.</p>` : ''}
       </article>`;
@@ -1037,6 +1038,10 @@ export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId
     </div>
     <p class="muted small">Premium worker draws still spend Rubies. These Gem sinks are placeholders for future systems and do not consume anything yet.</p>
   </section>
+
+  <div class="panel-actions store-restore">
+    <button type="button" class="btn ghost tiny" data-action="restorePurchases">Restore purchases</button>
+  </div>
 
   <p class="store-legal">Prototype storefront · every price is a placeholder · no payment provider, app store or API is connected · confirming a purchase never charges money or awards currency. A future Gem-to-currency exchange is a separate mechanic and is not active.</p>`;
 }
@@ -1658,7 +1663,7 @@ export function modalStorePurchase(packageId) {
       <span>Base quantity</span><strong>${exact(entry.base)} ${esc(meta.name)}</strong>
       <span>Bonus quantity</span><strong>${entry.bonus > 0 ? `+${exact(entry.bonus)}` : 'None'}</strong>
       <span>Total quantity</span><strong>${exact(total)} ${esc(meta.name)}</strong>
-      <span>Price (placeholder)</span><strong>${esc(entry.price)}</strong>
+      <span>Price</span><strong>${esc(storePriceLabel(entry))}</strong>
     </div>
     <p class="store-warning">This is a prototype. No payment method is connected, so confirming will not charge money, contact a payment provider or add currency.</p>
     <div class="panel-actions">
@@ -1674,7 +1679,7 @@ export function modalStoreUnavailable(packageId) {
   return `<div class="modal-card store-confirm">
     <div class="card-head"><h3>Purchases unavailable</h3></div>
     <p class="store-notice">${STORE_NOTICE}</p>
-    ${entry ? `<p class="muted small">${esc(entry.name)} · ${packageTotal(entry).toLocaleString('en-US')} ${esc(meta.name)} · ${esc(entry.price)} placeholder — nothing was charged and no currency was added.</p>` : ''}
+    ${entry ? `<p class="muted small">${esc(entry.name)} · ${packageTotal(entry).toLocaleString('en-US')} ${esc(meta.name)} · ${esc(storePriceLabel(entry))} — nothing was charged and no currency was added.</p>` : ''}
     <button type="button" class="btn primary" data-action="closeStoreNotice">Back to store</button>
   </div>`;
 }

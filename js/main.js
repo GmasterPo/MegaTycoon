@@ -22,6 +22,7 @@ import { applyOfflineIncome, accrueInactiveCities, tick, unlockDistrict as unloc
 import * as Biz from './core/business.js';
 import * as Workers from './core/workers.js';
 import * as Store from './core/store.js';
+import { billing } from './services/billing.js';
 import * as Vip from './core/vip.js';
 import { applyTimeSkip } from './core/timeSkip.js';
 import * as Crisis from './core/crisis.js';
@@ -55,6 +56,7 @@ const game = {
   storeCategory: 'gems',
   storeReturn: 'city',
   storePending: null,
+  storePurchasing: false,
   actionLock: {},
   leaseWarnedAt: {},
   cityMap: null,
@@ -478,6 +480,7 @@ function openStore() {
   if (!['gems', 'currencies', 'services', 'vip'].includes(game.storeSection)) game.storeSection = 'gems';
   if (!Store.storeCategory(game.storeCategory)) game.storeCategory = 'gems';
   showScreen('store');
+  refreshStorePrices();
 }
 
 function requestId() {
@@ -727,26 +730,56 @@ const actions = {
     toast(`VP ${result.level} reached${earned ? ` — ${earned}` : ''}`, 'good');
     refresh(true);
   },
-  buyStorePackage(el) {
+  async buyStorePackage(el) {
+    if (game.storePurchasing) {
+      toast('A purchase is already in progress', 'warn');
+      return;
+    }
     const check = Store.validateStoreRequest(game.state, el.dataset.id);
     if (!check.ok) {
       toast(check.reason === 'package-unavailable' ? 'This pack is not available' : 'Unknown pack', 'bad');
       return;
     }
-    game.storePending = check.package.id;
-    // Repaint the card as "awaiting confirmation" before the dialog covers it.
+    const packageId = check.package.id;
+    el.disabled = true;
+    game.storePurchasing = true;
+    // Mark this card "Purchasing…" and disable it for the whole await.
+    game.storePending = packageId;
     refresh(true);
-    openModal(UI.modalStorePurchase(check.package.id));
-  },
-  confirmStorePurchase(el) {
-    const result = Store.completeStorePurchase(game.state, el.dataset.id);
-    game.storePending = null;
-    if (!result.package) {
-      toast('Unknown pack', 'bad');
-      return;
+    let result;
+    try {
+      result = await billing.purchase(packageId);
+    } catch {
+      result = { success: false, sku: packageId };
+    } finally {
+      game.storePurchasing = false;
     }
-    openModal(UI.modalStoreUnavailable(result.package.id));
-    refresh(true);
+    game.storePending = null;
+    if (!result?.success) {
+      toast(
+        result?.cancelled ? 'Purchase cancelled — nothing was charged.' : 'Purchase failed — nothing was charged.',
+        result?.cancelled ? '' : 'bad',
+      );
+    }
+    if (game.screen === 'store') refresh(true);
+  },
+  async restorePurchases(el) {
+    if (el) el.disabled = true;
+    try {
+      const result = await billing.restorePurchases();
+      if (!result?.success) {
+        toast('Restore failed — nothing was changed.', 'bad');
+        return;
+      }
+      const count = Array.isArray(result.activeEntitlements) ? result.activeEntitlements.length : 0;
+      toast(
+        count ? `${count} purchase${count === 1 ? '' : 's'} restored.` : 'No purchases to restore on this device.',
+        count ? 'good' : '',
+      );
+    } finally {
+      if (el?.isConnected) el.disabled = false;
+      refresh(true);
+    }
   },
   cancelStorePurchase() {
     game.storePending = null;
@@ -1550,6 +1583,52 @@ function bindEvents() {
   });
 }
 
+/* ------------------------------------------------------------ billing */
+
+function billingUserId() {
+  // RevenueCat only needs a stable per-install app user id, never a name.
+  try {
+    const existing = STORAGE.get('billing-user');
+    if (existing && typeof existing === 'string') return existing;
+    const id = `player-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+    STORAGE.set('billing-user', id);
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+async function initBilling() {
+  try {
+    const result = await billing.init({ userId: billingUserId(), onPurchaseSuccess: handlePurchaseSuccess });
+    if (result?.mode === 'mock') console.info('Billing: Mock Mode — purchases are simulated and never charge.');
+  } catch (error) {
+    console.warn('Billing: init failed, the storefront stays in Mock Mode', error);
+  }
+}
+
+/** Provider success -> the existing bundle reward + save path. */
+function handlePurchaseSuccess({ sku } = {}) {
+  const result = Store.completeStorePurchase(game.state, sku);
+  game.storePending = null;
+  game.storePurchasing = false;
+  safeSave();
+  if (result?.package) openModal(UI.modalStoreUnavailable(result.package.id));
+  else toast('Purchase completed.', 'good');
+  refresh(true);
+}
+
+/** Ask the provider for live price strings; placeholders stay when blank. */
+async function refreshStorePrices() {
+  try {
+    const products = await billing.getProducts(Store.storePackageSkus());
+    Store.rememberStorePrices(products);
+  } catch (error) {
+    console.warn('Billing: price refresh failed, keeping placeholder prices', error);
+  }
+  refresh(true);
+}
+
 function registerPwa() {
   // The Capacitor shell already ships these assets inside the APK; a Service
   // Worker there would only risk serving a stale cache over the bundled files.
@@ -1649,6 +1728,7 @@ async function start() {
     },
   });
 
+  await initBilling();
   bindEvents();
   if (window.innerWidth < 720) game.cityMap.focusDistrict(game.state.currentDistrictId);
   else game.cityMap.overview();
