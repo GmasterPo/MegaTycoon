@@ -621,6 +621,9 @@ button.ghost {
   backdrop-filter: blur(12px);
   box-shadow: var(--shadow);
   z-index: 7;
+  /* The panel content is rebuilt every second for its live numbers, so the
+     entrance animation belongs to this stable container, not the body. */
+  animation: panelIn 0.18s ease;
 }
 
 .city-panel[hidden] {
@@ -647,7 +650,6 @@ button.ghost {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: panelIn 0.22s ease;
 }
 
 @keyframes panelIn {
