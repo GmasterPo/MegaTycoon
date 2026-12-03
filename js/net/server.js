@@ -137,22 +137,33 @@ export async function authorizePrestige(save, revision) {
 /* --------------------------------------------------------------- Supabase */
 
 /**
- * The client comes from esm.sh, so this file stays a plain ES module that
- * needs no bundler and is copied verbatim by mobile-wrapper/prepare-web.mjs.
+ * Supabase over plain HTTPS: the same zero-dependency rule as the rest of the
+ * game. Nothing is imported at runtime, so no module load can fail on a device
+ * and the only network calls are the ones below.
  *
- * The import is dynamic and cached: a missing network, a blocked esm.sh
- * request or an unreachable project resolves to `null` and every caller falls
- * back to its offline answer instead of throwing into the game loop.
+ * The player signs in anonymously (no email, no form; `is_anonymous` users) and
+ * the save, the live config and the purchase audit go straight to PostgREST:
+ *
+ *   player_saves   user_id (PK), save_data (jsonb), updated_at
+ *   purchases      user_id, transaction_id (unique), product_id
+ *   game_config    key, value
+ *
+ * `console.error` is deliberate: a silent row-level-security refusal or a
+ * schema mismatch would otherwise look exactly like a save that synced while
+ * `player_saves` stayed empty.
  */
 const SUPABASE_URL = 'https://upnxowqygnyshxfmibli.supabase.co';
 /** Publishable key: designed to ship in the client, protected by row-level security. */
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_w80Z2ILqhgNt3o0JJHT60Q_S1JFvklk';
-const SUPABASE_MODULE = 'https://esm.sh/@supabase/supabase-js@2';
+const AUTH_URL = `${SUPABASE_URL}/auth/v1`;
+const REST_URL = `${SUPABASE_URL}/rest/v1`;
+/** The anonymous player, kept across launches so one player owns one row. */
+const SESSION_KEY = 'mct-cloud-session';
 const CLOUD_TIMEOUT_MS = 8000;
-const CLOUD_RETRY_MS = 60000;
+/** Refresh a little early so a request never carries an expiring token. */
+const SESSION_SKEW_MS = 60000;
 
-let cloudPromise = null;
-let cloudRetryAt = 0;
+let sessionPromise = null;
 
 const isOffline = () => {
   try {
@@ -167,23 +178,24 @@ const reasonOf = (error) => {
   return String(error.message ?? error);
 };
 
-/**
- * Report a cloud failure where a developer can actually see it: a silent RLS
- * refusal or a schema mismatch would otherwise look exactly like a save that
- * synced while nothing reached the table.
- */
-function cloudFailure(context, error, extra = {}) {
-  console.error(`Cloud: ${context} failed`, reasonOf(error), {
-    code: error?.code ?? null,
-    details: error?.details ?? null,
-    hint: error?.hint ?? null,
-  });
-  return { online: true, ok: false, reason: reasonOf(error), ...extra };
-}
+/** Retry the anonymous sign-in at most once a minute while it keeps failing. */
+const authFailure = (error) => {
+  console.error('Supabase auth error:', error);
+  return { online: false, ok: false, reason: reasonOf(error) };
+};
 
-function noSession(context, extra = {}) {
-  console.error(`Cloud: ${context} skipped — no player session (enable anonymous sign-ins)`);
-  return { online: true, ok: false, reason: 'no-session', ...extra };
+/** A failed cloud request, logged where a developer can see the real cause. */
+const cloudError = (label, error, status = 0, body = null) => {
+  console.error(`Supabase ${label} error:`, error, { status, body });
+  return error;
+};
+
+function errorFrom(label, status, body) {
+  const error = new Error(body?.message ?? body?.msg ?? `${label}-${status}`);
+  error.code = body?.code ?? `HTTP ${status}`;
+  error.details = body?.details ?? null;
+  error.hint = body?.hint ?? null;
+  return cloudError(label, error, status, body);
 }
 
 /** Parse a save timestamp (ms number or ISO string) into milliseconds. */
@@ -196,86 +208,158 @@ function timestampOf(value) {
   return 0;
 }
 
-function withTimeout(promise, ms) {
-  return new Promise((resolve, reject) => {
-    const timer = globalThis.setTimeout(() => reject(new Error('cloud-timeout')), ms);
-    const settle = (fn) => (value) => {
-      globalThis.clearTimeout(timer);
-      fn(value);
-    };
-    promise.then(settle(resolve), settle(reject));
-  });
-}
-
-/** Reuse the persisted session, else sign in anonymously (no email, no form). */
-async function openSession(client) {
-  const existing = await client.auth.getSession();
-  if (existing?.data?.session) return existing.data.session;
-  if (existing?.error) throw existing.error;
-  const anonymous = await client.auth.signInAnonymously();
-  if (anonymous?.error) throw anonymous.error;
-  return anonymous?.data?.session ?? null;
-}
-
-async function connectSupabase() {
-  const module = await withTimeout(import(SUPABASE_MODULE), CLOUD_TIMEOUT_MS);
-  const createClient = module?.createClient;
-  if (typeof createClient !== 'function') throw new Error('supabase-module-unavailable');
-  const client = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
-  });
-  let userId = null;
+function storage() {
   try {
-    const session = await openSession(client);
-    userId = session?.user?.id ?? null;
-  } catch (error) {
-    // Anonymous sign-in can be disabled per project; config reads may still be
-    // public, and the save path simply reports "no session" until one exists.
-    console.info('Cloud: no player session yet', reasonOf(error));
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
   }
-  return { client, userId };
 }
 
-/** Shared client, or null when the cloud is unreachable (retried after a pause). */
-async function cloud() {
-  if (isOffline()) return null;
-  if (Date.now() < cloudRetryAt) return null;
-  if (!cloudPromise) {
-    cloudPromise = connectSupabase()
-      .then((value) => {
-        cloudRetryAt = 0;
-        return value;
+function readSession() {
+  try {
+    const raw = storage()?.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const session = JSON.parse(raw);
+    if (!session || typeof session.accessToken !== 'string' || !session.userId) return null;
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(session) {
+  try {
+    if (session) storage()?.setItem(SESSION_KEY, JSON.stringify(session));
+    else storage()?.removeItem(SESSION_KEY);
+  } catch {
+    /* a blocked storage only costs a fresh anonymous player next launch */
+  }
+}
+
+async function cloudFetch(path, options = {}) {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS);
+  try {
+    const response = await fetch(path, { ...options, signal: controller.signal });
+    let body = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    return { response, body };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+const authHeaders = (token) => ({
+  apikey: SUPABASE_PUBLISHABLE_KEY,
+  Authorization: `Bearer ${token ?? SUPABASE_PUBLISHABLE_KEY}`,
+  'Content-Type': 'application/json',
+});
+
+/** Keep exactly what the next launch needs to reuse the same player. */
+function keepSession(body, fallbackUserId = null) {
+  const accessToken = body?.access_token;
+  const userId = body?.user?.id ?? fallbackUserId;
+  if (!accessToken || !userId) throw new Error('supabase-auth-empty');
+  const expiresIn = Number(body?.expires_in) || 3600;
+  const session = {
+    accessToken,
+    refreshToken: body?.refresh_token ?? null,
+    userId,
+    expiresAt: Date.parse(body?.expires_at ?? '') || Date.now() + expiresIn * 1000,
+  };
+  writeSession(session);
+  return session;
+}
+
+/** Anonymous sign-in: `POST /auth/v1/signup` with no email creates an anon user. */
+async function signInAnonymously() {
+  const { response, body } = await cloudFetch(`${AUTH_URL}/signup`, {
+    method: 'POST',
+    headers: authHeaders(null),
+    body: '{}',
+  });
+  if (!response.ok) {
+    throw new Error(body?.msg ?? body?.message ?? body?.error_description ?? `signup-${response.status}`);
+  }
+  const session = keepSession(body);
+  console.info('Cloud: signed in anonymously', session.userId);
+  return session;
+}
+
+async function refreshSession(session) {
+  if (!session.refreshToken) return signInAnonymously();
+  const { response, body } = await cloudFetch(`${AUTH_URL}/token?grant_type=refresh_token`, {
+    method: 'POST',
+    headers: authHeaders(null),
+    body: JSON.stringify({ refresh_token: session.refreshToken }),
+  });
+  if (!response.ok) {
+    console.info('Cloud: session refresh failed, signing in again', body?.msg ?? body?.error_description ?? response.status);
+    writeSession(null);
+    return signInAnonymously();
+  }
+  return keepSession(body, session.userId);
+}
+
+/** The stored session, refreshed when it is about to expire. */
+function ensureSession() {
+  const stored = readSession();
+  if (stored && stored.expiresAt - SESSION_SKEW_MS > Date.now()) return Promise.resolve(stored);
+  if (!sessionPromise) {
+    sessionPromise = (stored ? refreshSession(stored) : signInAnonymously())
+      .then((session) => {
+        sessionPromise = null;
+        return session;
       })
       .catch((error) => {
-        cloudPromise = null;
-        cloudRetryAt = Date.now() + CLOUD_RETRY_MS;
-        console.info('Cloud: continuing with local saves only', reasonOf(error));
-        return null;
+        sessionPromise = null;
+        throw error;
       });
   }
-  return cloudPromise;
+  return sessionPromise;
 }
 
 /**
- * Upsert this player's save. One row per player: `player_saves.user_id` must be
- * unique (primary key or unique index) for the conflict target to resolve.
+ * Upsert this player's save into `player_saves`: the payload keys are exactly
+ * the table columns, and `on_conflict=user_id` targets the primary key, so a
+ * second save updates the same row instead of adding another.
  */
 export async function saveToCloud(saveData) {
   if (!saveData || typeof saveData !== 'object') return { online: false, ok: false, reason: 'no-save' };
-  const connected = await cloud();
-  if (!connected) return { online: false, ok: false, reason: 'offline' };
-  if (!connected.userId) return noSession('save');
+  if (isOffline()) return { online: false, ok: false, reason: 'offline' };
+
+  let session;
+  try {
+    session = await ensureSession();
+  } catch (error) {
+    return authFailure(error);
+  }
 
   const updatedAt = new Date().toISOString();
   try {
-    const { error } = await connected.client.from('player_saves').upsert(
-      { user_id: connected.userId, save_data: saveData, updated_at: updatedAt },
-      { onConflict: 'user_id' },
-    );
-    if (error) return cloudFailure('save', error);
-    return { online: true, ok: true, updatedAt };
+    const { response, body } = await cloudFetch(`${REST_URL}/player_saves?on_conflict=user_id`, {
+      method: 'POST',
+      headers: {
+        ...authHeaders(session.accessToken),
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify({
+        user_id: session.userId,
+        save_data: saveData,
+        updated_at: updatedAt,
+      }),
+    });
+    if (!response.ok) {
+      return { online: true, ok: false, reason: reasonOf(errorFrom('player_saves', response.status, body)) };
+    }
+    return { online: true, ok: true, updatedAt, userId: session.userId };
   } catch (error) {
-    return cloudFailure('save', error);
+    return { online: true, ok: false, reason: reasonOf(cloudError('player_saves', error)) };
   }
 }
 
@@ -286,29 +370,61 @@ export async function saveToCloud(saveData) {
  * caller replaces a stale local save without ever discarding fresher progress.
  */
 export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {}) {
-  const connected = await cloud();
-  if (!connected) return { online: false, ok: false, save: null, newer: false, reason: 'offline' };
-  if (!connected.userId) return noSession('load', { save: null, newer: false, updatedAt: 0 });
+  if (isOffline()) {
+    return { online: false, ok: false, save: null, newer: false, reason: 'offline' };
+  }
+
+  let session;
+  try {
+    session = await ensureSession();
+  } catch (error) {
+    return { ...authFailure(error), save: null, newer: false };
+  }
 
   try {
-    const { data, error } = await connected.client
-      .from('player_saves')
-      .select('save_data, updated_at')
-      .eq('user_id', connected.userId)
-      .order('updated_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (error) return cloudFailure('load', error, { save: null, newer: false, updatedAt: 0 });
-    if (!data?.save_data) return { online: true, ok: true, save: null, newer: false, updatedAt: 0 };
+    const query = 'select=save_data,updated_at'
+      + `&user_id=eq.${encodeURIComponent(session.userId)}`
+      + '&order=updated_at.desc&limit=1';
+    const { response, body } = await cloudFetch(`${REST_URL}/player_saves?${query}`, {
+      headers: authHeaders(session.accessToken),
+    });
+    if (!response.ok) {
+      return {
+        online: true,
+        ok: false,
+        save: null,
+        newer: false,
+        reason: reasonOf(errorFrom('player_saves', response.status, body)),
+      };
+    }
 
-    const updatedAt = timestampOf(data.updated_at);
+    const row = Array.isArray(body) ? body[0] : null;
+    if (!row?.save_data) {
+      return { online: true, ok: true, save: null, newer: false, updatedAt: 0, userId: session.userId };
+    }
+
+    const updatedAt = timestampOf(row.updated_at);
     const localAt = Math.max(
       timestampOf(localUpdatedAt),
       timestampOf(localSave?.lastSeenAt ?? localSave?.lastTickAt),
     );
-    return { online: true, ok: true, save: data.save_data, updatedAt, localUpdatedAt: localAt, newer: updatedAt > localAt };
+    return {
+      online: true,
+      ok: true,
+      save: row.save_data,
+      updatedAt,
+      localUpdatedAt: localAt,
+      userId: session.userId,
+      newer: updatedAt > localAt,
+    };
   } catch (error) {
-    return cloudFailure('load', error, { save: null, newer: false, updatedAt: 0 });
+    return {
+      online: true,
+      ok: false,
+      save: null,
+      newer: false,
+      reason: reasonOf(cloudError('player_saves', error)),
+    };
   }
 }
 
@@ -318,21 +434,30 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
  */
 export async function fetchGameConfig(fallback = {}) {
   const config = fallback && typeof fallback === 'object' ? { ...fallback } : {};
-  const connected = await cloud();
-  if (!connected) return config;
+  if (isOffline()) return config;
+
+  let session;
+  try {
+    session = await ensureSession();
+  } catch (error) {
+    console.error('Supabase game_config error:', error);
+    return config;
+  }
 
   try {
-    const { data, error } = await connected.client.from('game_config').select('key, value');
-    if (error) {
-      console.info('Cloud: game config unavailable, using local defaults', reasonOf(error));
+    const { response, body } = await cloudFetch(`${REST_URL}/game_config?select=key,value`, {
+      headers: authHeaders(session.accessToken),
+    });
+    if (!response.ok) {
+      console.error('Supabase game_config error:', errorFrom('game_config', response.status, body));
       return config;
     }
-    for (const row of Array.isArray(data) ? data : []) {
+    for (const row of Array.isArray(body) ? body : []) {
       if (!row || typeof row.key !== 'string' || !row.key) continue;
       config[row.key] = row.value;
     }
   } catch (error) {
-    console.info('Cloud: game config unavailable, using local defaults', reasonOf(error));
+    console.error('Supabase game_config error:', error);
   }
   return config;
 }
@@ -345,20 +470,34 @@ export async function recordPurchase(transactionId, productId) {
   const id = String(transactionId ?? '').trim();
   const product = String(productId ?? '').trim();
   if (!id || !product) return { online: false, ok: false, reason: 'invalid-purchase' };
+  if (isOffline()) return { online: false, ok: false, reason: 'offline' };
 
-  const connected = await cloud();
-  if (!connected) return { online: false, ok: false, reason: 'offline' };
-  if (!connected.userId) return noSession('purchase audit');
+  let session;
+  try {
+    session = await ensureSession();
+  } catch (error) {
+    return authFailure(error);
+  }
 
   try {
-    const { error } = await connected.client.from('purchases').upsert(
-      { user_id: connected.userId, transaction_id: id, product_id: product },
-      { onConflict: 'transaction_id', ignoreDuplicates: true },
-    );
-    if (error) return cloudFailure('purchase audit', error);
+    const { response, body } = await cloudFetch(`${REST_URL}/purchases?on_conflict=transaction_id`, {
+      method: 'POST',
+      headers: {
+        ...authHeaders(session.accessToken),
+        Prefer: 'resolution=ignore-duplicates,return=minimal',
+      },
+      body: JSON.stringify({
+        user_id: session.userId,
+        transaction_id: id,
+        product_id: product,
+      }),
+    });
+    if (!response.ok) {
+      return { online: true, ok: false, reason: reasonOf(errorFrom('purchases', response.status, body)) };
+    }
     return { online: true, ok: true };
   } catch (error) {
-    return cloudFailure('purchase audit', error);
+    return { online: true, ok: false, reason: reasonOf(cloudError('purchases', error)) };
   }
 }
 

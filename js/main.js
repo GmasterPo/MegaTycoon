@@ -1849,6 +1849,11 @@ async function start() {
     const inactive = accrueInactiveCities(game.state, Date.now(), { force: true });
     if (inactive.processed > 0) safeSave();
     maybeShowBunkerBanner();
+    // This launch's first write: the anonymous sign-in is already done by
+    // `loadFromCloud` above, so an existing local save seeds (or refreshes)
+    // this player's `player_saves` row immediately, not only at the first
+    // autosave 15s in.
+    flushCloudSave();
     game.lastTick = Date.now();
   } else {
     game.state = createInitialState();
