@@ -1,0 +1,1715 @@
+/**
+ * Screen renderers: every panel is a pure function of game state, returned as
+ * an HTML string. `main.js` swaps these into the fixed containers and routes
+ * `data-action` clicks back into the core modules.
+ */
+
+import {
+  BUSINESS_BY_ID,
+  CURRENCIES,
+  CURRENCY_ORDER,
+  DISTRICT_BY_ID,
+  DISTRICTS,
+  GAME,
+  PITY,
+  RARITIES,
+  RARITY_BY_ID,
+  formatNumber,
+} from '../data/config.js';
+import { balanceOf, money, canPay, unlockedCurrencies } from '../core/economy.js';
+import {
+  businessSnapshot,
+  businessUpgradeCost,
+  buyoutPriceFor,
+  currencyOfBusiness,
+  districtSummary,
+  incomeForCurrency,
+  leaseStateOf,
+  slotUpgradeCost,
+  stationRows,
+} from '../core/business.js';
+import { districtUnlockInfo, objectiveFor } from '../core/progression.js';
+import * as Crisis from '../core/crisis.js';
+import { LEASE_CRISIS, STRIKE } from '../data/crisis.js';
+import { clockLabel, gameDayOf } from '../core/events.js';
+import {
+  drawOffer,
+  oddsTable,
+  pityProgressFor,
+  roster,
+  workerBonusValue,
+  workerLevelCost,
+  workerRarity,
+} from '../core/workers.js';
+import { STORAGE } from '../core/state.js';
+import { CITY_BY_ID } from '../data/world.js';
+import { STORE_CATEGORIES } from '../data/store.js';
+import { BOOST_TIERS, STACKING_NOTE, TIME_SKIPS, VIP, VP } from '../data/vip.js';
+import { boostTier, isVipTesting, isVipUnlocked } from '../core/vip.js';
+import { timeSkipQuote } from '../core/timeSkip.js';
+import { sirensQuote } from '../core/incidentSupport.js';
+import {
+  STORE_NOTICE,
+  packageTotal,
+  storeBalance,
+  storeCategory,
+  storeDistrictLocked,
+  storePackage,
+  storePackages,
+  storeTierLabel,
+} from '../core/store.js';
+
+const esc = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+
+const pct = (value) => `${(Math.max(0, Math.min(1, value)) * 100).toFixed(0)}%`;
+
+function bar(ratio, tone = '') {
+  return `<div class="bar ${tone}"><i style="width:${Math.max(0, Math.min(1, ratio)) * 100}%"></i></div>`;
+}
+
+function fmtTime(ms) {
+  if (ms === null || ms === undefined) return '—';
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  if (minutes > 0) return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  return `${seconds}s`;
+}
+
+function tag(text, tone = '') {
+  return `<span class="tag ${tone}">${esc(text)}</span>`;
+}
+
+function currencyPill(currency, amount, extra = '') {
+  const meta = CURRENCIES[currency] ?? CURRENCIES.cash;
+  return `<span class="money" style="--c:${meta.color}"><i>${meta.symbol}</i>${formatNumber(amount)}${extra}</span>`;
+}
+
+function stat(label, value, hint = '') {
+  return `<div class="stat"><span>${esc(label)}</span><strong>${value}</strong>${hint ? `<small>${hint}</small>` : ''}</div>`;
+}
+
+/* ------------------------------------------------------------------ HUD */
+
+export function hudCurrencies(state) {
+  return unlockedCurrencies(state)
+    .map((id) => {
+      const meta = CURRENCIES[id];
+      const exact = Math.round(balanceOf(state, id)).toLocaleString('en-US');
+      return `<button type="button" class="hud-currency" data-action="currencyInfo" data-currency="${id}" style="--c:${meta.color}" title="${esc(meta.name)}: ${exact}">
+        <i>${meta.symbol}</i><span>${formatNumber(balanceOf(state, id))}</span>
+      </button>`;
+    })
+    .join('');
+}
+
+export function hudRate(state) {
+  const district = DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0];
+  const rate = incomeForCurrency(state, district.currency);
+  return `${currencyPill(district.currency, rate)}<small>/s</small>`;
+}
+
+export function districtLabel(state) {
+  const city = CITY_BY_ID[state.world?.activeCityId];
+  const district = (DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0]).name;
+  return city ? `${city.name} · ${district}` : district;
+}
+
+/* --------------------------------------------------------------- city UI */
+
+export function objectiveHtml(state) {
+  const objective = objectiveFor(state);
+  let progress = '';
+  if (objective.kind === 'district' && objective.info?.checks) {
+    const met = objective.info.checks.filter((check) => check.met).length;
+    progress = bar(met / objective.info.checks.length);
+  }
+  return `<div class="objective-inner">
+    <div class="objective-copy"><span class="eyebrow">NEXT OBJECTIVE</span><strong>${esc(objective.title)}</strong><small>${esc(objective.detail)}</small></div>
+    ${progress}
+    <button type="button" class="btn small ghost" data-action="nav" data-screen="city-management">View</button>
+  </div>`;
+}
+
+export function districtChips(state) {
+  return DISTRICTS.map((district) => {
+    const unlocked = Boolean(state.districts[district.id]?.unlocked);
+    const summary = districtSummary(state, district.id);
+    const active = state.currentDistrictId === district.id;
+    return `<button type="button" class="district-chip ${unlocked ? '' : 'locked'} ${active ? 'is-active' : ''}" data-action="focusDistrict" data-id="${district.id}" style="--c:${district.theme.accent}">
+      <span class="chip-name">${unlocked ? esc(district.name.replace(' District', '')) : `🔒 ${esc(district.name.replace(' District', ''))}`}</span>
+      <span class="chip-meta">${unlocked ? `${summary.unlocked}/${summary.businesses} open` : money(district.unlockCurrency, district.unlockCost)}</span>
+    </button>`;
+  }).join('');
+}
+
+export function cityPanel(state, selection) {
+  if (selection?.type === 'business') return businessPanel(state, selection.id);
+  if (selection?.type === 'district') return districtPanel(state, selection.id);
+  return districtPanel(state, state.currentDistrictId);
+}
+
+function businessPanel(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  if (!snapshot) return '';
+  const { def, district, business } = snapshot;
+  const districtUnlocked = Boolean(state.districts[district.id]?.unlocked);
+  const founded = Boolean(state.districtFounded?.[district.id]);
+  const nextLease = snapshot.nextLeaseAt;
+
+  const header = `<div class="panel-head">
+    <div class="panel-title"><span class="panel-icon" style="--c:${def.color}">${def.icon}</span><div><strong>${esc(def.name)}</strong><small>${esc(district.name)} · Level ${snapshot.level}</small></div></div>
+    <button type="button" class="icon-btn" data-action="closePanel" aria-label="Close">✕</button>
+  </div>`;
+
+  if (!districtUnlocked) {
+    return `<div class="panel">${header}
+      <div class="panel-note">🔒 ${esc(district.name)} is still locked. Unlock the district to open this business.</div>
+      <button type="button" class="btn" data-action="nav" data-screen="city-management">View district requirements</button>
+    </div>`;
+  }
+
+  if (!business.unlocked) {
+    const cost = founded ? def.unlockCost : 0;
+    const affordable = canPay(state, district.currency, cost);
+    return `<div class="panel">${header}
+      ${!founded ? `<div class="panel-note founding">★ Founding business — your first pick in ${esc(district.name)} is free. The others must be bought.</div>` : ''}
+      <div class="stat-row">
+        ${stat('Opening cost', founded ? currencyPill(district.currency, cost) : 'FREE', founded ? '' : 'founding choice')}
+        ${stat('Weekly lease once open', currencyPill(district.currency, def.leaseBase))}
+        ${stat('Station types', '6')}
+      </div>
+      <button type="button" class="btn primary" data-action="openBusinessNow" data-id="${businessId}" ${founded && !affordable ? 'disabled' : ''}>
+        ${founded ? `Open business — ${money(district.currency, cost)}` : 'Choose as founding business'}
+      </button>
+      ${founded && !affordable ? `<small class="muted">You need ${money(district.currency, cost - balanceOf(state, district.currency))} more.</small>` : ''}
+    </div>`;
+  }
+
+  const leaseTone = snapshot.leaseStatus === 'delinquent' ? 'bad' : snapshot.leaseStatus === 'grace' ? 'warn' : '';
+  const crisis = snapshot.crisisStatus;
+  return `<div class="panel">${header}
+    <div class="tag-row">
+      ${crisis === 'destroyed' ? tag('🔥 DESTROYED', 'bad') : crisis === 'foreclosed' ? tag('🏦 FORECLOSED', 'bad') : crisis === 'strike' ? tag('✊ ON STRIKE', 'bad') : crisis === 'delinquent' ? tag('⚠ DELINQUENT', 'bad') : tag('OPEN', 'good')}
+      ${business.owned ? tag('★ OWNED', 'gold') : tag('LEASED', '')}
+      ${snapshot.operational ? tag('OPERATIONAL', 'good') : tag('NOT OPERATIONAL', '')}
+      ${leaseTone && crisis === 'normal' ? tag(snapshot.leaseStatus.toUpperCase(), leaseTone) : ''}
+    </div>
+    <div class="stat-row">
+      ${stat('Income', `${currencyPill(snapshot.currency, snapshot.income)}<small>/s</small>`)}
+      ${stat('Weekly net', currencyPill(snapshot.currency, snapshot.netWeekly))}
+      ${stat('Stations', `${snapshot.stationsBuilt}/6`, bar(snapshot.stationRatio))}
+      ${stat('Team bonus', `+${(snapshot.workerBonus * 100).toFixed(0)}%`)}
+    </div>
+    <div class="kv">
+      <span>Weekly lease</span><strong>${business.owned ? 'None — owned' : money(snapshot.currency, snapshot.rent)}</strong>
+      <span>Next charge</span><strong>${business.owned ? '—' : fmtTime(nextLease ? nextLease - Date.now() : 0)}</strong>
+      <span>Invested</span><strong>${money(snapshot.currency, snapshot.investment)}</strong>
+    </div>
+    <div class="panel-actions">
+      ${crisis === 'destroyed'
+        ? `<button type="button" class="btn danger" data-action="openRebuild" data-id="${businessId}">Rebuild — ${money(snapshot.currency, business.destruction?.rebuildCost ?? 0)}</button>`
+        : crisis === 'foreclosed'
+          ? `<button type="button" class="btn danger" data-action="openForeclosure" data-id="${businessId}">Recover from bank</button>`
+          : crisis === 'strike'
+            ? `<button type="button" class="btn warn" data-action="openStrike" data-id="${businessId}">Settle strike</button>`
+            : crisis === 'delinquent'
+              ? `<button type="button" class="btn warn" data-action="openDelinquency" data-id="${businessId}">Recover lease</button>`
+              : `<button type="button" class="btn primary" data-action="enterInterior" data-id="${businessId}">Enter interior</button>`}
+      <button type="button" class="btn ghost" data-action="openBusiness" data-id="${businessId}">Manage</button>
+      ${crisis === 'normal' && snapshot.leaseStatus !== 'current' && !business.owned ? `<button type="button" class="btn warn" data-action="payOverdue" data-id="${businessId}">Pay overdue</button>` : ''}
+      <button type="button" class="btn ghost" data-action="openEventLog" data-id="${businessId}">Event log</button>
+    </div>
+  </div>`;
+}
+
+function districtPanel(state, districtId) {
+  const district = DISTRICT_BY_ID[districtId];
+  const info = districtUnlockInfo(state, districtId);
+  const summary = districtSummary(state, districtId);
+  const unlocked = Boolean(state.districts[districtId]?.unlocked);
+
+  const header = `<div class="panel-head">
+    <div class="panel-title"><span class="panel-icon" style="--c:${district.theme.accent}">${unlocked ? '🏙️' : '🔒'}</span>
+      <div><strong>${esc(district.name)}</strong><small>${esc(district.tagline)} · ${esc(CURRENCIES[district.currency].name)}</small></div>
+    </div>
+    <button type="button" class="icon-btn" data-action="closePanel" aria-label="Close">✕</button>
+  </div>`;
+
+  if (!unlocked) {
+    return `<div class="panel">${header}
+      <p class="muted">${esc(district.description)}</p>
+      <div class="checks">
+        ${info.checks
+          .map(
+            (check) => `<div class="check ${check.met ? 'met' : ''}">
+              <span class="check-mark">${check.met ? '✓' : '•'}</span>
+              <span>${esc(check.label)}</span>
+              <strong>${check.format(check.actual)} / ${check.format(check.required)}</strong>
+            </div>`,
+          )
+          .join('')}
+      </div>
+      <button type="button" class="btn primary" data-action="unlockDistrict" data-id="${district.id}" ${info.canUnlock ? '' : 'disabled'}>
+        Unlock for ${money(district.unlockCurrency, district.unlockCost)}
+      </button>
+      ${info.checks.some((check) => !check.met) ? '<small class="muted">Meet every requirement to unlock.</small>' : ''}
+    </div>`;
+  }
+
+  const businesses = Object.values(state.businesses).filter((business) => business.districtId === district.id);
+  return `<div class="panel">${header}
+    <p class="muted small">${esc(district.description)}</p>
+    <div class="stat-row">
+      ${stat('Open', `${summary.unlocked}/${summary.businesses}`, bar(summary.unlocked / summary.businesses))}
+      ${stat('Operational', `${summary.operational}`)}
+      ${stat('Income', `${currencyPill(district.currency, summary.income)}<small>/s</small>`)}
+      ${stat('Rent / week', currencyPill(district.currency, summary.rent))}
+    </div>
+    <div class="list scroll">
+      ${businesses
+        .map((business) => {
+          const def = BUSINESS_BY_ID[business.id];
+          const snapshot = businessSnapshot(state, business.id);
+          const crisis = snapshot?.crisisStatus ?? 'normal';
+          const statusTag = !business.unlocked
+            ? tag('LOCKED')
+            : crisis === 'destroyed'
+              ? tag('🔥 RUINED', 'bad')
+              : crisis === 'foreclosed'
+                ? tag('🏦 BANK', 'bad')
+                : crisis === 'strike'
+                  ? tag('✊ STRIKE', 'bad')
+                  : crisis === 'delinquent'
+                    ? tag('⚠ LATE', 'bad')
+                    : tag(business.owned ? 'OWNED' : 'OPEN', business.owned ? 'gold' : 'good');
+          const detail = !business.unlocked
+            ? `Locked · ${money(district.currency, def.unlockCost)}`
+            : crisis === 'destroyed'
+              ? 'Ruined — rebuild required'
+              : crisis === 'foreclosed'
+                ? 'Seized — recovery required'
+                : crisis === 'strike'
+                  ? 'On strike — production stopped'
+                  : crisis === 'delinquent'
+                    ? `${snapshot.leaseCrisis?.days ?? 0} delinquent day(s) · interest ${money(district.currency, snapshot.leaseCrisis?.interest ?? 0)}`
+                    : `Lv ${business.level} · ${business.owned ? 'Owned' : 'Leased'}`;
+          return `<button type="button" class="list-row ${business.unlocked ? '' : 'dim'}" data-action="selectBusiness" data-id="${business.id}">
+            <span class="row-icon" style="--c:${def.color}">${def.icon}</span>
+            <span class="row-main"><strong>${esc(def.name)}</strong><small>${detail}</small></span>
+            <span class="row-end">${statusTag}</span>
+          </button>`;
+        })
+        .join('')}
+    </div>
+    <button type="button" class="btn ghost" data-action="nav" data-screen="city-management">District progress</button>
+  </div>`;
+}
+
+/* --------------------------------------------------------- business list */
+
+export function businessesScreen(state) {
+  const sections = DISTRICTS.filter((district) => state.districts[district.id]?.unlocked).map((district) => {
+    const businesses = Object.values(state.businesses).filter((business) => business.districtId === district.id);
+    const open = businesses.filter((business) => business.unlocked);
+    return `<section class="district-block">
+      <div class="block-head">
+        <h3 style="--c:${district.theme.accent}">${esc(district.name)}</h3>
+        <span class="muted">${open.length}/${businesses.length} open · ${currencyPill(district.currency, incomeForCurrency(state, district.currency))}/s</span>
+      </div>
+      <div class="business-grid">
+        ${businesses
+          .map((business) => {
+            const def = BUSINESS_BY_ID[business.id];
+            const snapshot = businessSnapshot(state, business.id);
+            const status = !business.unlocked
+              ? tag('LOCKED')
+              : snapshot.crisisStatus === 'destroyed'
+                ? tag('🔥 DESTROYED', 'bad')
+                : snapshot.crisisStatus === 'foreclosed'
+                  ? tag('🏦 FORECLOSED', 'bad')
+                  : snapshot.crisisStatus === 'strike'
+                    ? tag('✊ STRIKE', 'bad')
+                    : snapshot.crisisStatus === 'delinquent'
+                      ? tag('⚠ DELINQUENT', 'bad')
+                      : business.owned
+                        ? tag('★ OWNED', 'gold')
+                        : snapshot.leaseStatus === 'grace'
+                          ? tag('GRACE', 'warn')
+                          : tag('OPEN', 'good');
+            return `<article class="business-card ${business.unlocked ? '' : 'is-locked'}" style="--c:${def.color}">
+              <div class="bc-head">
+                <span class="bc-icon">${def.icon}</span>
+                <div class="bc-title"><strong>${esc(def.name)}</strong><small>${business.unlocked ? `Level ${business.level}${business.vp?.level ? ` · VP ${business.vp.level}` : ''}${snapshot.boost ? ' · ⚡ Boosted' : ''}` : 'Not opened'}</small></div>
+                ${status}
+              </div>
+              ${business.unlocked
+                ? `<div class="bc-stats">
+                    <span>${currencyPill(district.currency, snapshot.income)}<small>/s</small></span>
+                    <span>Lease ${business.owned ? '—' : money(district.currency, snapshot.rent)}</span>
+                    <span>${snapshot.stationsBuilt}/6 stations</span>
+                  </div>
+                  ${bar(snapshot.stationRatio, snapshot.stationRatio >= 0.75 ? 'gold' : '')}
+                  <div class="bc-actions">
+                    <button type="button" class="btn small primary" data-action="enterInterior" data-id="${business.id}">Interior</button>
+                    <button type="button" class="btn small ghost" data-action="openBusiness" data-id="${business.id}">Details</button>
+                  </div>`
+                : `<div class="bc-stats"><span>${money(district.currency, def.unlockCost)} to open</span><span>${money(district.currency, def.leaseBase)}/week lease</span></div>
+                  <button type="button" class="btn small" data-action="openBusinessNow" data-id="${business.id}" ${!state.districtFounded?.[district.id] ? '' : canPay(state, district.currency, def.unlockCost) ? '' : 'disabled'}>
+                    ${state.districtFounded?.[district.id] ? `Open — ${money(district.currency, def.unlockCost)}` : 'Founding business — free'}
+                  </button>`}
+            </article>`;
+          })
+          .join('')}
+      </div>
+    </section>`;
+  });
+
+  return `${sections.join('')}
+    ${DISTRICTS.filter((district) => !state.districts[district.id]?.unlocked).length
+      ? `<section class="district-block"><div class="block-head"><h3>Locked districts</h3><span class="muted">Unlock in City Management</span></div>
+        <div class="locked-list">${DISTRICTS.filter((district) => !state.districts[district.id]?.unlocked)
+          .map((district) => `<button type="button" class="list-row dim" data-action="focusDistrict" data-id="${district.id}"><span class="row-icon">🔒</span><span class="row-main"><strong>${esc(district.name)}</strong><small>${esc(district.description)}</small></span><span class="row-end">${money(district.unlockCurrency, district.unlockCost)}</span></button>`)
+          .join('')}</div></section>`
+      : ''}`;
+}
+
+/* ------------------------------------------------------ business detail */
+
+const CRISIS_LABELS = {
+  'lease-delinquent': 'Lease delinquency',
+  'lease-interest': 'Interest accrued',
+  'bank-foreclosure': 'Bank foreclosure',
+  'station-liquidation': 'Station liquidation',
+  'foreclosure-recovery-available': 'Recovery available',
+  'lease-recovered': 'Lease recovered',
+  'foreclosure-recovered': 'Business recovered',
+  'strike-start': 'Strike started',
+  'strike-escalation': 'Strike escalation',
+  'strike-settled': 'Strike settled',
+  'worker-rebellion': 'Worker rebellion',
+  'business-destroyed': 'Business destroyed',
+  'business-rebuilt': 'Business rebuilt',
+  'weather-damage': 'Weather damage',
+  'kaiju-attack': 'Kaiju attack',
+  'weather-repaired': 'Weather repairs',
+  'kaiju-repaired': 'Kaiju repairs',
+  'incident-sheltered': 'Reinforcement held',
+  reinforcement: 'District reinforced',
+  'sirens-purchased': 'Sirens subscription',
+  'insurance-purchased': 'Incident insurance',
+};
+
+function dayAt(state, at) {
+  if (!Number.isFinite(Number(at))) return '—';
+  return `Day ${gameDayOf(state, at)} · ${clockLabel(at)}`;
+}
+
+function warningClass(days) {
+  if (days >= 7) return 'is-critical';
+  if (days >= 6) return 'is-red';
+  if (days >= 4) return 'is-red';
+  if (days >= 2) return 'is-orange';
+  return 'is-amber';
+}
+
+function warningLabel(days) {
+  if (days >= 7) return 'FORECLOSURE PENDING';
+  if (days >= 6) return 'FINAL WARNING';
+  if (days >= 4) return 'SERIOUS WARNING';
+  if (days >= 2) return 'DELINQUENT';
+  return 'PAYMENT LATE';
+}
+
+/** Weather or Kaiju damage card; shown alongside any active crisis. */
+function damageCard(state, businessId, snapshot) {
+  const quote = Crisis.damageQuote(state, businessId);
+  if (!quote) return '';
+  const { currency } = snapshot;
+  const affordable = canPay(state, quote.currency, quote.payable);
+  const isKaiju = quote.kind === 'kaiju';
+  return `<div class="card crisis-card ${isKaiju ? 'is-kaiju' : 'is-weather'}">
+    <div class="card-head"><h3>${quote.icon ?? (isKaiju ? '🦖' : '⛈')} ${esc(quote.label ?? (isKaiju ? 'Kaiju attack' : 'Weather damage'))}</h3>${tag(isKaiju ? 'KAIJU DAMAGE' : 'WEATHER DAMAGE', 'bad')}</div>
+    <p class="muted">${isKaiju ? 'The attack damaged this business.' : 'Severe weather damaged this business.'} Output is down ${Math.round(quote.penalty * 100)}% until repairs are paid.</p>
+    <div class="kv">
+      <span>Damage type</span><strong>${isKaiju ? 'Kaiju' : 'Weather'} · ${esc(quote.label ?? 'Incident')}</strong>
+      <span>Output penalty</span><strong class="text-bad">−${Math.round(quote.penalty * 100)}%</strong>
+      <span>Repair cost</span><strong>${money(quote.currency, quote.payable)}${quote.coverage > 0 ? ` <small>· ${Math.round(quote.coverage * 100)}% insured</small>` : ''}</strong>
+      <span>Available</span><strong>${money(currency, balanceOf(state, quote.currency))}</strong>
+    </div>
+    <button type="button" class="btn ${affordable ? 'primary' : 'ghost'}" data-action="openDamage" data-id="${businessId}">${affordable ? 'Repair damage' : 'Inspect repair'}</button>
+  </div>`;
+}
+
+/** Crisis card embedded in the business detail and interior screens. */
+export function crisisCards(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  if (!snapshot) return '';
+  const damage = damageCard(state, businessId, snapshot);
+  const crisis = crisisOnlyCard(state, businessId, snapshot);
+  return `${damage}${crisis}`;
+}
+
+function crisisOnlyCard(state, businessId, snapshot) {
+  if (!snapshot || !snapshot.crisisStatus || snapshot.crisisStatus === 'normal') return '';
+  const { business, currency } = snapshot;
+
+  if (snapshot.crisisStatus === 'destroyed') {
+    const quote = Crisis.rebuildQuote(state, businessId);
+    return `<div class="card crisis-card is-destroyed">
+      <div class="card-head"><h3>🔥 Ruined building</h3>${tag('DESTROYED', 'bad')}</div>
+      <p class="muted">${esc(business.destruction.reason ?? 'The workforce rebelled and destroyed this business.')}</p>
+      <div class="kv">
+        <span>Destroyed</span><strong>${dayAt(state, business.destruction.at)}</strong>
+        <span>Stations lost</span><strong>${business.destruction.stationsLost ?? 0}</strong>
+        <span>Workers lost</span><strong>${business.destruction.workersLost?.length ?? 0}</strong>
+        <span>Rebuild cost</span><strong class="text-bad">${money(currency, quote?.cost ?? business.destruction.rebuildCost ?? 0)}</strong>
+      </div>
+      <button type="button" class="btn danger" data-action="openRebuild" data-id="${businessId}">Rebuild business</button>
+    </div>`;
+  }
+
+  if (snapshot.crisisStatus === 'foreclosed') {
+    const quote = Crisis.foreclosureQuote(state, businessId);
+    return `<div class="card crisis-card is-critical">
+      <div class="card-head"><h3>🏦 Foreclosed by the bank</h3>${tag('FORECLOSED', 'bad')}</div>
+      <p class="muted">Operations are stopped and every purchased station was liquidated at 25% of its original price.</p>
+      <div class="kv">
+        <span>Foreclosed</span><strong>${dayAt(state, business.leaseCrisis.foreclosedAt)}</strong>
+        <span>Recovery balance</span><strong class="text-bad">${money(currency, quote?.balance ?? business.leaseCrisis.recovery?.balance ?? 0)}</strong>
+        <span>Liquidation paid</span><strong>${money(currency, business.leaseCrisis.liquidation?.proceeds ?? 0)}</strong>
+        <span>Stations sold</span><strong>${business.leaseCrisis.liquidation?.stationCount ?? 0}</strong>
+      </div>
+      <button type="button" class="btn danger" data-action="openForeclosure" data-id="${businessId}">Recover business</button>
+    </div>`;
+  }
+
+  if (snapshot.crisisStatus === 'strike') {
+    const quote = Crisis.strikeQuote(state, businessId);
+    return `<div class="card crisis-card is-strike">
+      <div class="card-head"><h3>✊ Workers on strike</h3>${tag('ON STRIKE', 'bad')}</div>
+      <p class="muted">Production and income are stopped at this business until the labor dispute is settled. Other businesses keep working.</p>
+      <div class="kv">
+        <span>Started</span><strong>${dayAt(state, quote?.startAt)}</strong>
+        <span>Affected workers</span><strong>${quote?.workers ?? 0}</strong>
+        <span>Settlement</span><strong class="text-bad">${money(currency, quote?.currentCost ?? 0)}</strong>
+        <span>Rebellion in</span><strong>${quote?.rebellionDaysLeft ?? 0} day(s)</strong>
+      </div>
+      <button type="button" class="btn warn" data-action="openStrike" data-id="${businessId}">Manage strike</button>
+    </div>`;
+  }
+
+  const quote = Crisis.delinquencyQuote(state, businessId);
+  if (!quote) return '';
+  return `<div class="card crisis-card ${warningClass(quote.days)}">
+    <div class="card-head"><h3>⚠ Delinquent lease</h3>${tag(warningLabel(quote.days), 'bad')}</div>
+    <p class="muted">Interest accrues once per completed calendar day at ${(quote.dailyRate * 100).toFixed(1)}% of the original weekly lease. Foreclosure follows after ${LEASE_CRISIS.foreclosureDays} full delinquent days.</p>
+    <div class="crisis-meter"><span style="width:${Math.min(100, (quote.days / LEASE_CRISIS.foreclosureDays) * 100)}%"></span></div>
+    <div class="kv">
+      <span>Delinquent since</span><strong>${dayAt(state, quote.startAt)}</strong>
+      <span>Days delinquent</span><strong>${quote.days} / ${LEASE_CRISIS.foreclosureDays}</strong>
+      <span>Daily interest</span><strong>${money(currency, quote.dailyInterest)}</strong>
+      <span>Total interest</span><strong>${money(currency, quote.interest)}</strong>
+      <span>Recovery balance</span><strong class="text-bad">${money(currency, quote.balance)}</strong>
+      <span>Foreclosure in</span><strong>${quote.foreclosureDaysLeft} day(s)</strong>
+    </div>
+    <button type="button" class="btn warn" data-action="openDelinquency" data-id="${businessId}">Recover lease</button>
+  </div>`;
+}
+
+/** Event ledger, optionally scoped to one business. */
+export function eventHistoryCard(state, { businessId = null, limit = 8 } = {}) {
+  const events = (state.crisis?.history ?? [])
+    .filter((event) => !businessId || event.businessId === businessId)
+    .slice(-limit)
+    .reverse();
+  return `<div class="card event-log">
+    <div class="card-head"><h3>Event history</h3><span class="muted">${events.length ? `Last ${events.length}` : 'No crisis events yet'}</span></div>
+    ${events.length
+      ? `<div class="event-list">${events.map((event) => `<div class="event-row tone-${event.severity ?? 'info'}">
+          <span class="event-date">${dayAt(state, event.at)}</span>
+          <span class="event-main"><strong>${esc(CRISIS_LABELS[event.type] ?? event.type)}</strong><small>${esc(event.businessName ?? 'Citywide')}${event.districtId ? ` · ${esc(DISTRICT_BY_ID[event.districtId]?.name ?? event.districtId)}` : ''} — ${esc(event.outcome ?? '')}</small></span>
+          <span class="event-amount">${event.amount ? money(event.currency ?? 'cash', Math.abs(event.amount)) : '—'}</span>
+        </div>`).join('')}</div>`
+      : '<p class="muted small">Strikes, weather damage, Kaiju attacks, foreclosures and recoveries will be recorded here.</p>'}
+  </div>`;
+}
+
+export function businessScreen(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  if (!snapshot) return '<div class="empty">Business not found.</div>';
+  const { def, business, district } = snapshot;
+  if (!business.unlocked) return `<div class="card"><h3>${esc(def.name)}</h3><p class="muted">This business is not open yet.</p></div>`;
+  if (['destroyed', 'foreclosed'].includes(snapshot.crisisStatus)) {
+    return `<div class="detail-grid crisis-lock-grid">${crisisCards(state, businessId)}${eventHistoryCard(state, { businessId, limit: 10 })}</div>`;
+  }
+
+  const lease = leaseStateOf(business);
+  const leaseTone = lease.status === 'delinquent' ? 'bad' : lease.status === 'grace' ? 'warn' : 'good';
+  const buyout = buyoutPriceFor(state, businessId);
+  const buyoutBlocked = !business.owned && lease.status !== 'current';
+  const slotCost = slotUpgradeCost(state, businessId);
+  const levelCost = businessUpgradeCost(state, businessId);
+  const workers = business.assignments.map((workerId) => (workerId ? state.workers[workerId] : null));
+
+  return `
+  <div class="detail-grid">
+    <div class="card">
+      <div class="card-head"><h3>Performance</h3>${snapshot.crisisStatus === 'strike'
+        ? tag('ON STRIKE', 'bad')
+        : snapshot.crisisStatus === 'delinquent'
+          ? tag('DELINQUENT', 'bad')
+          : tag(snapshot.operational ? 'OPERATIONAL' : 'BUILDING UP', snapshot.operational ? 'good' : '')}</div>
+      <div class="stat-row">
+        ${stat('Per second', `${currencyPill(snapshot.currency, snapshot.income)}`)}
+        ${stat('Per minute', currencyPill(snapshot.currency, snapshot.incomePerMinute))}
+        ${stat('Weekly income', currencyPill(snapshot.currency, snapshot.weeklyIncome))}
+        ${stat('Weekly lease', business.owned ? 'Owned' : money(snapshot.currency, snapshot.rent))}
+        ${stat('Weekly net', currencyPill(snapshot.currency, snapshot.netWeekly))}
+        ${stat('Effective productivity', formatNumber(snapshot.effectiveProductivity), snapshot.boost ? `Boost ×${(1 + snapshot.boost.bonus).toFixed(1)}` : '')}
+      </div>
+      <div class="kv">
+        <span>Level</span><strong>${business.level} <button type="button" class="btn tiny" data-action="levelBusiness" data-id="${businessId}">Upgrade · ${money(snapshot.currency, levelCost)}</button></strong>
+        <span>Worker team</span><strong>+${(snapshot.workerBonus * 100).toFixed(1)}%</strong>
+        <span>Stations</span><strong>${snapshot.stationsBuilt}/${snapshot.stationsTotal}</strong>
+        <span>Invested</span><strong>${money(snapshot.currency, snapshot.investment)}</strong>
+        <span>Earned</span><strong>${money(snapshot.currency, snapshot.history.earned)}</strong>
+        <span>Leases paid</span><strong>${money(snapshot.currency, snapshot.history.leases)}</strong>
+      </div>
+    </div>
+
+    ${crisisCards(state, businessId)}
+
+    <div class="card">
+      <div class="card-head"><h3>Lease</h3>${tag(lease.status.toUpperCase(), leaseTone)}</div>
+      ${business.owned
+        ? `<p class="muted">The building is owned outright. No weekly lease is charged.</p>
+           <div class="kv"><span>Purchased</span><strong>${business.purchasedAt ? new Date(business.purchasedAt).toLocaleDateString() : '—'}</strong><span>Price paid</span><strong>${money(snapshot.currency, business.purchasePrice ?? 0)}</strong></div>`
+        : `<div class="stat-row">
+            ${stat('Rent per week', money(snapshot.currency, snapshot.rent))}
+            ${stat('Next charge', fmtTime(snapshot.nextLeaseAt ? snapshot.nextLeaseAt - Date.now() : 0))}
+            ${stat('Overdue', money(snapshot.currency, lease.overdueAmount ?? 0))}
+          </div>
+          ${lease.status !== 'current' ? (snapshot.crisisStatus === 'delinquent'
+            ? `<p class="muted small">Delinquency stops output and accrues daily interest. Recover the lease to restore access.</p><button type="button" class="btn warn" data-action="openDelinquency" data-id="${businessId}">Recover delinquent lease</button>`
+            : `<p class="muted small">Grace halves output, delinquency stops it. Your upgrades are never lost.</p><button type="button" class="btn warn" data-action="payOverdue" data-id="${businessId}">Pay overdue lease</button>`)
+          : ''}
+          <p class="muted small">Late payments are charged automatically from this district's currency. Tap the lease button to clear arrears.</p>`}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Own this building</h3>${business.owned ? tag('OWNED', 'gold') : tag(snapshot.eligibleForBuyout ? 'AVAILABLE' : `${snapshot.stationsBuilt}/6 STATIONS`)}</div>
+      <p class="muted small">Buying the building removes its weekly lease forever and adds +5% output.</p>
+      ${bar(snapshot.stationRatio, snapshot.stationRatio >= 0.75 ? 'gold' : '')}
+      <div class="kv"><span>Requirement</span><strong>5 of 6 stations</strong><span>Buyout price</span><strong>${money(snapshot.currency, buyout.price)}</strong><span>Weekly saving</span><strong>${money(snapshot.currency, snapshot.rent)}</strong></div>
+      ${buyoutBlocked ? '<p class="muted small">Settle the overdue lease before buying — a buyout never clears arrears.</p>' : ''}
+      <button type="button" class="btn gold" data-action="buyBuilding" data-id="${businessId}" ${business.owned || !snapshot.eligibleForBuyout || buyoutBlocked ? 'disabled' : ''}>${business.owned ? 'Already owned' : buyoutBlocked ? 'Lease in arrears' : `Buy building — ${money(snapshot.currency, buyout.price)}`}</button>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Worker slots</h3><span class="muted">${workers.filter(Boolean).length}/${business.slots}</span></div>
+      <div class="slot-grid">
+        ${workers
+          .map((worker, index) => `<div class="slot ${worker ? 'filled' : ''}">
+            ${worker
+              ? `<span class="slot-portrait rarity-${worker.rarity}">${worker.portrait}</span><div class="slot-info"><strong>${esc(worker.name)}</strong><small>${esc(worker.role)} · Lv ${worker.level} · +${(workerBonusValue(worker) * 100).toFixed(0)}%</small></div><button type="button" class="btn tiny ghost" data-action="unassignWorker" data-worker="${worker.id}">Remove</button>`
+              : `<span class="slot-portrait empty">＋</span><div class="slot-info"><strong>Empty slot</strong><small>Assign a recruited worker</small></div><button type="button" class="btn tiny" data-action="assignMenu" data-id="${businessId}" data-slot="${index}">Assign</button>`}
+          </div>`)
+          .join('')}
+      </div>
+      <button type="button" class="btn ghost" data-action="addSlot" data-id="${businessId}" ${business.slots >= GAME.maxWorkerSlots ? 'disabled' : ''}>
+        ${business.slots >= GAME.maxWorkerSlots ? 'Maximum slots' : `Add slot — ${money(snapshot.currency, slotCost)}`}
+      </button>
+    </div>
+    ${vipBusinessCard(state, businessId)}
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>Stations</h3><span class="muted">Buy, then upgrade forever</span></div>
+    <div class="station-table">
+      ${stationRows(state, businessId)
+        .map((row) => `<div class="station-line ${row.built ? '' : 'is-locked'}">
+          <span class="station-index">${row.index + 1}</span>
+          <span class="station-name"><strong>${esc(row.name)}</strong><small>${row.built ? `Level ${row.level} · ${money(snapshot.currency, row.income)}/s` : row.unlocked ? 'Ready to build' : 'Requires previous station'}</small></span>
+          <span class="station-bar">${bar(row.built ? Math.min(1, (row.level + 1) / 12) : 0)}</span>
+          <button type="button" class="btn small ${row.built ? 'ghost' : 'primary'}" data-action="${row.built ? 'upgradeStation' : 'buyStation'}" data-id="${businessId}" data-index="${row.index}" ${row.unlocked && canPay(state, snapshot.currency, row.cost) ? '' : 'disabled'}>
+            ${row.built ? `Upgrade · ${money(snapshot.currency, row.cost)}` : `Build · ${money(snapshot.currency, row.cost)}`}
+          </button>
+        </div>`)
+        .join('')}
+    </div>
+  </div>`;
+}
+
+/* --------------------------------------------------------- interior panel */
+
+export function interiorPanel(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  if (!snapshot) return '';
+  const rows = stationRows(state, businessId);
+  const business = snapshot.business;
+  const workers = business.assignments.map((workerId) => (workerId ? state.workers[workerId] : null));
+  return `<div class="interior-cards">
+    ${crisisCards(state, businessId)}
+    <div class="card compact">
+      <div class="card-head"><h3>Stations</h3><span class="muted">${snapshot.stationsBuilt}/6</span></div>
+      <div class="station-list">
+        ${rows
+          .map((row) => `<div class="station-item ${row.built ? '' : 'locked'}">
+            <span class="si-name"><strong>${esc(row.name)}</strong><small>${row.built ? `Lv ${row.level} · ${money(snapshot.currency, row.income)}/s` : row.unlocked ? 'Not built' : 'Locked'}</small></span>
+            <button type="button" class="btn tiny ${row.built ? 'ghost' : 'primary'}" data-action="${row.built ? 'upgradeStation' : 'buyStation'}" data-id="${businessId}" data-index="${row.index}" ${row.unlocked && canPay(state, snapshot.currency, row.cost) ? '' : 'disabled'}>
+              ${row.built ? money(snapshot.currency, row.cost) : `Build ${money(snapshot.currency, row.cost)}`}
+            </button>
+          </div>`)
+          .join('')}
+      </div>
+    </div>
+    <div class="card compact">
+      <div class="card-head"><h3>Team</h3><span class="muted">+${(snapshot.workerBonus * 100).toFixed(0)}%</span></div>
+      <div class="slot-list">
+        ${workers
+          .map((worker, index) => `<div class="slot-row">${worker ? `<span class="slot-portrait rarity-${worker.rarity}">${worker.portrait}</span><span><strong>${esc(worker.name)}</strong><small>Lv ${worker.level}</small></span>` : `<span class="slot-portrait empty">＋</span><span><small>Empty slot ${index + 1}</small></span>`}
+            <button type="button" class="btn tiny ghost" data-action="${worker ? 'unassignWorker' : 'assignMenu'}" ${worker ? `data-worker="${worker.id}"` : `data-id="${businessId}" data-slot="${index}"`}>${worker ? 'Remove' : 'Assign'}</button>
+          </div>`)
+          .join('')}
+      </div>
+      <div class="kv"><span>Income</span><strong>${money(snapshot.currency, snapshot.income)}/s</strong><span>Lease</span><strong>${business.owned ? 'None' : `${money(snapshot.currency, snapshot.rent)}/wk`}</strong></div>
+    </div>
+  </div>${vipBusinessCard(state, businessId)}`;
+}
+
+/* ------------------------------------------------------------ workers UI */
+
+export function workersScreen(state) {
+  const modes = ['single', 'ten', 'premium'].map((mode) => ({ mode, offer: drawOffer(state, mode) }));
+  const legendary = pityProgressFor(state, 'single');
+  const premiumLegendary = pityProgressFor(state, 'premium');
+  const workers = roster(state);
+  const odds = oddsTable(state, 'premium');
+
+  const drawCards = modes
+    .map(({ mode, offer }) => {
+      const premium = mode === 'premium';
+      const disabled = !canPay(state, offer.currency, offer.cost);
+      const label = mode === 'single' ? 'Single Draw' : mode === 'ten' ? '10× Draw' : 'Premium 5× Draw';
+      return `<article class="draw-card ${premium ? 'is-premium' : ''}">
+        <div class="draw-head"><strong>${label}</strong>${premium ? tag('BEST ODDS', 'gold') : mode === 'ten' ? tag('RARE GUARANTEED', 'good') : ''}</div>
+        <p class="muted small">${premium ? '5 workers · Epic guaranteed · Rubies only' : `${offer.draws} worker${offer.draws > 1 ? 's' : ''}${mode === 'ten' ? ' · at least one Rare' : ''}`}</p>
+        <div class="draw-cost">${currencyPill(offer.currency, offer.cost)}</div>
+        <button type="button" class="btn ${premium ? 'gold' : 'primary'}" data-action="draw" data-mode="${mode}" ${disabled ? 'disabled' : ''}>Recruit</button>
+      </article>`;
+    })
+    .join('');
+
+  return `
+  <div class="draw-rail">${drawCards}</div>
+
+  <div class="card">
+    <div class="card-head"><h3>Pity &amp; odds</h3><span class="muted">Transparent, saved across sessions</span></div>
+    <div class="pity-grid">
+      <div class="pity">
+        <div class="pity-head"><strong>Legendary pity</strong><span>${legendary.draws}/${legendary.hardPity}</span></div>
+        ${bar(legendary.ratio, 'gold')}
+        <small class="muted">Guaranteed Legendary by draw ${legendary.hardPity}. Soft pity starts at ${legendary.softStart}.</small>
+      </div>
+      <div class="pity">
+        <div class="pity-head"><strong>Epic guarantee</strong><span>${legendary.sinceEpic}/${PITY.epicAfter}</span></div>
+        ${bar(legendary.sinceEpic / PITY.epicAfter)}
+        <small class="muted">At least one Epic every ${PITY.epicAfter} standard draws.</small>
+      </div>
+      <div class="pity">
+        <div class="pity-head"><strong>Premium legendary</strong><span>${premiumLegendary.draws}/${premiumLegendary.hardPity}</span></div>
+        ${bar(premiumLegendary.ratio, 'gold')}
+        <small class="muted">Premium draws keep their own counter.</small>
+      </div>
+    </div>
+    <details class="odds">
+      <summary>Show premium 5× odds</summary>
+      <div class="odds-table">
+        ${odds.map((row) => `<div class="odds-row"><span class="swatch" style="--c:${row.color}"></span><span>${esc(row.label)}</span><strong>${row.percent.toFixed(2)}%</strong><small>+${(RARITY_BY_ID[row.id]?.bonus * 100).toFixed(0)}% output</small></div>`).join('')}
+      </div>
+      <p class="muted small">Standard odds: ${RARITIES.map((rarity) => `${rarity.label} ${rarity.weight}%`).join(' · ')}. Guarantees replace the lowest result, so the draw count never changes.</p>
+    </details>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>Roster</h3><span class="muted">${workers.length} workers · ${formatNumber(state.fragments)} fragments</span></div>
+    ${workers.length === 0
+      ? '<p class="muted">No workers yet. Recruit your first team above.</p>'
+      : `<div class="worker-grid">
+        ${workers
+          .map((worker) => {
+            const rarity = workerRarity(worker);
+            const cost = workerLevelCost(worker);
+            const maxed = worker.level >= rarity.maxLevel;
+            const assigned = worker.assignedTo ? BUSINESS_BY_ID[worker.assignedTo] : null;
+            return `<article class="worker-card rarity-${worker.rarity}">
+              <div class="worker-top">
+                <span class="portrait">${worker.portrait}</span>
+                <div class="worker-meta"><strong>${esc(worker.name)}</strong><small>${esc(worker.role)}</small></div>
+                <span class="rarity-badge">${esc(rarity.label)}</span>
+              </div>
+              <div class="worker-stats">
+                <span>Lv ${worker.level}/${rarity.maxLevel}</span>
+                <span>+${(workerBonusValue(worker) * 100).toFixed(1)}% output</span>
+              </div>
+              ${bar(worker.level / rarity.maxLevel, 'gold')}
+              <div class="worker-foot">
+                <span class="muted small">${assigned ? `At ${esc(assigned.name)}` : 'Unassigned · assign inside a business'}</span>
+                <div class="worker-buttons">
+                  ${assigned ? `<button type="button" class="btn tiny ghost" data-action="unassignWorker" data-worker="${worker.id}">Remove</button>` : ''}
+                  <button type="button" class="btn tiny ${maxed ? 'ghost' : 'primary'}" data-action="levelWorker" data-worker="${worker.id}" ${maxed || state.fragments < cost ? 'disabled' : ''}>
+                    ${maxed ? 'Max' : `Level · ${cost}◆`}
+                  </button>
+                </div>
+              </div>
+            </article>`;
+          })
+          .join('')}
+      </div>`}
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3>Recent draws</h3><span class="muted">Last ${state.drawHistory.length}</span></div>
+    ${state.drawHistory.length === 0
+      ? '<p class="muted small">Your draw history will appear here.</p>'
+      : `<div class="history">${[...state.drawHistory].reverse().slice(0, 6).map((entry) => `<div class="history-row"><span>${new Date(entry.at).toLocaleTimeString()}</span><span>${esc(entry.mode)}</span><span>${entry.results.map((result) => `<i class="dot rarity-${result.rarity}" title="${esc(result.rarity)}"></i>`).join('')}</span><strong>${money(entry.currency, entry.cost)}</strong></div>`).join('')}</div>`}
+  </div>`;
+}
+
+/* ------------------------------------------------------- city management */
+
+export function cityManagementScreen(state) {
+  return `<div class="crisis-overview">${eventHistoryCard(state, { limit: 8 })}</div>
+  <div class="district-cards">
+    ${DISTRICTS.map((district) => {
+      const info = districtUnlockInfo(state, district.id);
+      const unlocked = Boolean(state.districts[district.id]?.unlocked);
+      const summary = districtSummary(state, district.id);
+      return `<article class="district-card ${unlocked ? 'is-open' : 'is-locked'}" style="--c:${district.theme.accent}">
+        <div class="dc-head">
+          <div><strong>${esc(district.name)}</strong><small>${esc(district.tagline)}</small></div>
+          ${unlocked ? tag('UNLOCKED', 'good') : tag('LOCKED')}
+        </div>
+        <p class="muted small">${esc(district.description)}</p>
+        <div class="dc-meta">
+          <span>${CURRENCIES[district.currency].symbol} ${esc(CURRENCIES[district.currency].name)}</span>
+          <span>${district.businessCount} businesses</span>
+          <span>${unlocked ? `${summary.operational} operational` : money(district.unlockCurrency, district.unlockCost)}</span>
+        </div>
+        ${unlocked
+          ? `<div class="stat-row">${stat('Income', `${currencyPill(district.currency, summary.income)}/s`)}${stat('Open', `${summary.unlocked}/${summary.businesses}`)}${stat('Owned', `${summary.owned}`)}</div>
+             <button type="button" class="btn ghost" data-action="focusDistrict" data-id="${district.id}">Open on map</button>`
+          : `<div class="checks">
+              ${info.checks.map((check) => `<div class="check ${check.met ? 'met' : ''}"><span class="check-mark">${check.met ? '✓' : '•'}</span><span>${esc(check.label)}</span><strong>${check.format(check.actual)} / ${check.format(check.required)}</strong></div>`).join('')}
+            </div>
+            <button type="button" class="btn primary" data-action="unlockDistrict" data-id="${district.id}" ${info.canUnlock ? '' : 'disabled'}>Unlock — ${money(district.unlockCurrency, district.unlockCost)}</button>`}
+      </article>`;
+    }).join('')}
+  </div>`;
+}
+
+/* --------------------------------------------------------------- finance */
+
+export function financeScreen(state) {
+  // Headline figures use the district the player is standing in. Adding cash,
+  // gold and diamonds together would be meaningless, so per-currency detail is
+  // shown in its own table below.
+  const current = DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0];
+  const currentSummary = districtSummary(state, current.id);
+  const currencies = unlockedCurrencies(state);
+  const perCurrency = currencies.map((currency) => ({ currency, rate: incomeForCurrency(state, currency) }));
+  const income = currentSummary.income;
+  const rent = currentSummary.rent;
+  const totalWeekly = income * (GAME.weekMs / 1000);
+  let ownedBusinesses = 0;
+  let leasePaid = 0;
+  let invested = 0;
+
+  const districts = DISTRICTS.filter((district) => state.districts[district.id]?.unlocked).map((district) => {
+    const summary = districtSummary(state, district.id);
+    return { district, summary };
+  });
+
+  const rows = Object.values(state.businesses)
+    .filter((business) => business.unlocked)
+    .map((business) => {
+      const snapshot = businessSnapshot(state, business.id);
+      leasePaid += business.history.leases;
+      invested += business.history.invested;
+      if (business.owned) ownedBusinesses += 1;
+      return snapshot;
+    })
+    .sort((a, b) => b.income - a.income);
+
+  const open = rows.length;
+  const maxDistrict = Math.max(1, ...districts.map((entry) => entry.summary.income));
+  const next = DISTRICTS.find((district) => !state.districts[district.id]?.unlocked);
+  const nextInfo = next ? districtUnlockInfo(state, next.id) : null;
+  const incomePerHour = income * 3600;
+  const walletValue = CURRENCY_ORDER.reduce((sum, id) => sum + balanceOf(state, id) * (CURRENCIES[id]?.worth ?? 1), 0);
+  const empireValue = invested + walletValue;
+  const troubled = rows.filter((row) => row.leaseStatus === 'grace' || row.leaseStatus === 'delinquent');
+
+  return `
+  <div class="kpi-grid">
+    ${stat('Income / second', currencyPill(current.currency, income), esc(current.name))}
+    ${stat('Weekly income', currencyPill(current.currency, totalWeekly), 'gross')}
+    ${stat('Weekly leases', currencyPill(current.currency, rent))}
+    ${stat('Net weekly', currencyPill(current.currency, totalWeekly - rent))}
+    ${stat('Buildings owned', `${ownedBusinesses}/${open}`)}
+    ${stat('Total invested', formatNumber(invested))}
+    ${stat('Leases paid', formatNumber(leasePaid))}
+    ${stat('Income / hour', currencyPill(current.currency, incomePerHour))}
+    ${stat('Empire value', formatNumber(empireValue), 'invested + cash value')}
+    ${stat('Offline earned', formatNumber(state.stats.totalOffline))}
+  </div>
+
+  <div class="finance-grid">
+    <div class="card">
+      <div class="card-head"><h3>Income by currency</h3><span class="muted">Per second</span></div>
+      <div class="currency-table">
+        ${perCurrency.map(({ currency, rate }) => `<div class="currency-row"><span class="money" style="--c:${CURRENCIES[currency].color}"><i>${CURRENCIES[currency].symbol}</i>${CURRENCIES[currency].name}</span><strong>${formatNumber(rate)}/s</strong></div>`).join('') || '<p class="muted small">Open a business to start earning.</p>'}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Income by district</h3><span class="muted">Tap to open</span></div>
+      <div class="district-bars">
+        ${districts.map(({ district, summary }) => `<button type="button" class="dbar" data-action="focusDistrict" data-id="${district.id}"><span class="dbar-label">${esc(district.name.replace(' District', ''))}</span><span class="dbar-track"><i style="width:${(summary.income / maxDistrict) * 100}%;--c:${district.theme.accent}"></i></span><strong>${money(district.currency, summary.income)}/s</strong></button>`).join('')}
+      </div>
+      ${nextInfo ? `<p class="muted small">Next: ${esc(next.name)} — ${nextInfo.checks.filter((check) => check.met).length}/${nextInfo.checks.length} requirements met.</p>` : ''}
+      <div class="currency-table">
+        ${districts.map(({ district, summary }) => `<div class="currency-row"><span style="flex:1;color:var(--muted)">${esc(district.name)} leases</span><strong>${money(district.currency, summary.rent)}/wk</strong></div>`).join('') || '<p class="muted small">No leased buildings yet.</p>'}
+      </div>
+    </div>
+
+    <div class="card wide">
+      <div class="card-head"><h3>Business ledger</h3><span class="muted">${rows.length} open</span></div>
+      <div class="table-wrap">
+        <table class="ledger">
+          <thead><tr><th>Business</th><th>Income/s</th><th>Weekly</th><th>Lease</th><th>Net</th><th>Stations</th><th></th></tr></thead>
+          <tbody>
+            ${rows.map((row) => `<tr>
+              <td><span class="row-icon small" style="--c:${row.def.color}">${row.def.icon}</span> ${esc(row.def.name)} ${row.owned ? '★' : ''}</td>
+              <td>${money(row.currency, row.income)}</td>
+              <td>${money(row.currency, row.weeklyIncome)}</td>
+              <td>${row.owned ? '—' : money(row.currency, row.rent)}</td>
+              <td class="${row.netWeekly >= 0 ? 'pos' : 'neg'}">${money(row.currency, row.netWeekly)}</td>
+              <td>${row.stationsBuilt}/6</td>
+              <td><button type="button" class="btn tiny ghost" data-action="openBusiness" data-id="${row.id}">View</button></td>
+            </tr>`).join('') || '<tr><td colspan="7" class="muted">No income yet.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Upcoming charges</h3><span class="muted">Auto-paid weekly</span></div>
+      <div class="upcoming">
+        ${rows.filter((row) => !row.owned).slice(0, 8).map((row) => `<div class="upcoming-row"><span>${esc(row.def.name)}</span><strong>${money(row.currency, row.rent)}</strong><small>${fmtTime(row.nextLeaseAt ? row.nextLeaseAt - Date.now() : 0)}</small></div>`).join('') || '<p class="muted small">No leased buildings.</p>'}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Lease health</h3><span class="muted">${troubled.length ? `${troubled.length} need attention` : 'all current'}</span></div>
+      ${troubled.length
+        ? troubled.map((row) => `<div class="upcoming-row"><span>${esc(row.def.name)}</span>${tag(row.leaseStatus === 'delinquent' ? 'DELINQUENT' : 'GRACE', row.leaseStatus === 'delinquent' ? 'bad' : 'warn')}<button type="button" class="btn tiny warn" data-action="payOverdue" data-id="${row.id}">Pay ${money(row.currency, row.rent)}</button></div>`).join('')
+        : '<p class="muted small">No overdue rent. Grace halves output and delinquency suspends it, so this is where a struggling empire shows up.</p>'}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Ownership</h3><span class="muted">Rent-free buildings</span></div>
+      <div class="ownership-ring" style="--value:${open ? (ownedBusinesses / open) * 100 : 0}">
+        <div class="ring"><span>${open ? Math.round((ownedBusinesses / open) * 100) : 0}%</span></div>
+        <div><strong>${ownedBusinesses} of ${open}</strong><small>owned outright</small><p class="muted small">Buying removes weekly rent and adds a 5% output bonus.</p></div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ----------------------------------------------------------------- store */
+
+function storePrimaryTabs(section) {
+  const tabs = [
+    { id: 'gems', icon: '❖', label: 'Gems' },
+    { id: 'currencies', icon: '▦', label: 'Game Currencies' },
+    { id: 'services', icon: '🛰', label: 'Services' },
+    { id: 'vip', icon: '👑', label: 'VIP' },
+  ];
+  return `<div class="store-primary" role="tablist" aria-label="Store sections">
+    ${tabs.map((tab) => `<button type="button" role="tab" aria-selected="${tab.id === section}" class="store-primary-tab ${tab.id === section ? 'is-active' : ''} ${tab.id === 'vip' ? 'is-vip' : ''}" data-action="storeSection" data-id="${tab.id}"><span>${tab.icon}</span>${tab.label}</button>`).join('')}
+  </div>`;
+}
+
+export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId = null) {
+  const isSection = ['gems', 'currencies', 'services', 'vip'].includes(view);
+  const section = isSection ? view : 'currencies';
+  if (section === 'vip') return `${storePrimaryTabs('vip')}${storeVipScreen(state)}`;
+  if (section === 'services') return `${storePrimaryTabs('services')}${storeServicesScreen(state)}`;
+  // Backwards compatible with the old (state, categoryId, pendingId) call.
+  const activeCategory = isSection ? (section === 'gems' ? 'gems' : categoryId || 'cash') : view || 'cash';
+  const pending = isSection ? pendingId : categoryId;
+  const category = storeCategory(activeCategory);
+  const packages = storePackages(category.id);
+  const meta = CURRENCIES[category.currency] ?? CURRENCIES.gems;
+  const balance = storeBalance(state, category.currency);
+  const gems = storeBalance(state, 'gems');
+  const district = category.districtId ? DISTRICT_BY_ID[category.districtId] : null;
+  const locked = Boolean(district && !state.districts[district.id]?.unlocked);
+  const exact = (value) => Math.round(value).toLocaleString('en-US');
+
+  return `
+  ${storePrimaryTabs(section)}
+
+  <div class="store-top">
+    <div class="store-wallet is-gems">
+      <span class="store-wallet-icon">${CURRENCIES.gems.symbol}</span>
+      <div><small>Gems balance</small><strong>${exact(gems)}</strong></div>
+    </div>
+    ${category.currency === 'gems' ? '' : `<div class="store-wallet" style="--c:${meta.color}">
+      <span class="store-wallet-icon">${meta.symbol}</span>
+      <div><small>${esc(meta.name)} balance</small><strong>${exact(balance)}</strong></div>
+    </div>`}
+    <div class="store-preview-badge"><strong>PREVIEW ONLY</strong><small>No payment provider connected</small></div>
+  </div>
+
+  ${section === 'currencies' ? `<div class="store-tabs" role="tablist" aria-label="Game currencies">
+    ${STORE_CATEGORIES.filter((entry) => entry.id !== 'gems').map((entry) => {
+      const icon = CURRENCIES[entry.currency] ?? CURRENCIES.cash;
+      const active = entry.id === category.id;
+      return `<button type="button" role="tab" aria-selected="${active}" class="store-tab ${active ? 'is-active' : ''}" data-action="storeCategory" data-id="${entry.id}" style="--c:${icon.color}"><span>${icon.symbol}</span>${esc(entry.short)}</button>`;
+    }).join('')}
+  </div>` : ''}
+
+  <div class="store-context">
+    <div>
+      <strong>${esc(category.name)} packages</strong>
+      <small>${district ? `${esc(district.name)} · paid in ${esc(meta.name)}` : 'Premium currency for the whole city'}</small>
+    </div>
+    ${locked ? `<span class="tag warn">🔒 ${esc(district.name)} locked</span>` : ''}
+  </div>
+
+  <div class="store-grid">
+    ${packages.map((entry) => {
+      const total = packageTotal(entry);
+      const isPending = pending === entry.id;
+      const unavailable = !entry.available;
+      const cardLocked = storeDistrictLocked(state, entry);
+      return `<article class="store-card tier-${entry.tier} ${entry.featured ? 'is-featured' : ''} ${cardLocked ? 'is-locked' : ''}" style="--c:${meta.color}">
+        <div class="store-card-badges">
+          ${entry.featured ? '<span class="store-ribbon">FEATURED</span>' : ''}
+          <span class="store-tier">${esc(storeTierLabel(entry))}</span>
+        </div>
+        <div class="store-art">
+          <span class="store-art-symbol">${meta.symbol}</span>
+          ${entry.bonus > 0 ? `<span class="store-art-bonus">+${exact(entry.bonus)}</span>` : ''}
+        </div>
+        <div class="store-card-title"><h3>${esc(entry.name)}</h3><span>${esc(meta.name)}</span></div>
+        <div class="store-amount"><strong>${exact(total)}</strong><small>${esc(meta.name)} total</small></div>
+        <div class="store-breakdown">${entry.bonus > 0 ? `${exact(entry.base)} base + ${exact(entry.bonus)} bonus` : `${exact(entry.base)} base · no bonus`}</div>
+        <div class="store-price"><strong>${esc(entry.price)}</strong><small>placeholder</small></div>
+        <button type="button" class="btn ${entry.featured ? 'gold' : 'primary'} store-buy ${isPending ? 'is-pending' : ''}" data-action="buyStorePackage" data-id="${entry.id}" ${unavailable ? 'disabled' : ''}>
+          ${unavailable ? 'Unavailable' : isPending ? 'Awaiting confirmation…' : `Buy ${esc(entry.price)}`}
+        </button>
+        ${cardLocked ? `<p class="store-lock">🔒 ${esc(district.name)} is not unlocked — browsing only.</p>` : ''}
+      </article>`;
+    }).join('')}
+  </div>
+
+  <section class="store-uses">
+    <div class="card-head"><h3>Gem uses</h3><span class="muted">Framework · not active</span></div>
+    <div class="store-use-grid">
+      ${['Premium worker recruitment', 'Premium recruitment packs', 'Time acceleration', 'Business progression boosts', 'Special upgrades'].map((label) => `<span class="store-use">${esc(label)}<em>Planned</em></span>`).join('')}
+    </div>
+    <p class="muted small">Premium worker draws still spend Rubies. These Gem sinks are placeholders for future systems and do not consume anything yet.</p>
+  </section>
+
+  <p class="store-legal">Prototype storefront · every price is a placeholder · no payment provider, app store or API is connected · confirming a purchase never charges money or awards currency. A future Gem-to-currency exchange is a separate mechanic and is not active.</p>`;
+}
+
+/* --------------------------------------------------------- services */
+
+/** Recurring Gem service and the city-funded insurance pointer. */
+export function storeServicesScreen(state) {
+  const quote = sirensQuote(state);
+  const exact = (value) => Math.round(value).toLocaleString('en-US');
+  return `
+  <div class="store-context">
+    <div><strong>Incident services</strong><small>Warnings, repairs and city cover</small></div>
+    <span class="tag gold">RECURRING</span>
+  </div>
+  <div class="store-grid">
+    <article class="store-card tier-premium is-featured" style="--c:#7f9cf5">
+      <div class="store-card-badges">
+        <span class="store-ribbon">${quote.active ? 'ACTIVE' : 'SUBSCRIPTION'}</span>
+        <span class="store-tier">${quote.unlocked ? 'Prestige unlocked' : `Prestige ${quote.prestigeRequirement} required`}</span>
+      </div>
+      <div class="store-art"><span class="store-art-symbol">🛰</span></div>
+      <div class="store-card-title"><h3>Sirens</h3><span>Incident early warning</span></div>
+      <div class="store-amount"><strong>${exact(quote.gems)}</strong><small>Gems · ${quote.durationDays} in-game days</small></div>
+      <div class="store-breakdown">Warns of the next storm or Kaiju and allows district reinforcements. It lapses and must be renewed.</div>
+      <button type="button" class="btn ${quote.canBuy ? 'primary' : 'ghost'} store-buy" data-action="buySirens" ${quote.canBuy ? '' : 'disabled'}>
+        ${!quote.unlocked ? `Unlocks at Prestige ${quote.prestigeRequirement}` : quote.canBuy ? (quote.active ? 'Extend subscription' : 'Buy subscription') : 'Not enough Gems'}
+      </button>
+      ${quote.active ? `<p class="muted small">Active · ${fmtTime(quote.remainingMs)} left</p>` : ''}
+    </article>
+    <article class="store-card tier-popular">
+      <div class="store-card-badges"><span class="store-tier">PER CITY</span></div>
+      <div class="store-art"><span class="store-art-symbol">🛡</span></div>
+      <div class="store-card-title"><h3>Incident insurance</h3><span>Repair cover</span></div>
+      <div class="store-amount"><strong>50–65%</strong><small>of repair bills covered</small></div>
+      <div class="store-breakdown">Bought per district with that district's own currency in the Incident desk. A policy scales with the district's repair costs and lasts 9 or 30 in-game days.</div>
+      <button type="button" class="btn ghost store-buy" data-action="openIncidentDesk" data-id="${state.world?.activeCityId ?? ''}">Open Incident desk</button>
+    </article>
+  </div>
+  <p class="store-legal">Sirens are a recurring Gem subscription gated behind Prestige ${quote.prestigeRequirement}. Insurance is paid per district in that district's own currency, so it scales with the district cost it covers.</p>`;
+}
+
+/* -------------------------------------------------------------- VIP */
+
+export function storeVipScreen(state) {
+  const unlocked = isVipUnlocked(state);
+  const testing = isVipTesting(state);
+  const gems = balanceOf(state, 'gems');
+  const exact = (value) => Math.round(value).toLocaleString('en-US');
+
+  const hero = `<section class="vip-hero ${unlocked ? 'is-unlocked' : ''}">
+    <div class="vip-emblem">👑</div>
+    <div class="vip-copy">
+      <span class="vip-kicker">MEGA CITY VIP</span>
+      <h3>${esc(VIP.subtitle)}</h3>
+      <p>${esc(VIP.pitch)}</p>
+      <div class="vip-badges">
+        ${unlocked ? tag('ACTIVE', 'gold') : tag('LOCKED', 'warn')}
+        ${testing ? tag('TEST MODE', 'warn') : ''}
+        ${tag('PERMANENT', '')}
+      </div>
+      <ul class="vip-benefits">${VIP.benefits.map((benefit) => `<li>${esc(benefit)}</li>`).join('')}</ul>
+    </div>
+    <div class="vip-buybox">
+      <span class="vip-price">${esc(VIP.price)}</span>
+      <small>placeholder price</small>
+      <button type="button" class="btn ${unlocked ? 'ghost' : 'gold'}" data-action="buyVip" ${unlocked ? 'disabled' : ''}>${unlocked ? 'VIP active' : 'Unlock VIP'}</button>
+      <button type="button" class="btn ghost tiny" data-action="toggleVipTesting">${testing ? 'Deactivate test VIP' : 'Activate VIP (test)'}</button>
+    </div>
+  </section>`;
+
+  const features = `<div class="vip-features">
+    ${VIP.features.map((feature) => `<article class="vip-feature ${unlocked ? 'is-active' : 'is-locked'}">
+      <span class="vip-feature-icon">${feature.icon}</span>
+      <div><strong>${esc(feature.title)}</strong><small>${esc(feature.text)}</small></div>
+      ${unlocked ? tag('UNLOCKED', 'good') : tag('VIP REQUIRED', 'warn')}
+    </article>`).join('')}
+  </div>`;
+
+  const skips = `<section class="vip-section">
+    <div class="vip-section-head"><div><h3>Income Time Skips</h3><small>Simulate current production instantly. Rent reserve is deducted; leases are not advanced.</small></div><span class="vip-gem-pill">${CURRENCIES.gems.symbol} ${exact(gems)}</span></div>
+    <div class="skip-grid">
+      ${TIME_SKIPS.map((option) => {
+        const quote = timeSkipQuote(state, option.durationMs);
+        const lines = quote.ok ? quote.rows.slice(0, 2).map((row) => `+${money(row.currency, row.net)}`).join(' · ') : '';
+        const extra = quote.ok && quote.rows.length > 2 ? ` +${quote.rows.length - 2} more` : '';
+        const net = quote.ok ? quote.totalNet : 0;
+        const canRun = unlocked && net >= 1;
+        return `<article class="skip-card ${unlocked ? '' : 'is-locked'}">
+          <div class="skip-head"><strong>${esc(option.label)}</strong><span class="skip-cost">${CURRENCIES.gems.symbol}${option.gems}</span></div>
+          <div class="skip-estimate">${lines ? `${lines}${extra}` : 'No eligible income'}</div>
+          <small class="muted">${quote.ok && quote.totalRent > 0 ? `Lease reserve ${quote.rows.map((row) => money(row.currency, row.rent)).join(' · ')}` : 'No lease reserve'}</small>
+          <button type="button" class="btn small ${unlocked ? 'primary' : 'ghost'}" data-action="openTimeSkip" data-ms="${option.durationMs}" ${canRun ? '' : 'disabled'}>
+            ${unlocked ? `Skip ${esc(option.label)}` : 'VIP required'}
+          </button>
+        </article>`;
+      }).join('')}
+    </div>
+  </section>`;
+
+  const testingCard = `<section class="vip-testing">
+    <div>
+      <strong>Testing controls</strong>
+      <small>Local development only. Separate from the production unlock button; never charges money.</small>
+    </div>
+    <div class="vip-testing-actions">
+      <button type="button" class="btn ghost small" data-action="toggleVipTesting">${testing ? 'Deactivate test VIP' : 'Activate VIP (test)'}</button>
+      <button type="button" class="btn ghost small" data-action="addTestGems" ${testing ? '' : 'disabled'}>+1,000 test Gems</button>
+    </div>
+  </section>`;
+
+  return `${hero}${features}${skips}${testingCard}
+    <p class="store-legal">VIP purchases are a storefront preview: the unlock button never contacts a payment provider or grants VIP. Use the local testing controls to review the gameplay systems.</p>`;
+}
+
+function vipPct(value) {
+  return `${(value * 100).toFixed(value * 100 % 1 === 0 ? 0 : 1)}%`;
+}
+
+/** Compact VIP entry point shown on a business screen and inside its interior. */
+export function vipBusinessCard(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  if (!snapshot) return '';
+  const vip = isVipUnlocked(state);
+  const vp = snapshot.vp;
+  const boost = snapshot.boost;
+  return `<div class="card vip-business-card ${vip ? '' : 'is-locked'}">
+    <div class="card-head"><h3>VIP Velocity</h3>${vip ? tag('VIP ACTIVE', 'gold') : tag('VIP LOCKED', 'warn')}</div>
+    <div class="vip-mini">
+      <div><small>VP level</small><strong>${vp.level}</strong></div>
+      <div><small>VP output</small><strong>+${vipPct(vp.current.speed + vp.current.income + vp.current.milestoneBonus)}</strong></div>
+      <div><small>Boost</small><strong>${boost ? `+${Math.round(boost.bonus * 100)}% · ${fmtTime(boost.remainingMs)}` : 'None'}</strong></div>
+    </div>
+    ${boost ? `<p class="vip-boost-live">⚡ ${esc(boost.tier.name)} active — income ×${(1 + boost.bonus).toFixed(2)}</p>` : ''}
+    <div class="panel-actions">
+      <button type="button" class="btn ${vip ? 'primary' : 'ghost'} small" data-action="openVpPanel" data-id="${businessId}">VP — Velocity Program</button>
+      <button type="button" class="btn ghost small" data-action="openBoostPanel" data-id="${businessId}">VIP Boost</button>
+    </div>
+  </div>`;
+}
+
+/* -------------------------------------------------------------- modals */
+
+export function modalVipUnlock() {
+  return `<div class="modal-card"><div class="modal-head"><h2>Unlock ${esc(VIP.title)}</h2><span class="vip-badge">VIP</span></div>
+    <div class="vip-modal-hero">
+      <span class="vip-emblem">👑</span>
+      <div><strong>${esc(VIP.subtitle)}</strong><small>${esc(VIP.pitch)}</small></div>
+      <span class="vip-price">${esc(VIP.price)}</span>
+    </div>
+    <ul class="vip-benefits">${VIP.benefits.map((benefit) => `<li>${esc(benefit)}</li>`).join('')}</ul>
+    <p class="notice">This is a storefront preview. Confirming does not contact a payment provider, charge money or grant VIP.</p>
+    <div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Cancel</button><button type="button" class="btn gold" data-action="confirmVipPurchase">Continue</button></div></div>`;
+}
+
+export function modalVipUnavailable() {
+  return `<div class="modal-card"><div class="modal-head"><h2>VIP purchases unavailable</h2></div>
+    <p class="notice strong">VIP purchases are currently unavailable. This feature is a storefront preview.</p>
+    <p class="muted small">VIP was not granted. Use the clearly labelled local testing controls in the VIP tab to review time skips, boosts and VP.</p>
+    <div class="modal-actions"><button type="button" class="btn primary" data-action="closeModal">Close</button></div></div>`;
+}
+
+export function modalTimeSkip(state, durationMs, requestId) {
+  const quote = timeSkipQuote(state, durationMs);
+  if (!quote.ok) return `<div class="modal-card"><div class="modal-head"><h2>Time skip</h2></div><p class="notice">That duration is not available.</p><div class="modal-actions"><button type="button" class="btn primary" data-action="closeModal">Close</button></div></div>`;
+  const vip = isVipUnlocked(state);
+  const gems = balanceOf(state, 'gems');
+  const short = Math.max(0, quote.gems - gems);
+  const canConfirm = vip && short === 0 && quote.totalNet >= 1;
+  return `<div class="modal-card"><div class="modal-head"><h2>Skip ${esc(quote.option.label)}</h2>${tag('VIP', 'gold')}</div>
+    <div class="kv">
+      <span>Duration</span><strong>${esc(quote.option.label)}</strong>
+      <span>Gem cost</span><strong>${CURRENCIES.gems.symbol}${quote.gems} · you have ${gems}</strong>
+      <span>Eligible businesses</span><strong>${quote.businesses}</strong>
+    </div>
+    <div class="skip-lines">
+      ${quote.rows.map((row) => {
+        const meta = CURRENCIES[row.currency];
+        return `<div><span>${esc(meta?.name ?? row.currency)}</span><strong>+${money(row.currency, row.net)}</strong><small>${money(row.currency, row.gross)} gross · ${money(row.currency, row.rent)} lease reserve</small></div>`;
+      }).join('') || '<p class="muted small">No eligible business income right now.</p>'}
+    </div>
+    ${quote.totalRent > 0 ? `<p class="muted small">A simulated rent reserve of ${quote.rows.map((row) => money(row.currency, row.rent)).join(' · ')} is retained. Lease timers and paid periods are not advanced.</p>` : ''}
+    ${!vip ? '<p class="notice">VIP is required to run a time skip.</p>' : ''}
+    ${short > 0 ? `<p class="notice">Not enough Gems — you need ${short} more.</p>` : ''}
+    <p class="muted small">The payout uses the live income pipeline once per request. No real time is skipped and no earnings are double-awarded.</p>
+    <div class="modal-actions">
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+      <button type="button" class="btn gold" data-action="confirmTimeSkip" data-ms="${quote.durationMs}" data-request="${esc(requestId ?? '')}" ${canConfirm ? '' : 'disabled'}>Confirm · ${CURRENCIES.gems.symbol}${quote.gems}</button>
+    </div></div>`;
+}
+
+export function modalTimeSkipResult(result) {
+  if (!result?.ok) return '';
+  return `<div class="modal-card"><div class="modal-head"><h2>Time skip complete</h2><span class="vip-badge">VIP</span></div>
+    <p class="muted small">Simulated ${esc(result.option.label)} of production and charged ${CURRENCIES.gems.symbol}${result.gems}.</p>
+    <div class="skip-lines">
+      ${Object.entries(result.earned ?? {}).map(([currency, amount]) => `<div><span>${esc(CURRENCIES[currency]?.name ?? currency)}</span><strong>+${money(currency, amount)}</strong></div>`).join('') || '<p class="muted small">The simulated payout was below one unit and carried forward.</p>'}
+    </div>
+    <div class="kv"><span>Gross</span><strong>${result.rows.map((row) => money(row.currency, row.gross)).join(' · ')}</strong><span>Lease reserve</span><strong>${result.totalRent > 0 ? result.rows.map((row) => money(row.currency, row.rent)).join(' · ') : 'None'}</strong></div>
+    <p class="muted small">Processed once. Replaying this request is rejected, and leases were not advanced.</p>
+    <div class="modal-actions"><button type="button" class="btn primary" data-action="closeModal">Collect</button></div></div>`;
+}
+
+export function modalBoost(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  if (!snapshot) return '';
+  const vip = isVipUnlocked(state);
+  const gems = balanceOf(state, 'gems');
+  const boost = snapshot.boost;
+  return `<div class="modal-card"><div class="modal-head"><h2>${esc(snapshot.def.name)} boost</h2>${vip ? tag('VIP', 'gold') : tag('VIP LOCKED', 'warn')}</div>
+    <div class="kv">
+      <span>Productivity</span><strong>${snapshot.productivity.toFixed(2)} → ${snapshot.effectiveProductivity.toFixed(2)}</strong>
+      <span>Income</span><strong>${money(snapshot.currency, snapshot.income)}/s</strong>
+      <span>Gems</span><strong>${CURRENCIES.gems.symbol}${gems}</strong>
+      <span>Boost status</span><strong>${boost ? `${esc(boost.tier.name)} · ${fmtTime(boost.remainingMs)} left` : 'None active'}</strong>
+    </div>
+    ${boost ? `<p class="vip-boost-live">⚡ +${Math.round(boost.bonus * 100)}% output until ${new Date(boost.expiresAt).toLocaleTimeString()}</p>` : ''}
+    <div class="boost-grid">
+      ${BOOST_TIERS.map((tier) => `<article class="boost-card" style="--c:${tier.color}">
+        <div class="boost-head"><strong>${esc(tier.name)}</strong><span>+${Math.round(tier.bonus * 100)}%</span></div>
+        <small>${fmtTime(tier.durationMs)} · one business</small>
+        <button type="button" class="btn small ${tier.id === 'gold' ? 'gold' : 'primary'}" data-action="activateBoost" data-id="${businessId}" data-tier="${tier.id}" ${vip && gems >= tier.gems ? '' : 'disabled'}>
+          Activate · ${CURRENCIES.gems.symbol}${tier.gems}
+        </button>
+      </article>`).join('')}
+    </div>
+    ${!vip ? '<p class="notice">VIP is required to activate boosts.</p>' : ''}
+    <p class="muted small">Only this business is affected. A new boost replaces any remaining boost; boosts never stack with each other. Expiry is enforced while online and offline.</p>
+    <div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Close</button></div></div>`;
+}
+
+export function modalVp(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  if (!snapshot) return '';
+  const vip = isVipUnlocked(state);
+  const vp = snapshot.vp;
+  const cost = snapshot.vpCost;
+  const canUpgrade = vip && !vp.atMax && cost && canPay(state, cost.currency, cost.amount);
+  const achieved = new Set(vp.milestones.map((milestone) => milestone.level));
+  const nextLevel = Math.min(VP.maxLevel, vp.level + 1);
+  const progressToMilestone = vp.nextMilestone ? ((vp.level % 5) / 5) : 1;
+  return `<div class="modal-card"><div class="modal-head"><h2>VP — Velocity Program</h2>${vip ? tag('VIP', 'gold') : tag('VIP LOCKED', 'warn')}</div>
+    <div class="vp-modal-head">
+      <div><strong>${esc(snapshot.def.name)}</strong><small>Permanent, business-specific progression</small></div>
+      <span class="vp-level">VP ${vp.level}</span>
+    </div>
+    <div class="vp-bonus-row">
+      <div><small>Current speed</small><strong>+${vipPct(vp.current.speed)}</strong></div>
+      <div><small>Current income</small><strong>+${vipPct(vp.current.income)}</strong></div>
+      <div><small>Milestone</small><strong>+${vipPct(vp.current.milestoneBonus)}</strong></div>
+      <div><small>Output multiplier</small><strong>×${vp.current.multiplier.toFixed(2)}</strong></div>
+    </div>
+    <div class="vp-next">
+      <div><strong>Next level VP ${nextLevel}</strong><small>Speed +${vipPct(vp.next.speed)} · income +${vipPct(vp.next.income)} cumulative</small></div>
+      ${cost ? `<span class="vp-cost">${money(cost.currency, cost.amount)}</span>` : ''}
+    </div>
+    ${vp.nextMilestone ? `<div class="vp-milestone-next">Next milestone at VP ${vp.nextMilestone.level}: <strong>${esc(vp.nextMilestone.label)}</strong><small>${esc(vp.nextMilestone.reward)}</small></div>${bar(progressToMilestone, 'gold')}` : '<p class="muted small">All configured milestones achieved.</p>'}
+    <div class="kv">
+      <span>Productivity</span><strong>${snapshot.productivity.toFixed(2)} → ${snapshot.effectiveProductivity.toFixed(2)}</strong>
+      <span>Income</span><strong>${money(snapshot.currency, snapshot.income)}/s</strong>
+      <span>Invested</span><strong>${money(snapshot.currency, snapshot.business.vp?.invested ?? 0)}</strong>
+    </div>
+    <div class="vp-milestones">${VP.milestones.map((milestone) => `<span class="vp-milestone ${achieved.has(milestone.level) ? 'is-done' : ''}">VP ${milestone.level}<small>${esc(milestone.label)}</small></span>`).join('')}</div>
+    ${!vip ? '<p class="notice">VIP is required to upgrade VP. Existing VP levels remain saved.</p>' : ''}
+    ${cost && !canPay(state, cost.currency, cost.amount) ? `<p class="notice">Not enough ${esc(CURRENCIES[cost.currency]?.name ?? cost.currency)} for the next VP level.</p>` : ''}
+    <p class="muted small">${esc(STACKING_NOTE)}</p>
+    <div class="modal-actions">
+      <button type="button" class="btn ghost" data-action="closeModal">Close</button>
+      <button type="button" class="btn gold" data-action="upgradeVp" data-id="${businessId}" ${canUpgrade ? '' : 'disabled'}>${vp.atMax ? 'Maximum level' : cost ? `Upgrade · ${money(cost.currency, cost.amount)}` : 'Upgrade unavailable'}</button>
+    </div></div>`;
+}
+
+/* -------------------------------------------------------------- settings */
+
+export function settingsScreen(state) {
+  const saved = STORAGE.get(GAME.saveKey);
+  const savedAt = state.lastSeenAt ? new Date(state.lastSeenAt).toLocaleString() : '—';
+  const alerts = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
+  return `
+  <div class="settings-grid">
+    <div class="card">
+      <div class="card-head"><h3>Gameplay</h3></div>
+      <div class="setting"><div><strong>Sound</strong><small>UI clicks and purchase feedback</small></div><button type="button" class="toggle ${state.settings.sound ? 'on' : ''}" data-action="toggleSound">${state.settings.sound ? 'On' : 'Off'}</button></div>
+      <div class="setting"><div><strong>Notifications</strong><small>Lease, unlock and draw toasts</small></div><button type="button" class="toggle ${state.settings.notifications ? 'on' : ''}" data-action="toggleNotifications">${state.settings.notifications ? 'On' : 'Off'}</button></div>
+      <div class="setting"><div><strong>OS alerts</strong><small>${alerts === 'granted' ? 'Browser alerts for incidents while the tab is hidden' : alerts === 'denied' ? 'Blocked — allow notifications in Chrome site settings' : alerts === 'unsupported' ? 'Not supported in this browser' : 'Allow the browser to show incident alerts'}</small></div><button type="button" class="btn tiny ${alerts === 'granted' ? 'ghost' : 'primary'}" data-action="requestNotifications" ${alerts === 'granted' || alerts === 'unsupported' ? 'disabled' : ''}>${alerts === 'granted' ? 'Enabled' : alerts === 'denied' ? 'Blocked' : 'Enable alerts'}</button></div>
+      <div class="setting"><div><strong>Game speed</strong><small>Multiplies income and lease clocks</small></div>
+        <div class="segmented">${GAME.speeds.map((speed) => `<button type="button" class="${state.settings.speed === speed ? 'is-active' : ''}" data-action="setSpeed" data-speed="${speed}">${speed}×</button>`).join('')}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Codes</h3><span class="muted">Typed input</span></div>
+      <div class="code-entry">
+        <input id="code-input" class="code-input" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="32" placeholder="Enter code" aria-label="Code">
+        <button type="button" class="btn primary" data-action="redeemCode">Redeem</button>
+      </div>
+      <p class="muted small">Enter a code to apply it.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Save data</h3><span class="muted">Local, versioned</span></div>
+      <div class="kv">
+        <span>Save version</span><strong>v${GAME.saveVersion}</strong>
+        <span>Last save</span><strong>${esc(savedAt)}</strong>
+        <span>Storage</span><strong>${saved ? `${(saved.length / 1024).toFixed(1)} KB` : 'empty'}</strong>
+        <span>Autosave</span><strong>every ${GAME.autosaveMs / 1000}s</strong>
+      </div>
+      <div class="panel-actions">
+        <button type="button" class="btn primary" data-action="saveNow">Save now</button>
+        <button type="button" class="btn ghost" data-action="exportSave">Export</button>
+        <button type="button" class="btn ghost" data-action="importSave">Import</button>
+        <button type="button" class="btn danger" data-action="resetSave">Reset game</button>
+      </div>
+      <p class="muted small">Saving is automatic and checked for integrity. Loading never duplicates income, purchases, workers or lease charges: offline income is applied once from the saved timestamp, and each lease period can only be paid once.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Install app</h3><span class="muted">Chrome PWA</span></div>
+      <div class="setting"><div><strong>Install on this device</strong><small>Standalone window and home-screen launch</small></div><button type="button" class="btn primary" data-action="installApp">Install</button></div>
+      <p class="muted small">On Android Chrome, Install app creates a WebAPK with its own launcher icon. Desktop Chrome creates a standalone app window. Installation requires HTTPS or localhost.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>How to play</h3></div>
+      <ol class="howto">
+        <li>Pick a founding business in Downtown, then build its stations.</li>
+        <li>Recruit workers and assign them to a business for a permanent output bonus.</li>
+        <li>Pay the weekly lease — stay current or output halves, then stops.</li>
+        <li>Reach 75% of a building's stations to buy it outright and end its rent.</li>
+        <li>Meet the operational-business and income targets to unlock the next district.</li>
+      </ol>
+      <p class="muted small">One game week is ${GAME.weekMs / 1000} seconds. Offline income is capped at ${Math.round(GAME.offlineCapMs / 60000)} minutes at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency, and weekly leases are paused while you are away.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>About</h3></div>
+      <p class="muted small">Mega City Tycoon — a seven-district idle business empire. Economy, station, lease, ownership, draw, pity, idle and save systems are adapted from the Tycoon Toolkit reference library.</p>
+      <div class="kv"><span>Districts</span><strong>${DISTRICTS.length}</strong><span>Businesses</span><strong>${Object.keys(state.businesses).length}</strong><span>Characters</span><strong>28</strong></div>
+    </div>
+  </div>`;
+}
+
+/* --------------------------------------------------------------- modals */
+
+export function modalAssign(state, businessId, slot) {
+  const business = state.businesses[businessId];
+  const def = BUSINESS_BY_ID[businessId];
+  const workers = Object.values(state.workers);
+  const free = workers.filter((worker) => !worker.assignedTo);
+  const busy = workers.filter((worker) => worker.assignedTo);
+
+  const card = (worker) => {
+    const rarity = workerRarity(worker);
+    const from = worker.assignedTo ? BUSINESS_BY_ID[worker.assignedTo] : null;
+    return `<button type="button" class="assign-row rarity-${worker.rarity}" data-action="assignWorker" data-worker="${worker.id}" data-id="${businessId}" data-slot="${slot}">
+      <span class="slot-portrait rarity-${worker.rarity}">${worker.portrait}</span>
+      <span class="assign-meta"><strong>${esc(worker.name)}</strong><small>${esc(rarity.label)} · Lv ${worker.level} · +${(workerBonusValue(worker) * 100).toFixed(0)}%${from ? ` · moves from ${esc(from.name)}` : ''}</small></span>
+      <span class="btn tiny ${from ? 'ghost' : 'primary'}">${from ? 'Move' : 'Assign'}</span>
+    </button>`;
+  };
+
+  return `<div class="modal-card">
+    <div class="card-head"><h3>Assign a worker</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <p class="muted small">${esc(def.name)} · slot ${slot + 1}. A worker can only hold one position.</p>
+    ${free.length ? `<h4>Available</h4>${free.map(card).join('')}` : '<p class="muted small">No free workers — move one below or recruit more.</p>'}
+    ${busy.length ? `<h4>Already assigned</h4>${busy.map(card).join('')}` : ''}
+    <button type="button" class="btn primary" data-action="nav" data-screen="workers">Recruit workers</button>
+  </div>`;
+}
+
+export function modalDraw(result) {
+  return `<div class="modal-card draw-reveal">
+    <div class="card-head"><h3>Recruitment results</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <p class="muted small">${money(result.currency, result.cost)} spent · ${result.results.length} workers</p>
+    <div class="reveal-grid">
+      ${result.results
+        .map((entry) => `<div class="reveal-card rarity-${entry.rarity}">
+          <span class="portrait big">${entry.worker.portrait}</span>
+          <strong>${esc(entry.worker.name)}</strong>
+          <small>${esc(RARITY_BY_ID[entry.rarity]?.label ?? entry.rarity)} · ${esc(entry.worker.role)}</small>
+          ${entry.duplicate ? `<span class="dup">Duplicate · +${entry.fragments} fragments</span>` : '<span class="new">NEW</span>'}
+          ${entry.guaranteed ? '<span class="guaranteed">GUARANTEED</span>' : ''}
+        </div>`)
+        .join('')}
+    </div>
+    <button type="button" class="btn primary" data-action="closeModal">Collect</button>
+  </div>`;
+}
+
+export function modalOffline(report) {
+  const amounts = Object.entries(report.amounts ?? {});
+  const crisisEvents = (report.crisisEvents ?? []).filter((event) => event.notify).slice(-5);
+  return `<div class="modal-card">
+    <div class="card-head"><h3>Welcome back</h3></div>
+    <p class="muted">Your businesses kept working while you were away.</p>
+    ${crisisEvents.length ? `<div class="offline-crisis"><strong>While you were away</strong>${crisisEvents.map((event) => `<div class="offline-row"><span>${esc(CRISIS_LABELS[event.type] ?? event.type)} · ${esc(event.businessName ?? 'Citywide')}</span><strong>${event.amount ? money(event.currency ?? 'cash', Math.abs(event.amount)) : ''}</strong></div>`).join('')}</div>` : ''}
+    <div class="offline-summary">
+      <div class="offline-time"><strong>${fmtTime(report.elapsedMs)}</strong><small>away · ${fmtTime(report.cappedMs)} counted</small></div>
+      ${amounts.length
+        ? amounts.map(([currency, amount]) => `<div class="offline-row"><span>${CURRENCIES[currency].name}</span><strong>${currencyPill(currency, amount)}</strong></div>`).join('')
+        : '<p class="muted small">No income was generated — open a business and build some stations.</p>'}
+    </div>
+    <p class="muted small">Offline earnings are capped at ${Math.round(GAME.offlineCapMs / 60000)} minutes and paid at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency. Leases are paused while you are away, so you never return to a rent avalanche.</p>
+    <button type="button" class="btn primary" data-action="collectOffline">Collect</button>
+  </div>`;
+}
+
+export function modalDamage(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  const quote = Crisis.damageQuote(state, businessId);
+  if (!snapshot || !quote) return '<div class="modal-card"><p class="muted">This business has no unrepaired damage.</p><button type="button" class="btn ghost" data-action="closeModal">Close</button></div>';
+  const affordable = canPay(state, quote.currency, quote.payable);
+  const isKaiju = quote.kind === 'kaiju';
+  return `<div class="modal-card crisis-modal ${isKaiju ? 'is-kaiju' : 'is-weather'}">
+    <div class="card-head"><h3>${quote.icon ?? (isKaiju ? '🦖' : '⛈')} Repair ${isKaiju ? 'Kaiju' : 'weather'} damage</h3>${tag(isKaiju ? 'KAIJU' : 'WEATHER', 'bad')}</div>
+    <div class="crisis-hero"><span>${esc(snapshot.def.name)}</span><strong>${money(quote.currency, quote.payable)}</strong><small>repair bill</small></div>
+    <div class="kv">
+      <span>Business</span><strong>${esc(snapshot.def.name)} · ${esc(snapshot.district.name)}</strong>
+      <span>Incident</span><strong>${esc(quote.label ?? 'Damage')}${isKaiju ? ' (Kaiju)' : ' (weather)'}</strong>
+      <span>Output penalty</span><strong class="text-bad">−${Math.round(quote.penalty * 100)}%</strong>
+      ${quote.coverage > 0 ? `<span>Insurance cover</span><strong>${Math.round(quote.coverage * 100)}% · saved ${money(quote.currency, quote.repairCost - quote.payable)}</strong>` : ''}
+      <span>Repair cost</span><strong>${money(quote.currency, quote.payable)}</strong>
+      <span>Available</span><strong>${money(quote.currency, balanceOf(state, quote.currency))}</strong>
+    </div>
+    <p class="muted small">Repairs restore full output immediately. Stations, workers and upgrades are not lost.</p>
+    ${!affordable ? `<p class="panel-note">Short by ${money(quote.currency, quote.payable - balanceOf(state, quote.currency))}.</p>` : ''}
+    <div class="panel-actions">
+      <button type="button" class="btn primary" data-action="repairDamage" data-id="${businessId}" ${affordable ? '' : 'disabled'}>Repair for ${money(quote.currency, quote.payable)}</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+    </div>
+  </div>`;
+}
+
+export function modalDelinquency(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  const quote = Crisis.delinquencyQuote(state, businessId);
+  if (!snapshot || !quote) return '<div class="modal-card"><p class="muted">This lease is no longer delinquent.</p><button type="button" class="btn ghost" data-action="closeModal">Close</button></div>';
+  const affordable = canPay(state, quote.currency, quote.balance);
+  return `<div class="modal-card crisis-modal ${warningClass(quote.days)}">
+    <div class="card-head"><h3>Recover delinquent lease</h3>${tag(warningLabel(quote.days), 'bad')}</div>
+    <div class="crisis-hero"><span>${esc(snapshot.def.name)}</span><strong>${money(quote.currency, quote.balance)}</strong><small>recovery balance</small></div>
+    <div class="crisis-meter"><span style="width:${Math.min(100, (quote.days / LEASE_CRISIS.foreclosureDays) * 100)}%"></span></div>
+    <div class="kv">
+      <span>Business</span><strong>${esc(snapshot.def.name)} · ${esc(snapshot.district.name)}</strong>
+      <span>Lease status</span><strong>Delinquent</strong>
+      <span>Original weekly lease</span><strong>${money(quote.currency, quote.originalAmount)}</strong>
+      <span>Delinquency start</span><strong>${dayAt(state, quote.startAt)}</strong>
+      <span>Days delinquent</span><strong>${quote.days} / ${LEASE_CRISIS.foreclosureDays}</strong>
+      <span>Daily rate</span><strong>${(quote.dailyRate * 100).toFixed(1)}% · ${money(quote.currency, quote.dailyInterest)}</strong>
+      <span>Accrued interest</span><strong>${money(quote.currency, quote.interest)}</strong>
+      <span>Unpaid lease obligations</span><strong>${money(quote.currency, quote.additionalObligations)}</strong>
+      <span>Foreclosure countdown</span><strong class="text-bad">${quote.foreclosureDaysLeft} day(s)</strong>
+      <span>Available</span><strong>${money(quote.currency, balanceOf(state, quote.currency))}</strong>
+    </div>
+    ${!affordable ? `<p class="panel-note">Short by ${money(quote.currency, quote.balance - balanceOf(state, quote.currency))}. The bank will foreclose at 7 full days.</p>` : ''}
+    <p class="muted small">Paying settles every due lease period and all accrued interest, resets the delinquency timer, and restores normal operations. Stations are not affected.</p>
+    <div class="panel-actions">
+      <button type="button" class="btn warn" data-action="recoverLease" data-id="${businessId}" ${affordable ? '' : 'disabled'}>Pay ${money(quote.currency, quote.balance)} and recover</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+    </div>
+  </div>`;
+}
+
+export function modalForeclosure(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  const quote = Crisis.foreclosureQuote(state, businessId);
+  if (!snapshot || !quote || snapshot.crisisStatus !== 'foreclosed') return '<div class="modal-card"><p class="muted">This business is not foreclosed.</p><button type="button" class="btn ghost" data-action="closeModal">Close</button></div>';
+  const liquidation = snapshot.business.leaseCrisis.liquidation;
+  const affordable = canPay(state, quote.currency, quote.balance);
+  return `<div class="modal-card crisis-modal is-critical">
+    <div class="card-head"><h3>Foreclosed business recovery</h3>${tag('FORECLOSED', 'bad')}</div>
+    <div class="crisis-hero"><span>${esc(snapshot.def.name)}</span><strong>${money(quote.currency, quote.balance)}</strong><small>total required to recover</small></div>
+    <div class="kv">
+      <span>Business</span><strong>${esc(snapshot.def.name)} · ${esc(snapshot.district.name)}</strong>
+      <span>Foreclosure date</span><strong>${dayAt(state, snapshot.business.leaseCrisis.foreclosedAt)}</strong>
+      <span>Original lease balance</span><strong>${money(quote.currency, quote.originalAmount)}</strong>
+      <span>Accrued interest</span><strong>${money(quote.currency, quote.interest)}</strong>
+      <span>Other overdue obligations</span><strong>${money(quote.currency, quote.additionalObligations)}</strong>
+      <span>Liquidation paid</span><strong>${money(quote.currency, liquidation?.proceeds ?? 0)}</strong>
+      <span>Available</span><strong>${money(quote.currency, balanceOf(state, quote.currency))}</strong>
+    </div>
+    <div class="liquidation-report">
+      <strong>Bank liquidation report</strong>
+      ${liquidation?.rows?.length
+        ? liquidation.rows.map((row) => `<div class="event-row"><span>${esc(row.name)} ×${row.units}</span><span class="muted">${money(quote.currency, row.originalPrice)} original</span><strong>${money(quote.currency, row.payout)}</strong></div>`).join('')
+        : '<p class="muted small">No purchased stations were held at foreclosure.</p>'}
+    </div>
+    ${!affordable ? `<p class="panel-note">Short by ${money(quote.currency, quote.balance - balanceOf(state, quote.currency))}.</p>` : ''}
+    <p class="muted small">Recovery restores ownership, VP, boosts and worker assignments. Liquidated stations stay sold and must be repurchased — liquidation proceeds are not refunded.</p>
+    <div class="panel-actions">
+      <button type="button" class="btn danger" data-action="recoverForeclosure" data-id="${businessId}" ${affordable ? '' : 'disabled'}>Recover for ${money(quote.currency, quote.balance)}</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+    </div>
+  </div>`;
+}
+
+export function modalStrike(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  const quote = Crisis.strikeQuote(state, businessId);
+  if (!snapshot || !quote || quote.status !== 'active') return '<div class="modal-card"><p class="muted">No active strike at this business.</p><button type="button" class="btn ghost" data-action="closeModal">Close</button></div>';
+  const affordable = canPay(state, quote.currency, quote.currentCost);
+  return `<div class="modal-card crisis-modal is-strike">
+    <div class="card-head"><h3>Workers on strike</h3>${tag('ON STRIKE', 'bad')}</div>
+    <div class="crisis-hero"><span>${esc(snapshot.def.name)}</span><strong>${money(quote.currency, quote.currentCost)}</strong><small>current settlement</small></div>
+    <div class="kv">
+      <span>Business</span><strong>${esc(snapshot.def.name)} · ${esc(snapshot.district.name)}</strong>
+      <span>Strike status</span><strong>Active — production stopped</strong>
+      <span>Affected workers</span><strong>${quote.workers}</strong>
+      <span>Strike started</span><strong>${dayAt(state, quote.startAt)}</strong>
+      <span>Strike duration</span><strong>${quote.days} full day(s)</strong>
+      <span>Base settlement</span><strong>${money(quote.currency, quote.baseCost)}</strong>
+      <span>Escalation</span><strong>×${quote.multiplier.toFixed(2)} (stage ${quote.stage})</strong>
+      <span>Current settlement</span><strong class="text-bad">${money(quote.currency, quote.currentCost)}</strong>
+      <span>Rebellion in</span><strong class="text-bad">${quote.rebellionDaysLeft} day(s)</strong>
+      <span>Available</span><strong>${money(quote.currency, balanceOf(state, quote.currency))}</strong>
+    </div>
+    <div class="escalation-track">${STRIKE.settlementMultipliers.map((multiplier, stage) => `<span class="${stage === quote.stage ? 'active' : stage < quote.stage ? 'passed' : ''}"><b>${multiplier * 100}%</b><small>${stage}d</small></span>`).join('')}<span class="${quote.days >= STRIKE.rebellionDays ? 'active' : ''}"><b>REBEL</b><small>${STRIKE.rebellionDays}d</small></span></div>
+    <p class="muted small">Settling pays the displayed amount once, ends the strike immediately, restores workers and production, and records the event. Ignoring it for ${STRIKE.rebellionDays} full days destroys the business.</p>
+    ${!affordable ? `<p class="panel-note">Short by ${money(quote.currency, quote.currentCost - balanceOf(state, quote.currency))}.</p>` : ''}
+    <div class="panel-actions">
+      <button type="button" class="btn warn" data-action="settleStrike" data-id="${businessId}" ${affordable ? '' : 'disabled'}>Settle for ${money(quote.currency, quote.currentCost)}</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+    </div>
+  </div>`;
+}
+
+export function modalRebuild(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  const quote = Crisis.rebuildQuote(state, businessId);
+  if (!snapshot || !quote) return '<div class="modal-card"><p class="muted">This business does not need rebuilding.</p><button type="button" class="btn ghost" data-action="closeModal">Close</button></div>';
+  const affordable = quote.shortage === 0;
+  return `<div class="modal-card crisis-modal is-destroyed">
+    <div class="card-head"><h3>Rebuild business</h3>${tag('DESTROYED', 'bad')}</div>
+    <div class="crisis-hero"><span>${esc(snapshot.def.name)}</span><strong>${money(quote.currency, quote.cost)}</strong><small>rebuild cost</small></div>
+    <div class="kv">
+      <span>Business</span><strong>${esc(snapshot.def.name)} · ${esc(snapshot.district.name)}</strong>
+      <span>Destruction date</span><strong>${dayAt(state, quote.destroyedAt)}</strong>
+      <span>Reason</span><strong>${esc(quote.reason)}</strong>
+      <span>Stations lost</span><strong>${quote.stationsLost}</strong>
+      <span>Workers lost</span><strong>${quote.workersLost}</strong>
+      <span>Available</span><strong>${money(quote.currency, quote.balance)}</strong>
+      <span>Shortage</span><strong class="${quote.shortage ? 'text-bad' : ''}">${quote.shortage ? money(quote.currency, quote.shortage) : 'None'}</strong>
+    </div>
+    <p class="muted small">Rebuilding restores ownership, VP, boosts and access. Lost stations and workers stay gone; repurchase stations and recruit replacements.</p>
+    <div class="panel-actions">
+      <button type="button" class="btn danger" data-action="rebuildBusiness" data-id="${businessId}" ${affordable ? '' : 'disabled'}>Rebuild for ${money(quote.currency, quote.cost)}</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+    </div>
+  </div>`;
+}
+
+export function modalEventLog(state, businessId = null) {
+  return `<div class="modal-card wide-modal">
+    <div class="card-head"><h3>Event history</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    ${eventHistoryCard(state, { businessId, limit: 40 })}
+    <button type="button" class="btn ghost" data-action="closeModal">Close</button>
+  </div>`;
+}
+
+export function modalReset() {
+  return `<div class="modal-card">
+    <div class="card-head"><h3>Reset everything?</h3></div>
+    <p class="muted">This deletes your districts, businesses, workers, leases and currencies. There is no undo.</p>
+    <div class="panel-actions">
+      <button type="button" class="btn danger" data-action="confirmReset">Yes, start over</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Keep playing</button>
+    </div>
+  </div>`;
+}
+
+export function modalExport(text) {
+  return `<div class="modal-card">
+    <div class="card-head"><h3>Export save</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <p class="muted small">Copy this text somewhere safe. Import it on any device.</p>
+    <textarea class="save-text" readonly>${esc(text)}</textarea>
+    <button type="button" class="btn primary" data-action="copySave" data-text="save">Copy</button>
+  </div>`;
+}
+
+export function modalImport() {
+  return `<div class="modal-card">
+    <div class="card-head"><h3>Import save</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <p class="muted small">Paste an exported save. It is validated and migrated before it replaces this game.</p>
+    <textarea class="save-text" id="import-text" placeholder="Paste save JSON here"></textarea>
+    <div class="panel-actions">
+      <button type="button" class="btn primary" data-action="confirmImport">Import</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+    </div>
+  </div>`;
+}
+
+export function modalCurrency(state, currencyId) {
+  const meta = CURRENCIES[currencyId];
+  const rate = incomeForCurrency(state, currencyId);
+  const earned = state.stats.earned?.[currencyId] ?? 0;
+  const spent = state.stats.spent?.[currencyId] ?? 0;
+  const districts = DISTRICTS.filter((district) => district.currency === currencyId && state.districts[district.id]?.unlocked);
+  return `<div class="modal-card">
+    <div class="card-head"><h3>${esc(meta.name)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <div class="currency-hero" style="--c:${meta.color}"><span>${meta.symbol}</span><strong>${Math.round(balanceOf(state, currencyId)).toLocaleString('en-US')}</strong><small>exact balance</small></div>
+    <div class="kv">
+      <span>Income</span><strong>${money(currencyId, rate)}/s</strong>
+      <span>Lifetime earned</span><strong>${money(currencyId, earned)}</strong>
+      <span>Lifetime spent</span><strong>${money(currencyId, spent)}</strong>
+      <span>Districts</span><strong>${districts.map((district) => esc(district.name)).join(', ') || 'None'}</strong>
+    </div>
+    <p class="muted small">Each district pays in its own currency. There is no conversion — progress comes from opening and upgrading businesses.</p>
+  </div>`;
+}
+
+export function modalStorePurchase(packageId) {
+  const entry = storePackage(packageId);
+  if (!entry) return '<div class="modal-card"><p>Unknown package.</p></div>';
+  const meta = CURRENCIES[entry.category] ?? CURRENCIES.gems;
+  const total = packageTotal(entry);
+  const exact = (value) => Math.round(value).toLocaleString('en-US');
+  return `<div class="modal-card store-confirm">
+    <div class="card-head"><h3>Confirm ${esc(entry.name)}</h3><button type="button" class="icon-btn" data-action="cancelStorePurchase">✕</button></div>
+    <div class="store-confirm-hero" style="--c:${meta.color}">
+      <span>${meta.symbol}</span>
+      <div><strong>${exact(total)} ${esc(meta.name)}</strong><small>${entry.bonus > 0 ? `${exact(entry.base)} base + ${exact(entry.bonus)} bonus` : 'Base pack, no bonus'}</small></div>
+    </div>
+    <div class="kv">
+      <span>Package</span><strong>${esc(entry.name)}</strong>
+      <span>Base quantity</span><strong>${exact(entry.base)} ${esc(meta.name)}</strong>
+      <span>Bonus quantity</span><strong>${entry.bonus > 0 ? `+${exact(entry.bonus)}` : 'None'}</strong>
+      <span>Total quantity</span><strong>${exact(total)} ${esc(meta.name)}</strong>
+      <span>Price (placeholder)</span><strong>${esc(entry.price)}</strong>
+    </div>
+    <p class="store-warning">This is a prototype. No payment method is connected, so confirming will not charge money, contact a payment provider or add currency.</p>
+    <div class="panel-actions">
+      <button type="button" class="btn ghost" data-action="cancelStorePurchase">Cancel</button>
+      <button type="button" class="btn primary" data-action="confirmStorePurchase" data-id="${entry.id}">Confirm — no charge</button>
+    </div>
+  </div>`;
+}
+
+export function modalStoreUnavailable(packageId) {
+  const entry = storePackage(packageId);
+  const meta = entry ? CURRENCIES[entry.category] ?? CURRENCIES.gems : null;
+  return `<div class="modal-card store-confirm">
+    <div class="card-head"><h3>Purchases unavailable</h3></div>
+    <p class="store-notice">${STORE_NOTICE}</p>
+    ${entry ? `<p class="muted small">${esc(entry.name)} · ${packageTotal(entry).toLocaleString('en-US')} ${esc(meta.name)} · ${esc(entry.price)} placeholder — nothing was charged and no currency was added.</p>` : ''}
+    <button type="button" class="btn primary" data-action="closeStoreNotice">Back to store</button>
+  </div>`;
+}
+
+export function modalBuyBuilding(state, businessId) {
+  const snapshot = businessSnapshot(state, businessId);
+  const price = snapshot.buyout.price;
+  const weeks = price / Math.max(1, snapshot.rent);
+  return `<div class="modal-card">
+    <div class="card-head"><h3>Buy ${esc(snapshot.def.name)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <p class="muted small">You become the landlord. The weekly lease ends immediately and the business gains a permanent +5% output.</p>
+    <div class="kv">
+      <span>Price</span><strong>${money(snapshot.currency, price)}</strong>
+      <span>Weekly lease removed</span><strong>${money(snapshot.currency, snapshot.rent)}</strong>
+      <span>Payback</span><strong>${weeks.toFixed(1)} weeks</strong>
+      <span>Your balance</span><strong>${money(snapshot.currency, balanceOf(state, snapshot.currency))}</strong>
+    </div>
+    ${snapshot.stationsBuilt < 5 ? '<p class="muted small">Build at least 5 of 6 stations first (75%).</p>' : ''}
+    ${snapshot.leaseStatus !== 'current' ? '<p class="muted small">The lease is in arrears. Pay it off first — buying the building does not cancel overdue rent.</p>' : ''}
+    <div class="panel-actions">
+      <button type="button" class="btn gold" data-action="confirmBuyBuilding" data-id="${businessId}" ${canPay(state, snapshot.currency, price) && snapshot.leaseStatus === 'current' ? '' : 'disabled'}>Buy for ${money(snapshot.currency, price)}</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Not yet</button>
+    </div>
+  </div>`;
+}
+
+export function modalUnlockDistrict(state, districtId) {
+  const info = districtUnlockInfo(state, districtId);
+  return `<div class="modal-card">
+    <div class="card-head"><h3>Unlock ${esc(info.district.name)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <p class="muted small">${esc(info.district.description)}</p>
+    <div class="checks">${info.checks.map((check) => `<div class="check ${check.met ? 'met' : ''}"><span class="check-mark">${check.met ? '✓' : '•'}</span><span>${esc(check.label)}</span><strong>${check.format(check.actual)} / ${check.format(check.required)}</strong></div>`).join('')}</div>
+    <div class="panel-actions">
+      <button type="button" class="btn primary" data-action="confirmUnlockDistrict" data-id="${districtId}" ${info.canUnlock ? '' : 'disabled'}>Unlock district</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Later</button>
+    </div>
+  </div>`;
+}
+
+export { fmtTime, bar, pct };

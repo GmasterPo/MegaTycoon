@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#11151d" />
+    <meta name="description" content="Mega City Tycoon — build a seven-district business empire." />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Mega City" />
+    <title>Mega City Tycoon</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./icons/icon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
+    <link rel="stylesheet" href="./css/game.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header id="hud">
+        <div class="hud-brand">
+          <span class="hud-logo">◈</span>
+          <div>
+            <strong>Mega City</strong>
+            <small id="hud-district">Downtown</small>
+          </div>
+        </div>
+        <div id="hud-currencies" class="hud-currencies" aria-label="Currencies"></div>
+        <div id="hud-rate" class="hud-rate" title="Current district income per second">$0/s</div>
+      </header>
+
+      <main id="main">
+        <!-- CITY MAP -->
+        <section id="screen-city" class="screen is-active" data-screen="city">
+          <canvas id="city-canvas" aria-label="City map"></canvas>
+          <div class="map-toolbar">
+            <div id="district-chips" class="district-chips"></div>
+            <div class="zoom-controls">
+              <button type="button" data-action="zoom" data-dir="in" aria-label="Zoom in">+</button>
+              <button type="button" data-action="zoom" data-dir="out" aria-label="Zoom out">−</button>
+              <button type="button" data-action="zoom" data-dir="reset" aria-label="Reset camera">⌂</button>
+            </div>
+          </div>
+          <div id="objective-banner" class="objective-banner"></div>
+          <aside id="city-panel" class="city-panel" hidden></aside>
+          <div class="map-hint">Drag to pan · scroll or pinch to zoom · tap a building</div>
+        </section>
+
+        <!-- WORLD MAP -->
+        <section id="screen-world" class="screen" data-screen="world">
+          <div class="screen-head">
+            <h2>World Map</h2>
+            <div id="world-sub" class="muted"></div>
+          </div>
+          <div id="world-body" class="screen-body world-body"></div>
+        </section>
+
+        <!-- CRISIS BUNKER -->
+        <section id="screen-bunker" class="screen" data-screen="bunker">
+          <div class="screen-head">
+            <button type="button" class="ghost" data-action="nav" data-screen="world">← World</button>
+            <h2>Crisis Bunker</h2>
+            <div id="bunker-sub" class="muted"></div>
+          </div>
+          <div id="bunker-body" class="screen-body bunker-body"></div>
+        </section>
+
+        <!-- BUSINESS INTERIOR -->
+        <section id="screen-interior" class="screen" data-screen="interior">
+          <div class="interior-head">
+            <button type="button" class="ghost" data-action="nav" data-screen="city">← City</button>
+            <div id="interior-title" class="interior-title"></div>
+            <button type="button" class="ghost" data-action="openBusiness" data-id="">Manage</button>
+          </div>
+          <canvas id="interior-canvas" aria-label="Business interior"></canvas>
+          <div id="interior-panel" class="interior-panel"></div>
+        </section>
+
+        <!-- BUSINESS MANAGEMENT -->
+        <section id="screen-businesses" class="screen" data-screen="businesses">
+          <div class="screen-head">
+            <h2>Business Management</h2>
+            <div id="businesses-sub" class="muted"></div>
+          </div>
+          <div id="businesses-body" class="screen-body"></div>
+        </section>
+
+        <!-- SINGLE BUSINESS DETAIL -->
+        <section id="screen-business" class="screen" data-screen="business">
+          <div class="screen-head">
+            <button type="button" class="ghost" data-action="nav" data-screen="businesses">←</button>
+            <h2 id="business-title">Business</h2>
+            <button type="button" class="ghost" data-action="enterInterior" data-id="">Interior</button>
+          </div>
+          <div id="business-body" class="screen-body"></div>
+        </section>
+
+        <!-- WORKERS -->
+        <section id="screen-workers" class="screen" data-screen="workers">
+          <div class="screen-head">
+            <h2>Worker Recruitment</h2>
+            <div id="workers-fragments" class="muted"></div>
+          </div>
+          <div id="workers-body" class="screen-body"></div>
+        </section>
+
+        <!-- CITY MANAGEMENT -->
+        <section id="screen-city-management" class="screen" data-screen="city-management">
+          <div class="screen-head">
+            <h2>City Management</h2>
+            <div class="muted">Seven districts, one empire</div>
+          </div>
+          <div id="city-management-body" class="screen-body"></div>
+        </section>
+
+        <!-- FINANCE -->
+        <section id="screen-finance" class="screen" data-screen="finance">
+          <div class="screen-head">
+            <h2>Financial Overview</h2>
+            <div id="finance-sub" class="muted"></div>
+          </div>
+          <div id="finance-body" class="screen-body"></div>
+        </section>
+
+        <!-- CURRENCY STORE -->
+        <section id="screen-store" class="screen" data-screen="store">
+          <div class="screen-head">
+            <button type="button" class="ghost" data-action="storeBack">← Back</button>
+            <h2>Currency Store</h2>
+            <div id="store-sub" class="muted">Preview · no payments</div>
+          </div>
+          <div id="store-body" class="screen-body store-body"></div>
+        </section>
+
+        <!-- SETTINGS -->
+        <section id="screen-settings" class="screen" data-screen="settings">
+          <div class="screen-head">
+            <h2>Settings</h2>
+            <div class="muted">Save, sound and speed</div>
+          </div>
+          <div id="settings-body" class="screen-body"></div>
+        </section>
+      </main>
+
+      <nav id="nav" aria-label="Main navigation">
+        <button type="button" data-action="nav" data-screen="city" class="nav-btn is-active"><span>🗺️</span>City</button>
+        <button type="button" data-action="nav" data-screen="world" class="nav-btn"><span>🌍</span>World</button>
+        <button type="button" data-action="nav" data-screen="businesses" class="nav-btn"><span>🏪</span>Business</button>
+        <button type="button" data-action="nav" data-screen="workers" class="nav-btn"><span>👥</span>Workers</button>
+        <button type="button" data-action="nav" data-screen="finance" class="nav-btn"><span>📊</span>Finance</button>
+        <button type="button" data-action="nav" data-screen="city-management" class="nav-btn"><span>🏙️</span>Empire</button>
+        <button type="button" data-action="nav" data-screen="store" class="nav-btn"><span>💎</span>Store</button>
+        <button type="button" data-action="nav" data-screen="settings" class="nav-btn"><span>⚙️</span>More</button>
+      </nav>
+
+      <div id="toasts" class="toasts" aria-live="polite"></div>
+      <div id="modal" class="modal" hidden></div>
+      <div id="offline" class="modal" hidden></div>
+      <div id="boot" class="boot">
+        <div class="boot-inner">
+          <div class="boot-logo">◈</div>
+          <h1>Mega City Tycoon</h1>
+          <p>Waking the city…</p>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="./js/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,493 @@
+/**
+ * Mega City Tycoon — content and balance.
+ *
+ * Everything tunable lives here (no gameplay numbers inside systems):
+ * currencies, districts, business templates, stations, rarities, draw odds,
+ * lease/pity/offline settings. Systems import this; the UI renders it.
+ *
+ * The toolkit config in `TOOLKIT_CONFIG` is passed to every toolkit call so the
+ * reference modules behave the way this game needs without being edited.
+ */
+
+import { createConfig } from '../../game-dev/tycoon-toolkit/src/config.js';
+import { CITY_CURRENCIES } from './world.js';
+
+export const GAME = Object.freeze({
+  title: 'Mega City Tycoon',
+  saveKey: 'mega-city-tycoon.save.v1',
+  saveVersion: 1,
+  /** One in-game week. Leases are billed on this clock. */
+  weekMs: 90 * 1000,
+  /** One calendar day for delinquency, strikes and rebellion. */
+  dayMs: 3 * 60 * 1000,
+  graceWeeks: 2,
+  /** Online economy tick. */
+  tickMs: 250,
+  autosaveMs: 15 * 1000,
+  /** Returning-player window: capped and taxed so it cannot skip the game. */
+  offlineCapMs: 15 * 60 * 1000,
+  offlineEfficiency: 0.25,
+  /** Inactive-city idle catch-up: periodic, taxed and capped per pass. */
+  inactiveTickMs: 10 * 1000,
+  inactiveMinMs: 1000,
+  inactiveCapMs: 15 * 60 * 1000,
+  inactiveEfficiency: 0.25,
+  /** Rent catch-up on load is deliberately limited (no rent avalanche). */
+  leaseCatchUpPeriods: 3,
+  baseWorkerSlots: 2,
+  maxWorkerSlots: 5,
+  /** Income per productivity point per second, before district scaling. */
+  ratePerProductivity: 2.5,
+  /** Rent = max(base, share of one week of income). */
+  leaseIncomeShare: 0.18,
+  leaseBasePerScale: 400,
+  businessLevelMultiplier: 1.15,
+  ownershipBonus: 0.05,
+  drawCostPerScale: 300,
+  premiumDrawCost: 25,
+  workerLevelBase: 4,
+  workerLevelGrowth: 1.09,
+  workerLevelMultiplierCap: 8,
+  speeds: [1, 2, 4],
+});
+
+export const CURRENCIES = Object.freeze({
+  /** Premium currency. Store-only for now: it is displayed but never awarded. */
+  gems: { id: 'gems', name: 'Gems', symbol: '❖', color: '#b58cff', worth: 1000000, premium: true },
+  cash: { id: 'cash', name: "Founder's Cash", symbol: '$', color: '#62c98a', worth: 1 },
+  gold: { id: 'gold', name: 'Gold', symbol: '◉', color: '#f5c451', worth: 9 },
+  rubies: { id: 'rubies', name: 'Rubies', symbol: '♦', color: '#f2685f', worth: 70 },
+  tokens: { id: 'tokens', name: 'Ind. Tokens', symbol: '⚙', color: '#9fb0c9', worth: 520 },
+  platinum: { id: 'platinum', name: 'Platinum', symbol: '▰', color: '#cfe0f2', worth: 4000 },
+  diamonds: { id: 'diamonds', name: 'Diamonds', symbol: '◈', color: '#6fd8f5', worth: 30000 },
+  credits: { id: 'credits', name: 'Sovereign Credits', symbol: '✦', color: '#c58bf0', worth: 230000 },
+  ...CITY_CURRENCIES,
+});
+
+export const CURRENCY_ORDER = Object.freeze(Object.keys(CURRENCIES));
+/** The seven original district currencies, kept for storefront compatibility. */
+export const BASE_CURRENCY_ORDER = Object.freeze(['gems', 'cash', 'gold', 'rubies', 'tokens', 'platinum', 'diamonds', 'credits']);
+
+/**
+ * Seven districts. `costScale` scales station costs, income and lease base for
+ * the district; `rect` is its footprint on the 2900×1800 city map.
+ *
+ * `requirement` gates the *next* district: N operational businesses in the
+ * previous district plus a minimum income (in the previous district currency).
+ */
+export const DISTRICTS = Object.freeze([
+  {
+    id: 'area1',
+    order: 0,
+    name: 'Downtown',
+    tagline: 'Main Street',
+    currency: 'cash',
+    businessCount: 3,
+    unlockCost: 0,
+    unlockCurrency: 'cash',
+    seed: { currency: 'cash', amount: 250 },
+    costScale: 1,
+    requirement: null,
+    rect: { x: 100, y: 620, w: 680, h: 540 },
+    theme: { ground: '#3a4351', plaza: '#4a5464', accent: '#f4b942', glow: '#5a6577' },
+    description: 'Where every empire starts: a cafe, a corner store and a barber shop.',
+  },
+  {
+    id: 'area2',
+    order: 1,
+    name: 'Commercial District',
+    tagline: 'Market Row',
+    currency: 'gold',
+    businessCount: 5,
+    unlockCost: 100000,
+    unlockCurrency: 'cash',
+    seed: { currency: 'gold', amount: 20000 },
+    costScale: 9,
+    requirement: { district: 'area1', businesses: 2, income: 60 },
+    rect: { x: 860, y: 620, w: 700, h: 540 },
+    theme: { ground: '#3d4551', plaza: '#4d5765', accent: '#f5c451', glow: '#5f6a7a' },
+    description: 'Restaurants, retail and a cinema — paid for in Gold.',
+  },
+  {
+    id: 'area3',
+    order: 2,
+    name: 'Entertainment District',
+    tagline: 'Neon Quarter',
+    currency: 'rubies',
+    businessCount: 8,
+    unlockCost: 1000000,
+    unlockCurrency: 'gold',
+    seed: { currency: 'rubies', amount: 6000 },
+    costScale: 70,
+    requirement: { district: 'area2', businesses: 3, income: 800 },
+    rect: { x: 860, y: 1230, w: 700, h: 520 },
+    theme: { ground: '#3b3a52', plaza: '#4a4866', accent: '#f2685f', glow: '#655f86' },
+    description: 'Arcades, clubs and stages. Rubies come from the nightlife.',
+  },
+  {
+    id: 'area4',
+    order: 3,
+    name: 'Industrial District',
+    tagline: 'The Yards',
+    currency: 'tokens',
+    businessCount: 12,
+    unlockCost: 12000000,
+    unlockCurrency: 'rubies',
+    seed: { currency: 'tokens', amount: 40000 },
+    costScale: 520,
+    requirement: { district: 'area3', businesses: 4, income: 6000 },
+    rect: { x: 100, y: 1230, w: 680, h: 520 },
+    theme: { ground: '#41403c', plaza: '#514f48', accent: '#9fb0c9', glow: '#6e6a5f' },
+    description: 'Factories and haulage. Industrial Tokens buy the heavy machinery.',
+  },
+  {
+    id: 'area5',
+    order: 4,
+    name: 'Financial District',
+    tagline: 'Capital Heights',
+    currency: 'platinum',
+    businessCount: 18,
+    unlockCost: 150000000,
+    unlockCurrency: 'tokens',
+    seed: { currency: 'platinum', amount: 300000 },
+    costScale: 4000,
+    requirement: { district: 'area4', businesses: 5, income: 50000 },
+    rect: { x: 1640, y: 180, w: 700, h: 600 },
+    theme: { ground: '#37404d', plaza: '#46515f', accent: '#cfe0f2', glow: '#5b6879' },
+    description: 'Banks and trading floors. Platinum rewards real capital.',
+  },
+  {
+    id: 'area6',
+    order: 5,
+    name: 'Luxury District',
+    tagline: 'Golden Mile',
+    currency: 'diamonds',
+    businessCount: 25,
+    unlockCost: 1800000000,
+    unlockCurrency: 'platinum',
+    seed: { currency: 'diamonds', amount: 2000000 },
+    costScale: 30000,
+    requirement: { district: 'area5', businesses: 6, income: 400000 },
+    rect: { x: 1640, y: 850, w: 700, h: 560 },
+    theme: { ground: '#403a4a', plaza: '#4f4859', accent: '#6fd8f5', glow: '#6b5f7c' },
+    description: 'Diamonds, designer retail and seven-star hospitality.',
+  },
+  {
+    id: 'area7',
+    order: 6,
+    name: 'Metropolitan District',
+    tagline: 'Skyline Core',
+    currency: 'credits',
+    businessCount: 35,
+    unlockCost: 20000000000,
+    unlockCurrency: 'diamonds',
+    seed: { currency: 'credits', amount: 40000000 },
+    costScale: 230000,
+    requirement: { district: 'area6', businesses: 8, income: 3000000 },
+    rect: { x: 2420, y: 520, w: 420, h: 760 },
+    theme: { ground: '#343b52', plaza: '#424a63', accent: '#c58bf0', glow: '#5a6382' },
+    description: 'The skyline itself: mega malls, towers and global headquarters.',
+  },
+]);
+
+export const DISTRICT_BY_ID = Object.freeze(Object.fromEntries(DISTRICTS.map((d) => [d.id, d])));
+
+/** Business templates per district. Each instance gets 6 stations. */
+export const TEMPLATES = Object.freeze({
+  area1: [
+    { name: 'Cafe', icon: '☕', color: '#d9a06b', stations: ['Coffee Machine', 'Espresso Station', 'Bakery Counter', 'Seating Area', 'Drive-Through', 'Premium Coffee Bar'] },
+    { name: 'Convenience Store', icon: '🏪', color: '#6fa8dc', stations: ['Checkout Counter', 'Shelving', 'Refrigerated Goods', 'Storage Room', 'Self-Checkout', 'Delivery Station'] },
+    { name: 'Barber Shop', icon: '💈', color: '#e06666', stations: ['Barber Chair', 'Styling Station', 'Hair Washing Station', 'Premium Chair', 'Reception Desk', 'Extra Barber Station'] },
+  ],
+  area2: [
+    { name: 'Restaurant', icon: '🍽️', color: '#e8a45c', stations: ['Kitchen Line', 'Wait Station', 'Bar', 'Private Booths', "Chef's Table", 'Terrace'] },
+    { name: 'Clothing Store', icon: '👕', color: '#7f9cf5', stations: ['Fitting Rooms', 'Display Floor', 'Checkout', 'Stock Room', 'Tailoring Desk', 'Designer Corner'] },
+    { name: 'Gym', icon: '🏋️', color: '#62c98a', stations: ['Weights Area', 'Cardio Row', 'Studio', 'Locker Rooms', 'Personal Training', 'Recovery Lounge'] },
+    { name: 'Cinema', icon: '🎬', color: '#b085f5', stations: ['Ticket Desk', 'Screen 1', 'Screen 2', 'Concession Stand', 'VIP Lounge', 'IMAX Screen'] },
+    { name: 'Hotel', icon: '🏨', color: '#f5c451', stations: ['Reception', 'Standard Rooms', 'Housekeeping', 'Hotel Restaurant', 'Suites', 'Penthouse'] },
+  ],
+  area3: [
+    { name: 'Arcade', icon: '🕹️', color: '#6fd8f5', stations: ['Token Desk', 'Arcade Cabinets', 'Racing Simulators', 'Prize Counter', 'VR Bay', 'Tournament Stage'] },
+    { name: 'Nightclub', icon: '🪩', color: '#d16bf0', stations: ['Entrance', 'Main Floor', 'DJ Booth', 'VIP Tables', 'Cocktail Bar', 'Rooftop Deck'] },
+    { name: 'Concert Hall', icon: '🎤', color: '#f2685f', stations: ['Box Office', 'Standing Floor', 'Main Stage', 'Backstage', 'Balcony', 'Sound Booth'] },
+    { name: 'Luxury Lounge', icon: '🥂', color: '#f5c451', stations: ['Host Stand', 'Lounge Seating', 'Private Salon', 'Champagne Bar', 'Sky Terrace', 'Members Room'] },
+    { name: 'Theater', icon: '🎭', color: '#b085f5', stations: ['Ticket Booth', 'Orchestra Seats', 'Stage', 'Costume Shop', 'Mezzanine', 'Rehearsal Hall'] },
+    { name: 'Entertainment Complex', icon: '🎡', color: '#62c98a', stations: ['Entrance Plaza', 'Ride Queue', 'Ferris Wheel', 'Food Court', 'Game Zone', 'Observation Deck'] },
+  ],
+  area4: [
+    { name: 'Factory', icon: '🏭', color: '#9fb0c9', stations: ['Assembly Line', 'Machining Bay', 'Quality Control', 'Packaging', 'Warehouse Floor', 'Automation Rig'] },
+    { name: 'Warehouse', icon: '📦', color: '#c7a17a', stations: ['Loading Bay', 'Racking', 'Forklift Bay', 'Cold Storage', 'Dispatch Dock', 'Inventory Office'] },
+    { name: 'Auto Plant', icon: '🚗', color: '#e06666', stations: ['Body Shop', 'Paint Line', 'Engine Bay', 'Tire Station', 'Test Track', 'Robotics Cell'] },
+    { name: 'Logistics Center', icon: '🚚', color: '#62c98a', stations: ['Sorting Hub', 'Fleet Yard', 'Route Office', 'Fuel Depot', 'Drone Pad', 'Control Tower'] },
+    { name: 'Steel Mill', icon: '⚒️', color: '#f5c451', stations: ['Furnace', 'Rolling Mill', 'Casting Bay', 'Scrap Yard', 'Foundry', 'Output Yard'] },
+  ],
+  area5: [
+    { name: 'Bank', icon: '🏦', color: '#7f9cf5', stations: ['Teller Counters', 'Vault', 'Loan Office', 'ATM Lobby', 'Advisory Desk', 'Corporate Vault'] },
+    { name: 'Investment Firm', icon: '📈', color: '#62c98a', stations: ['Trading Desk', 'Research Room', 'Client Suite', 'Analyst Floor', 'Boardroom', 'Quant Lab'] },
+    { name: 'Corporate Office', icon: '🏢', color: '#9fb0c9', stations: ['Reception', 'Open Office', 'Meeting Rooms', 'Executive Floor', 'Server Room', 'Innovation Lab'] },
+    { name: 'Trading Center', icon: '💹', color: '#f5c451', stations: ['Order Desk', 'Market Floor', 'Clearing House', 'Data Wall', 'Broker Lounge', 'Risk Office'] },
+    { name: 'Insurance House', icon: '📜', color: '#b085f5', stations: ['Claims Desk', 'Underwriting', 'Actuary Office', 'Client Lounge', 'Records Vault', 'Risk Lab'] },
+  ],
+  area6: [
+    { name: 'Luxury Hotel', icon: '🌟', color: '#f5c451', stations: ['Grand Lobby', 'Deluxe Rooms', 'Spa', 'Fine Dining', 'Presidential Suite', 'Sky Pool'] },
+    { name: 'Jewelry Store', icon: '💎', color: '#6fd8f5', stations: ['Display Cases', 'Appraisal Desk', 'Vault', 'Custom Workshop', 'Private Salon', 'Flagship Window'] },
+    { name: 'Premium Retail', icon: '🛍️', color: '#d16bf0', stations: ['Showroom', 'Personal Styling', 'Checkout', 'VIP Lounge', 'Limited Collection', 'Concierge Desk'] },
+    { name: 'High-End Restaurant', icon: '🥂', color: '#f2685f', stations: ["Chef's Kitchen", 'Tasting Room', 'Sommelier Bar', 'Private Dining', 'Rooftop Terrace', 'Pastry Atelier'] },
+    { name: 'Yacht Club', icon: '⛵', color: '#62c98a', stations: ['Marina Dock', 'Clubhouse', 'Charter Desk', 'Crew Quarters', 'Deck Bar', 'Yacht Showroom'] },
+  ],
+  area7: [
+    { name: 'Mega Mall', icon: '🏬', color: '#7f9cf5', stations: ['Atrium', 'Anchor Stores', 'Food Court', 'Cinema Wing', 'Luxury Wing', 'Rooftop Park'] },
+    { name: 'Skyscraper', icon: '🏙️', color: '#9fb0c9', stations: ['Lobby', 'Office Floors', 'Observation Deck', 'Sky Lobby', 'Executive Suites', 'Helipad'] },
+    { name: 'Global HQ', icon: '🌐', color: '#6fd8f5', stations: ['Command Center', 'Boardroom', 'Innovation Wing', 'Data Core', 'Ambassador Suite', 'World Stage'] },
+    { name: 'Landmark Enterprise', icon: '🗼', color: '#f5c451', stations: ['Visitor Center', 'Main Hall', 'Exhibit Wing', 'Grand Terrace', "Founder's Office", 'Beacon Deck'] },
+    { name: 'Media Studio', icon: '🎥', color: '#b085f5', stations: ['Sound Stage', 'Editing Suites', 'Newsroom', 'Broadcast Booth', 'Screening Room', 'Streaming Hub'] },
+    { name: 'World Expo', icon: '🎡', color: '#62c98a', stations: ['Entry Pavilion', 'National Pavilions', 'Innovation Hall', 'Arena', 'Sky Ride', 'Closing Plaza'] },
+  ],
+});
+
+const BRANCH_LABELS = ['', ' II', ' III', ' IV', ' V', ' VI'];
+
+/**
+ * Build the deterministic business instance list for a district.
+ * Instance #0 is free (the starter choice in Area 1); later instances cost
+ * progressively more, spreading ~60× from the first paid business to the last.
+ */
+export function buildBusinessList(district) {
+  const templates = TEMPLATES[district.id] ?? [];
+  const count = district.businessCount;
+  const growth = Math.pow(60, 1 / Math.max(1, count - 1));
+  return Array.from({ length: count }, (_, index) => {
+    const template = templates[index % templates.length];
+    const branch = Math.floor(index / templates.length);
+    const id = `${district.id}-b${index + 1}`;
+    return {
+      id,
+      districtId: district.id,
+      index,
+      templateId: template.name,
+      name: template.name + (BRANCH_LABELS[branch] ?? ` #${branch + 1}`),
+      icon: template.icon,
+      color: template.color,
+      stationNames: template.stations,
+      // Index 0 is only free when it is the district's founding choice; opening
+      // it later costs money like any other business.
+      unlockCost: index === 0
+        ? Math.round(1200 * district.costScale)
+        : Math.round(4000 * district.costScale * Math.pow(growth, index - 1)),
+      leaseBase: Math.round(GAME.leaseBasePerScale * district.costScale * (1 + 0.22 * index)),
+    };
+  });
+}
+
+/** Lazily-built cache of every business in the city (106 total). */
+let allBusinessesCache = null;
+export function allBusinesses() {
+  if (!allBusinessesCache) {
+    allBusinessesCache = DISTRICTS.flatMap((district) => buildBusinessList(district));
+  }
+  return allBusinessesCache;
+}
+
+export const BUSINESS_BY_ID = Object.freeze(
+  Object.fromEntries(allBusinesses().map((business) => [business.id, business])),
+);
+
+/** Station numbers: cost and productivity grow steeply per slot. */
+export function stationSpec(district, index) {
+  return {
+    id: `s${index + 1}`,
+    baseCost: Math.round(60 * district.costScale * Math.pow(1.95, index)),
+    baseProductivity: Number(Math.pow(2.2, index).toFixed(2)),
+    unlockCost: 0,
+    requiresPreviousUnits: index === 0 ? 0 : 1,
+  };
+}
+
+export const RARITIES = Object.freeze([
+  { id: 'common', label: 'Common', color: '#9fb0c9', bonus: 0.02, maxLevel: 20, weight: 65, premiumWeight: 35, fragments: 8 },
+  { id: 'uncommon', label: 'Uncommon', color: '#62c98a', bonus: 0.05, maxLevel: 30, weight: 23, premiumWeight: 30, fragments: 15 },
+  { id: 'rare', label: 'Rare', color: '#4f9cff', bonus: 0.1, maxLevel: 40, weight: 9, premiumWeight: 22, fragments: 30 },
+  { id: 'epic', label: 'Epic', color: '#b085f5', bonus: 0.2, maxLevel: 50, weight: 2.5, premiumWeight: 10, fragments: 60 },
+  { id: 'legendary', label: 'Legendary', color: '#f5c451', bonus: 0.35, maxLevel: 60, weight: 0.45, premiumWeight: 2.5, fragments: 120 },
+  { id: 'mythic', label: 'Mythic', color: '#f2685f', bonus: 0.5, maxLevel: 75, weight: 0.05, premiumWeight: 0.5, fragments: 250 },
+]);
+
+export const RARITY_BY_ID = Object.freeze(Object.fromEntries(RARITIES.map((r) => [r.id, r])));
+
+export const WORKER_ROLES = Object.freeze([
+  'Manager', 'Cashier', 'Barista', 'Barber', 'Cook', 'Stocker', 'Mechanic', 'Technician',
+  'Sales Associate', 'Security', 'Logistics Worker', 'Analyst', 'Concierge', 'Stylist',
+  'Engineer', 'Broker', 'Curator', 'Supervisor',
+]);
+
+export const WORKER_PORTRAITS = Object.freeze([
+  '🧑', '👩', '🧔', '👱', '👩‍🦰', '🧑‍🦱', '👨‍🦳', '👩‍🦳', '🧑‍🎤', '👷',
+  '🧑‍🍳', '👨‍💼', '👩‍💼', '🧑‍🔧', '👩‍🎨', '🧑‍🚀',
+]);
+
+const FIRST_NAMES = ['Ava', 'Milo', 'Nora', 'Theo', 'Iris', 'Kai', 'Lena', 'Omar', 'Ruby', 'Finn', 'Zoe', 'Ezra', 'Maya', 'Leo', 'Nina', 'Hugo', 'Cleo', 'Arlo', 'Sasha', 'Dante', 'Priya', 'Mateo', 'Yuki', 'Amara', 'Jonas', 'Elif', 'Ravi', 'Tess', 'Noel', 'Ines'];
+const LAST_NAMES = ['Vale', 'Okafor', 'Reyes', 'Kim', 'Novak', 'Silva', 'Haddad', 'Moreau', 'Park', 'Ivanov', 'Costa', 'Nakamura', 'Adeyemi', 'Bauer', 'Rossi', 'Lund', 'Fischer', 'Duarte', 'Khan', 'Mensah', 'Petrov', 'Chen', 'Alvarez', 'Nyberg', 'Bianchi'];
+
+export function workerName(seed) {
+  const a = FIRST_NAMES[Math.floor(seed * FIRST_NAMES.length) % FIRST_NAMES.length];
+  const b = LAST_NAMES[Math.floor(seed * 997 * LAST_NAMES.length) % LAST_NAMES.length];
+  return `${a} ${b}`;
+}
+
+/**
+ * Named characters per rarity. Drawing the same character again is a duplicate
+ * and converts to fragments, which is what makes levelling a long-term goal.
+ */
+export const CHARACTER_GROUPS = Object.freeze({
+  common: [
+    { id: 'ava-vale', name: 'Ava Vale', portrait: '👩', role: 'Cashier' },
+    { id: 'milo-reyes', name: 'Milo Reyes', portrait: '🧑', role: 'Stocker' },
+    { id: 'nora-kim', name: 'Nora Kim', portrait: '👱', role: 'Barista' },
+    { id: 'theo-novak', name: 'Theo Novak', portrait: '🧑‍🍳', role: 'Cook' },
+    { id: 'iris-park', name: 'Iris Park', portrait: '👩‍🦰', role: 'Sales Associate' },
+    { id: 'kai-mensah', name: 'Kai Mensah', portrait: '🧑‍🦱', role: 'Security' },
+    { id: 'lena-costa', name: 'Lena Costa', portrait: '👩‍🎨', role: 'Stylist' },
+    { id: 'omar-haddad', name: 'Omar Haddad', portrait: '🧑‍🔧', role: 'Technician' },
+  ],
+  uncommon: [
+    { id: 'priya-khan', name: 'Priya Khan', portrait: '👩‍💼', role: 'Manager' },
+    { id: 'mateo-silva', name: 'Mateo Silva', portrait: '🧑‍🍳', role: 'Cook' },
+    { id: 'yuki-nakamura', name: 'Yuki Nakamura', portrait: '🧔', role: 'Barista' },
+    { id: 'amara-okafor', name: 'Amara Okafor', portrait: '👷', role: 'Logistics Worker' },
+    { id: 'jonas-lund', name: 'Jonas Lund', portrait: '🧑‍🦳', role: 'Mechanic' },
+    { id: 'elif-bauer', name: 'Elif Bauer', portrait: '👱', role: 'Analyst' },
+  ],
+  rare: [
+    { id: 'ravi-chen', name: 'Ravi Chen', portrait: '👨‍💼', role: 'Supervisor' },
+    { id: 'tess-moreau', name: 'Tess Moreau', portrait: '👩‍🎤', role: 'Concierge' },
+    { id: 'dante-rossi', name: 'Dante Rossi', portrait: '🧔', role: 'Chef de Partie' },
+    { id: 'sasha-ivanov', name: 'Sasha Ivanov', portrait: '🧑‍🚀', role: 'Engineer' },
+    { id: 'cleo-duarte', name: 'Cleo Duarte', portrait: '👩‍🦱', role: 'Buyer' },
+  ],
+  epic: [
+    { id: 'ezra-fischer', name: 'Ezra Fischer', portrait: '👨‍💼', role: 'Operations Lead' },
+    { id: 'maya-alvarez', name: 'Maya Alvarez', portrait: '👩‍💼', role: 'Head of Sales' },
+    { id: 'arlo-petrov', name: 'Arlo Petrov', portrait: '🧑‍🔧', role: 'Chief Mechanic' },
+    { id: 'nina-bianchi', name: 'Nina Bianchi', portrait: '👩‍🎨', role: 'Creative Director' },
+  ],
+  legendary: [
+    { id: 'hugo-nyberg', name: 'Hugo Nyberg', portrait: '🧑‍💼', role: 'District Director' },
+    { id: 'zoe-adeyemi', name: 'Zoe Adeyemi', portrait: '👩‍💼', role: 'Star Manager' },
+    { id: 'finn-moreau', name: 'Finn Moreau', portrait: '👨‍🍳', role: 'Master Chef' },
+  ],
+  mythic: [
+    { id: 'victor-sol', name: 'Victor Sol', portrait: '🦸', role: 'City Legend' },
+    { id: 'celeste-lune', name: 'Celeste Lune', portrait: '🧝', role: 'Empire Icon' },
+  ],
+});
+
+export const CHARACTER_BY_ID = Object.freeze(
+  Object.fromEntries(Object.values(CHARACTER_GROUPS).flat().map((character) => [character.id, character])),
+);
+
+/** Draw pools: standard uses the district currency, premium uses Rubies. */
+export const STANDARD_ODDS = RARITIES.map((r) => ({ id: r.id, weight: r.weight }));
+export const PREMIUM_ODDS = RARITIES.map((r) => ({ id: r.id, weight: r.premiumWeight }));
+
+export const DRAW_MODES = Object.freeze({
+  single: { id: 'single', label: 'Single', count: 1, costMultiplier: 1, pityWeight: 1, guarantee: null },
+  ten: { id: 'ten', label: '10× Draw', count: 10, costMultiplier: 1, pityWeight: 1, guarantee: { rarity: 'rare', minCount: 1 } },
+  premium: { id: 'premium', label: 'Premium 5×', count: 5, costMultiplier: 1, pityWeight: 1, guarantee: { rarity: 'epic', minCount: 1 } },
+});
+
+export const PITY = Object.freeze({
+  legendaryAfter: 60,
+  legendarySoft: 40,
+  epicAfter: 30,
+});
+
+/**
+ * Toolkit configuration. Every module call passes this, so the reference
+ * modules stay untouched while the game gets its own tuning.
+ */
+export const TOOLKIT_CONFIG = createConfig({
+  economy: { startingBalance: 0, currency: { code: 'CASH', symbol: '$', decimals: 0 } },
+  business: {
+    costGrowth: 1.95,
+    rounding: 'ceil',
+    minCost: 1,
+    maxUnitsPerStation: 1,
+    upgradeBonusPerLevel: 0.18,
+    upgradeCostGrowth: 1.55,
+  },
+  lease: {
+    periodMs: GAME.weekMs,
+    graceMs: GAME.weekMs * GAME.graceWeeks,
+    penaltyRate: 0.05,
+    maxPenaltyRate: 0.2,
+    maxMissedPeriods: 12,
+  },
+  ownership: { stationRatio: 0.75, priceMultiplier: 8, priceExponent: 1.2, useDistrictTier: true },
+  workers: {
+    rarities: RARITIES.map((rarity) => ({
+      id: rarity.id,
+      label: rarity.label,
+      weight: rarity.weight,
+      bonus: rarity.bonus,
+      maxLevel: rarity.maxLevel,
+      upgradeCostBase: 200,
+      upgradeCostGrowth: 1.4,
+    })),
+    defaultSlots: GAME.baseWorkerSlots,
+    levelBonusStep: 0.04,
+    duplicateRefundRatio: 0.25,
+  },
+  draws: {
+    modes: DRAW_MODES,
+    pity: {
+      targetRarity: 'legendary',
+      softStart: PITY.legendarySoft,
+      hardPity: PITY.legendaryAfter,
+      increment: 0.12,
+      resetOn: ['legendary', 'mythic'],
+    },
+    oddsTolerance: 1e-6,
+  },
+  districts: {
+    baseBusinesses: 3,
+    businessGrowth: 1.35,
+    businessStep: 2,
+    unlockCostBase: 100000,
+    unlockCostGrowth: 5.5,
+    incomeMultiplier: 25,
+  },
+  idle: { tickMs: GAME.tickMs, maxCatchUpMs: GAME.offlineCapMs },
+  offline: { capMs: GAME.offlineCapMs, efficiency: GAME.offlineEfficiency, minMs: 60 * 1000 },
+  save: { version: GAME.saveVersion, key: GAME.saveKey, autoSaveMs: GAME.autosaveMs },
+});
+
+/** Customer / staff ambience counts per interior. */
+export const INTERIOR = Object.freeze({
+  customersPerStation: 1.4,
+  maxCustomers: 9,
+  staffSpeed: 0.6,
+});
+
+export function formatNumber(value, decimals = 0) {
+  const number = Number(value) || 0;
+  const abs = Math.abs(number);
+  if (abs < 1000) return decimals ? number.toFixed(decimals) : String(Math.floor(number));
+  const units = [
+    { v: 1e15, s: 'Qa' },
+    { v: 1e12, s: 'T' },
+    { v: 1e9, s: 'B' },
+    { v: 1e6, s: 'M' },
+    { v: 1e3, s: 'K' },
+  ];
+  for (const unit of units) {
+    if (abs >= unit.v) {
+      const scaled = number / unit.v;
+      return `${scaled >= 100 ? scaled.toFixed(0) : scaled.toFixed(scaled >= 10 ? 1 : 2)}${unit.s}`;
+    }
+  }
+  return String(number);
+}
+
+export function currencyLabel(id) {
+  return CURRENCIES[id] ?? CURRENCIES.cash;
+}

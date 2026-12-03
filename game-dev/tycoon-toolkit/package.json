@@ -1,0 +1,23 @@
+{
+  "name": "tycoon-toolkit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Reusable, dependency-free JavaScript systems for idle tycoon, business-sim and progression games.",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./*": "./src/*"
+  },
+  "scripts": {
+    "test": "node tests/selftest.js"
+  },
+  "keywords": [
+    "idle",
+    "tycoon",
+    "incremental",
+    "game-systems",
+    "economy"
+  ],
+  "license": "MIT"
+}

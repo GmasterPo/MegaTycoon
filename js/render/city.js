@@ -1,0 +1,872 @@
+/**
+ * City map renderer: a large top-down city with seven districts, roads,
+ * traffic, parks and clickable buildings. Drawn on a single canvas with a
+ * pan/zoom camera so it works with mouse, touch and trackpad.
+ */
+
+import { DISTRICTS, DISTRICT_BY_ID, BUSINESS_BY_ID } from '../data/config.js';
+import { CITY_BY_ID } from '../data/world.js';
+
+export const WORLD = { w: 2900, h: 1800 };
+
+function crisisOf(business) {
+  if (business?.destruction?.status === 'destroyed') return 'destroyed';
+  if (business?.leaseCrisis?.status === 'foreclosed') return 'foreclosed';
+  if (business?.strike?.status === 'active') return 'strike';
+  if (business?.leaseCrisis?.status === 'active') return 'delinquent';
+  return 'normal';
+}
+
+function mapBadge(ctx, buildingRect, icon, text, color, background = 'rgba(6, 9, 14, 0.88)') {
+  const width = text ? 58 : 22;
+  const bodyY = buildingRect.y + buildingRect.h * 0.72;
+  const y = bodyY + buildingRect.h * 0.28 - 37;
+  ctx.fillStyle = background;
+  roundRect(ctx, buildingRect.x + 6, y, width, 18, 9);
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.font = '700 10px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${icon}${text ? ` ${text}` : ''}`, buildingRect.x + 6 + width / 2, y + 12.5);
+  ctx.textAlign = 'start';
+}
+
+/** Deterministic building rectangles for a district. */
+const RECT_CACHE = new Map();
+
+export function buildingRects(district) {
+  const cached = RECT_CACHE.get(district.id);
+  if (cached) return cached;
+  const rects = computeBuildingRects(district);
+  RECT_CACHE.set(district.id, rects);
+  return rects;
+}
+
+function computeBuildingRects(district) {
+  const n = district.businessCount;
+  const pad = 26;
+  const header = 54;
+  const usableW = district.rect.w - pad * 2;
+  const usableH = district.rect.h - header - pad * 2;
+  const cols = Math.ceil(Math.sqrt(n));
+  const rows = Math.ceil(n / cols);
+  const cellW = usableW / cols;
+  const cellH = usableH / rows;
+  const gap = Math.min(18, Math.max(8, cellW * 0.14));
+  return Array.from({ length: n }, (_, index) => {
+    const col = index % cols;
+    const row = Math.floor(index / cols);
+    return {
+      x: district.rect.x + pad + col * cellW + gap / 2,
+      y: district.rect.y + header + pad + row * cellH + gap / 2,
+      w: cellW - gap,
+      h: cellH - gap,
+    };
+  });
+}
+
+const ROAD = 64;
+const CAR_COLORS = ['#e0574f', '#f5c451', '#6fd8f5', '#9fb0c9', '#62c98a', '#c58bf0'];
+
+function roundRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function truncate(text, max) {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+export class CityMap {
+  constructor(canvas, { onPick } = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.onPick = onPick ?? (() => {});
+    this.state = null;
+    this.selection = null;
+    this.camera = { x: 600, y: 900, scale: 0.85 };
+    this.dragging = null;
+    this.pointers = new Map();
+    this.lastPinch = 0;
+    this.hover = null;
+    this.cars = this.makeCars();
+    this.people = this.makePeople();
+    this.time = 0;
+    this.resize();
+    this.bind();
+  }
+
+  makeCars() {
+    return Array.from({ length: 26 }, (_, index) => ({
+      axis: index % 3 === 0 ? 'v' : 'h',
+      lane: [0, 1, 2, 3, 4][index % 5],
+      offset: (index * 197) % 1200,
+      speed: 26 + ((index * 37) % 40),
+      direction: index % 2 === 0 ? 1 : -1,
+      color: CAR_COLORS[index % CAR_COLORS.length],
+    }));
+  }
+
+  makePeople() {
+    return Array.from({ length: 70 }, (_, index) => ({
+      x: 120 + ((index * 311) % 2600),
+      y: 140 + ((index * 173) % 1500),
+      vx: ((index % 5) - 2) * 5,
+      vy: ((index % 7) - 3) * 4,
+      color: ['#cbd5e1', '#f5c451', '#62c98a', '#e0574f'][index % 4],
+    }));
+  }
+
+  setState(state) {
+    this.state = state;
+    this.city = CITY_BY_ID[state?.world?.activeCityId] ?? null;
+  }
+
+  setSelection(selection) {
+    this.selection = selection;
+  }
+
+  /** Expanding gold ring on a building (used when it is bought outright). */
+  pulseBuilding(businessId) {
+    this.buildingPulse = { id: businessId, at: performance.now() };
+  }
+
+  bind() {
+    const canvas = this.canvas;
+
+    canvas.addEventListener('pointerdown', (event) => {
+      canvas.setPointerCapture(event.pointerId);
+      this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (this.pointers.size === 1) this.dragging = { x: event.clientX, y: event.clientY, moved: 0, cameraX: this.camera.x, cameraY: this.camera.y };
+      if (this.pointers.size === 2) this.lastPinch = this.pinchDistance();
+    });
+
+    canvas.addEventListener('pointermove', (event) => {
+      if (this.pointers.has(event.pointerId)) this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+      if (this.pointers.size === 2) {
+        const distance = this.pinchDistance();
+        if (this.lastPinch > 0) this.zoomAt(this.lastPinch / distance, this.canvas.clientWidth / 2, this.canvas.clientHeight / 2);
+        this.lastPinch = distance;
+        return;
+      }
+
+      if (this.dragging && this.pointers.has(event.pointerId)) {
+        const dx = event.clientX - this.dragging.x;
+        const dy = event.clientY - this.dragging.y;
+        this.dragging.moved = Math.max(this.dragging.moved, Math.abs(dx) + Math.abs(dy));
+        this.camera.x = this.dragging.cameraX - dx / this.camera.scale;
+        this.camera.y = this.dragging.cameraY - dy / this.camera.scale;
+        this.clampCamera();
+      }
+      this.updateHover(event);
+    });
+
+    const release = (event) => {
+      this.pointers.delete(event.pointerId);
+      if (this.pointers.size < 2) this.lastPinch = 0;
+      if (this.dragging && this.dragging.moved < 8) {
+        const point = this.worldFrom(event);
+        const pick = this.hitTest(point.x, point.y);
+        if (pick) this.onPick(pick);
+      }
+      if (this.pointers.size === 0) this.dragging = null;
+    };
+    canvas.addEventListener('pointerup', release);
+    canvas.addEventListener('pointercancel', release);
+
+    canvas.addEventListener(
+      'wheel',
+      (event) => {
+        event.preventDefault();
+        this.zoomAt(event.deltaY > 0 ? 0.9 : 1.1, event.offsetX, event.offsetY);
+      },
+      { passive: false },
+    );
+
+    window.addEventListener('resize', () => this.resize());
+  }
+
+  pinchDistance() {
+    const points = [...this.pointers.values()];
+    if (points.length < 2) return 0;
+    return Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+  }
+
+  resize() {
+    const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+    const width = this.canvas.clientWidth || window.innerWidth;
+    const height = this.canvas.clientHeight || window.innerHeight;
+    this.canvas.width = Math.round(width * dpr);
+    this.canvas.height = Math.round(height * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.width = width;
+    this.height = height;
+  }
+
+  clampCamera() {
+    const viewW = this.width / this.camera.scale;
+    const viewH = this.height / this.camera.scale;
+    this.camera.x = Math.max(Math.min(this.camera.x, WORLD.w - viewW / 2), viewW / 2);
+    this.camera.y = Math.max(Math.min(this.camera.y, WORLD.h - viewH / 2), viewH / 2);
+  }
+
+  zoomAt(factor, screenX, screenY) {
+    const before = this.screenToWorld(screenX, screenY);
+    this.camera.scale = Math.max(0.35, Math.min(1.9, this.camera.scale * factor));
+    const after = this.screenToWorld(screenX, screenY);
+    this.camera.x += before.x - after.x;
+    this.camera.y += before.y - after.y;
+    this.clampCamera();
+  }
+
+  zoom(direction) {
+    if (direction === 'reset') {
+      this.overview();
+      return;
+    }
+    this.zoomAt(direction === 'in' ? 1.2 : 0.82, this.width / 2, this.height / 2);
+  }
+
+  /** Whole-metropolis view: every district visible at once. */
+  overview() {
+    const scale = Math.min(this.width / (WORLD.w * 1.04), this.height / (WORLD.h * 1.04));
+    this.camera.scale = Math.max(0.3, Math.min(1.4, scale));
+    this.camera.x = WORLD.w / 2;
+    this.camera.y = WORLD.h / 2;
+    this.clampCamera();
+  }
+
+  focusDistrict(districtId) {
+    const district = DISTRICT_BY_ID[districtId];
+    if (!district) return;
+    const scale = Math.min(this.width / (district.rect.w * 1.35), this.height / (district.rect.h * 1.35), 1.4);
+    this.camera.scale = Math.max(0.4, scale);
+    this.camera.x = district.rect.x + district.rect.w / 2;
+    this.camera.y = district.rect.y + district.rect.h / 2;
+    this.clampCamera();
+  }
+
+  /** Visible world rectangle, used to skip off-screen districts. */
+  viewBounds() {
+    const width = this.width / this.camera.scale;
+    const height = this.height / this.camera.scale;
+    return { x: this.camera.x - width / 2, y: this.camera.y - height / 2, w: width, h: height };
+  }
+
+  screenToWorld(x, y) {
+    return {
+      x: (x - this.width / 2) / this.camera.scale + this.camera.x,
+      y: (y - this.height / 2) / this.camera.scale + this.camera.y,
+    };
+  }
+
+  worldFrom(event) {
+    const rect = this.canvas.getBoundingClientRect();
+    return this.screenToWorld(event.clientX - rect.left, event.clientY - rect.top);
+  }
+
+  updateHover(event) {
+    const point = this.worldFrom(event);
+    const pick = this.hitTest(point.x, point.y);
+    this.hover = pick;
+    this.canvas.style.cursor = pick ? 'pointer' : this.dragging ? 'grabbing' : 'grab';
+  }
+
+  hitTest(x, y) {
+    if (!this.state) return null;
+    for (const district of DISTRICTS) {
+      if (!this.state.districts[district.id]?.unlocked) continue;
+      const rects = buildingRects(district);
+      for (let index = rects.length - 1; index >= 0; index -= 1) {
+        const rect = rects[index];
+        if (x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h) {
+          return { type: 'business', id: `${district.id}-b${index + 1}`, districtId: district.id };
+        }
+      }
+    }
+    for (const district of DISTRICTS) {
+      const rect = district.rect;
+      if (x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h) {
+        return { type: 'district', id: district.id };
+      }
+    }
+    return null;
+  }
+
+  render(_now, dtMs) {
+    const ctx = this.ctx;
+    const state = this.state;
+    this.time += dtMs / 1000;
+    if (!ctx || !state) return;
+
+    ctx.setTransform(Math.min(2.5, window.devicePixelRatio || 1), 0, 0, Math.min(2.5, window.devicePixelRatio || 1), 0, 0);
+    ctx.fillStyle = '#080b11';
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    ctx.save();
+    ctx.translate(this.width / 2, this.height / 2);
+    ctx.scale(this.camera.scale, this.camera.scale);
+    ctx.translate(-this.camera.x, -this.camera.y);
+
+    this.drawGround(ctx);
+    this.drawRoads(ctx);
+    this.drawParks(ctx);
+
+    const view = this.viewBounds();
+    const visible = (district) => {
+      const rect = district.rect;
+      return rect.x + rect.w > view.x && rect.x < view.x + view.w && rect.y + rect.h > view.y && rect.y < view.y + view.h;
+    };
+
+    for (const district of DISTRICTS) {
+      if (this.state.districts[district.id]?.unlocked && visible(district)) this.drawDistrict(ctx, district, true);
+    }
+    this.drawTraffic(ctx, dtMs);
+    for (const district of DISTRICTS) {
+      if (!this.state.districts[district.id]?.unlocked && visible(district)) this.drawDistrict(ctx, district, false);
+    }
+    this.drawPeople(ctx, dtMs);
+
+    ctx.restore();
+  }
+
+  drawGround(ctx) {
+    ctx.fillStyle = this.city?.theme?.deep ?? '#11161f';
+    ctx.fillRect(0, 0, WORLD.w, WORLD.h);
+    if (this.city?.color) {
+      ctx.save();
+      ctx.globalAlpha = 0.055;
+      ctx.fillStyle = this.city.color;
+      ctx.fillRect(0, 0, WORLD.w, WORLD.h);
+      ctx.restore();
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < WORLD.w; x += 80) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, WORLD.h);
+      ctx.stroke();
+    }
+    for (let y = 0; y < WORLD.h; y += 80) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(WORLD.w, y);
+      ctx.stroke();
+    }
+  }
+
+  drawRoads(ctx) {
+    const roads = [
+      { x: 0, y: 560, w: WORLD.w, h: ROAD },
+      { x: 0, y: 1160, w: WORLD.w, h: ROAD },
+      { x: 780, y: 0, w: ROAD, h: WORLD.h },
+      { x: 1560, y: 0, w: ROAD, h: WORLD.h },
+      { x: 2340, y: 0, w: ROAD, h: WORLD.h },
+    ];
+    for (const road of roads) {
+      ctx.fillStyle = '#1c222c';
+      ctx.fillRect(road.x, road.y, road.w, road.h);
+      ctx.fillStyle = 'rgba(244, 185, 66, 0.35)';
+      if (road.w > road.h) {
+        for (let x = road.x; x < road.x + road.w; x += 46) ctx.fillRect(x, road.y + road.h / 2 - 2, 24, 4);
+      } else {
+        for (let y = road.y; y < road.y + road.h; y += 46) ctx.fillRect(road.x + road.w / 2 - 2, y, 4, 24);
+      }
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(road.x + 1, road.y + 1, road.w - 2, road.h - 2);
+    }
+  }
+
+  drawParks(ctx) {
+    const parks = [
+      { x: 40, y: 40, w: 300, h: 200 },
+      { x: 700, y: 1560, w: 1600, h: 180 },
+      { x: 2320, y: 1300, w: 520, h: 340 },
+      { x: 380, y: 420, w: 300, h: 120 },
+    ];
+    for (const park of parks) {
+      ctx.fillStyle = '#1d3527';
+      roundRect(ctx, park.x, park.y, park.w, park.h, 16);
+      ctx.fill();
+      ctx.fillStyle = '#25452f';
+      for (let i = 0; i < 10; i += 1) {
+        const x = park.x + 24 + ((i * 97) % (park.w - 48));
+        const y = park.y + 24 + ((i * 53) % (park.h - 48));
+        ctx.beginPath();
+        ctx.arc(x, y, 10 + (i % 3) * 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  drawDistrict(ctx, district, unlocked) {
+    const { rect, theme } = district;
+    ctx.save();
+
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 24;
+    ctx.fillStyle = theme.ground;
+    roundRect(ctx, rect.x, rect.y, rect.w, rect.h, 22);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = theme.plaza;
+    roundRect(ctx, rect.x + 12, rect.y + 12, rect.w - 24, rect.h - 24, 18);
+    ctx.fill();
+
+    ctx.strokeStyle = unlocked ? `${theme.accent}88` : 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([12, 8]);
+    roundRect(ctx, rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 8, 20);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Sidewalk edge
+    ctx.fillStyle = 'rgba(255,255,255,0.05)';
+    roundRect(ctx, rect.x + 12, rect.y + 12, rect.w - 24, 10, 6);
+    ctx.fill();
+
+    // Header band
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    roundRect(ctx, rect.x + 12, rect.y + 12, rect.w - 24, 34, 12);
+    ctx.fill();
+    ctx.fillStyle = unlocked ? theme.accent : '#7c8798';
+    ctx.font = '700 17px system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(unlocked ? `${district.name.toUpperCase()}` : `DISTRICT ${district.order + 1}`, rect.x + 26, rect.y + 30);
+
+    const count = district.businessCount;
+    const unlockedCount = this.state
+      ? Object.values(this.state.businesses).filter((business) => business.districtId === district.id && business.unlocked).length
+      : 0;
+    ctx.font = '600 12px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    const label = unlocked ? `${unlockedCount}/${count} open` : `${count} businesses`;
+    const width = ctx.measureText(label).width;
+    ctx.fillText(label, rect.x + rect.w - width - 26, rect.y + 30);
+
+    if (!unlocked) {
+      this.drawLockedDistrict(ctx, district);
+      ctx.restore();
+      return;
+    }
+
+    const rects = buildingRects(district);
+    const state = this.state;
+
+    rects.forEach((buildingRect, index) => {
+      const id = `${district.id}-b${index + 1}`;
+      const business = state.businesses[id];
+      const selected = this.selection?.type === 'business' && this.selection.id === id;
+      const hovered = this.hover?.type === 'business' && this.hover.id === id;
+
+      // Plot
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      roundRect(ctx, buildingRect.x - 3, buildingRect.y - 3, buildingRect.w + 6, buildingRect.h + 6, 12);
+      ctx.fill();
+
+      if (!business?.unlocked) {
+        const closedDef = BUSINESS_BY_ID[id];
+        const closedBodyH = buildingRect.h * 0.62;
+        const closedBodyY = buildingRect.y + buildingRect.h - closedBodyH;
+        const founded = Boolean(this.state.districtFounded?.[district.id]);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.05)';
+        roundRect(ctx, buildingRect.x, buildingRect.y, buildingRect.w, buildingRect.h, 10);
+        ctx.fill();
+
+        // Dimmed building silhouette: the plot is visible before it is bought.
+        ctx.fillStyle = 'rgba(120, 134, 152, 0.22)';
+        roundRect(ctx, buildingRect.x + 4, closedBodyY, buildingRect.w - 8, closedBodyH, 8);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255, 244, 200, 0.12)';
+        for (let row = 0; row < Math.max(1, Math.floor((closedBodyH - 22) / 16)); row += 1) {
+          for (let col = 0; col < Math.max(1, Math.floor((buildingRect.w - 20) / 16)); col += 1) {
+            const wx = buildingRect.x + 12 + col * 16;
+            const wy = closedBodyY + 14 + row * 16;
+            if (wx + 8 > buildingRect.x + buildingRect.w - 12) continue;
+            ctx.fillRect(wx, wy, 8, 6);
+          }
+        }
+
+        ctx.font = `${Math.max(16, Math.min(28, buildingRect.w * 0.24))}px system-ui`;
+        ctx.textAlign = 'center';
+        ctx.globalAlpha = 0.55;
+        ctx.fillText(closedDef?.icon ?? '🏢', buildingRect.x + buildingRect.w / 2, buildingRect.y + 26);
+        ctx.globalAlpha = 1;
+
+        // Lock badge + name + price
+        ctx.fillStyle = 'rgba(6, 9, 14, 0.72)';
+        roundRect(ctx, buildingRect.x + buildingRect.w / 2 - 15, buildingRect.y + buildingRect.h / 2 - 24, 30, 30, 15);
+        ctx.fill();
+        ctx.font = '15px system-ui';
+        ctx.fillText('🔒', buildingRect.x + buildingRect.w / 2, buildingRect.y + buildingRect.h / 2 - 3);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.78)';
+        ctx.font = '700 10px system-ui, sans-serif';
+        ctx.fillText(truncate(closedDef?.name ?? 'Business', Math.max(8, Math.floor(buildingRect.w / 7))), buildingRect.x + buildingRect.w / 2, buildingRect.y + buildingRect.h / 2 + 22);
+        ctx.fillStyle = founded ? '#f5c451' : '#8ef0b6';
+        ctx.font = '700 10px system-ui, sans-serif';
+        ctx.fillText(founded ? this.money(district.currency, closedDef?.unlockCost ?? 0) : 'FOUNDING CHOICE', buildingRect.x + buildingRect.w / 2, buildingRect.y + buildingRect.h / 2 + 38);
+        ctx.textAlign = 'start';
+
+        if (selected || hovered) {
+          ctx.strokeStyle = selected ? '#f5c451' : 'rgba(245,196,81,0.6)';
+          ctx.lineWidth = selected ? 3 : 2;
+          roundRect(ctx, buildingRect.x - 2, buildingRect.y - 2, buildingRect.w + 4, buildingRect.h + 4, 12);
+          ctx.stroke();
+        }
+        return;
+      }
+
+      const definition = BUSINESS_BY_ID[id];
+      const icon = definition?.icon ?? '🏢';
+      const crisis = crisisOf(business);
+
+      // Building body
+      const bodyH = buildingRect.h * 0.72;
+      const bodyY = buildingRect.y + buildingRect.h - bodyH;
+      const color = crisis === 'destroyed' ? '#2b2522' : crisis === 'foreclosed' ? '#4b4336' : definition?.color ?? '#7f8ea3';
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      roundRect(ctx, buildingRect.x + 6, bodyY + 8, buildingRect.w - 12, bodyH, 8);
+      ctx.fill();
+      ctx.fillStyle = color;
+      roundRect(ctx, buildingRect.x + 4, bodyY, buildingRect.w - 8, bodyH, 8);
+      ctx.fill();
+
+      // Roof highlight + windows
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      roundRect(ctx, buildingRect.x + 8, bodyY + 6, buildingRect.w - 16, Math.max(6, bodyH * 0.16), 4);
+      ctx.fill();
+
+      const cols = Math.max(2, Math.floor((buildingRect.w - 20) / 16));
+      const rows = Math.max(1, Math.floor((bodyH - 22) / 16));
+      for (let row = 0; row < rows; row += 1) {
+        for (let col = 0; col < cols; col += 1) {
+          const wx = buildingRect.x + 12 + col * 16;
+          const wy = bodyY + 16 + row * 16;
+          if (wx + 8 > buildingRect.x + buildingRect.w - 12) continue;
+          const lit = crisis !== 'destroyed' && (row * 7 + col * 11 + index) % 5 !== 0;
+          ctx.fillStyle = lit ? 'rgba(255, 238, 190, 0.5)' : 'rgba(15, 20, 28, 0.34)';
+          ctx.fillRect(wx, wy, 9, 7);
+        }
+      }
+
+      // Entry
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      const doorW = Math.min(26, buildingRect.w * 0.22);
+      ctx.fillRect(buildingRect.x + buildingRect.w / 2 - doorW / 2, bodyY + bodyH - 14, doorW, 14);
+
+      // Icon sign
+      ctx.font = `${Math.max(16, Math.min(30, buildingRect.w * 0.26))}px system-ui`;
+      ctx.textAlign = 'center';
+      ctx.fillText(icon, buildingRect.x + buildingRect.w / 2, buildingRect.y + 26);
+      ctx.textAlign = 'start';
+
+      // Level badge
+      const level = business?.level ?? 1;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      roundRect(ctx, buildingRect.x + 8, buildingRect.y + 8, 34, 18, 9);
+      ctx.fill();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`L${level}`, buildingRect.x + 25, buildingRect.y + 17);
+      ctx.textAlign = 'start';
+
+      // VP badge (permanent, business-specific progression)
+      const vpLevel = business?.vp?.level ?? 0;
+      if (vpLevel > 0) {
+        ctx.fillStyle = 'rgba(38, 28, 8, 0.88)';
+        roundRect(ctx, buildingRect.x + 46, buildingRect.y + 8, 40, 18, 9);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(245, 196, 81, 0.7)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#f5c451';
+        ctx.font = '700 10px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`VP${vpLevel}`, buildingRect.x + 66, buildingRect.y + 20.5);
+        ctx.textAlign = 'start';
+      }
+
+      // Active VIP boost: gold aura and lightning pip.
+      const boost = this.state?.boosts?.[id];
+      const boosted = Boolean(boost && Number(boost.expiresAt) > Date.now());
+      if (boosted) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(245, 196, 81, 0.85)';
+        ctx.shadowColor = '#f5c451';
+        ctx.shadowBlur = 16;
+        ctx.lineWidth = 2;
+        roundRect(ctx, buildingRect.x - 1, buildingRect.y - 1, buildingRect.w + 2, buildingRect.h + 2, 11);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = 'rgba(9, 8, 4, 0.9)';
+        ctx.beginPath();
+        ctx.arc(buildingRect.x + 17, buildingRect.y + 38, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#f5c451';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#f5c451';
+        ctx.font = '700 11px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('⚡', buildingRect.x + 17, buildingRect.y + 42);
+        ctx.textAlign = 'start';
+      }
+
+      // Crisis damage overlay: charred shell, cracked walls and smoke for a
+      // rebellion, muted bank seizure for foreclosure.
+      if (crisis === 'destroyed') {
+        ctx.fillStyle = 'rgba(8, 6, 5, 0.58)';
+        roundRect(ctx, buildingRect.x + 4, bodyY, buildingRect.w - 8, bodyH, 8);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 126, 74, 0.65)';
+        ctx.lineWidth = 1.4;
+        for (let crack = 0; crack < 4; crack += 1) {
+          ctx.beginPath();
+          ctx.moveTo(buildingRect.x + 10 + crack * (buildingRect.w - 20) / 4, bodyY + 12);
+          ctx.lineTo(buildingRect.x + 18 + crack * (buildingRect.w - 20) / 4, bodyY + bodyH * 0.46);
+          ctx.lineTo(buildingRect.x + 8 + crack * (buildingRect.w - 20) / 4, bodyY + bodyH * 0.82);
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(72, 68, 64, 0.55)';
+        for (let smoke = 0; smoke < 3; smoke += 1) {
+          ctx.beginPath();
+          ctx.arc(buildingRect.x + buildingRect.w * (0.3 + smoke * 0.2), buildingRect.y + 8 - smoke * 4, 7 + smoke * 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ff8a5c';
+        ctx.font = '700 10px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('🔥 RUINED', buildingRect.x + buildingRect.w / 2, bodyY + bodyH * 0.46);
+        ctx.textAlign = 'start';
+      }
+      if (crisis === 'foreclosed') {
+        ctx.fillStyle = 'rgba(10, 12, 18, 0.38)';
+        roundRect(ctx, buildingRect.x + 4, bodyY, buildingRect.w - 8, bodyH, 8);
+        ctx.fill();
+      }
+
+      // Nameplate
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      roundRect(ctx, buildingRect.x + 6, bodyY + bodyH - 19, buildingRect.w - 12, 15, 4);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.font = '700 9px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(truncate(BUSINESS_BY_ID[id]?.name ?? '', Math.max(6, Math.floor(buildingRect.w / 6.4))), buildingRect.x + buildingRect.w / 2, bodyY + bodyH - 11.5);
+      ctx.textAlign = 'start';
+
+      // Owned badge (crisis badges take this corner when the building is in trouble)
+      if (business?.owned && crisis === 'normal') {
+        ctx.fillStyle = 'rgba(6, 9, 14, 0.72)';
+        roundRect(ctx, buildingRect.x + buildingRect.w - 26, buildingRect.y + 6, 20, 18, 9);
+        ctx.fill();
+        ctx.fillStyle = '#f5c451';
+        ctx.font = '700 12px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('★', buildingRect.x + buildingRect.w - 16, buildingRect.y + 16);
+        ctx.textAlign = 'start';
+      }
+
+      // Crisis indicators: one compact badge per state, never a wall of icons.
+      if (crisis === 'destroyed') {
+        mapBadge(ctx, buildingRect, '🔥', 'RUIN', '#ff8a5c', 'rgba(28, 12, 8, 0.92)');
+        ctx.strokeStyle = 'rgba(255, 126, 74, 0.8)';
+        ctx.lineWidth = 2;
+        roundRect(ctx, buildingRect.x - 1, buildingRect.y - 1, buildingRect.w + 2, buildingRect.h + 2, 11);
+        ctx.stroke();
+      } else if (crisis === 'foreclosed') {
+        mapBadge(ctx, buildingRect, '🏦', 'BANK', '#f0c674');
+        ctx.strokeStyle = 'rgba(240, 198, 116, 0.8)';
+        ctx.lineWidth = 2;
+        roundRect(ctx, buildingRect.x - 1, buildingRect.y - 1, buildingRect.w + 2, buildingRect.h + 2, 11);
+        ctx.stroke();
+      } else if (crisis === 'strike') {
+        mapBadge(ctx, buildingRect, '✊', 'STRIKE', '#ff6b6b', 'rgba(30, 8, 8, 0.92)');
+        ctx.strokeStyle = 'rgba(255, 107, 107, 0.85)';
+        ctx.lineWidth = 2;
+        roundRect(ctx, buildingRect.x - 1, buildingRect.y - 1, buildingRect.w + 2, buildingRect.h + 2, 11);
+        ctx.stroke();
+      } else if (crisis === 'delinquent') {
+        const days = business.leaseCrisis?.days ?? 0;
+        mapBadge(ctx, buildingRect, '⚠', `${days}d`, days >= 4 ? '#ff6b6b' : '#f0a35e');
+      } else if (business?.lease && !business.owned) {
+        const dueAt = business.lease.startAt + (business.lease.paidPeriods.length + 1) * business.lease.periodMs;
+        if (dueAt < Date.now()) {
+          ctx.fillStyle = '#e0574f';
+          ctx.beginPath();
+          ctx.arc(buildingRect.x + buildingRect.w - 14, buildingRect.y + 14, 6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (selected || hovered) {
+        ctx.strokeStyle = selected ? '#f5c451' : 'rgba(245,196,81,0.6)';
+        ctx.lineWidth = selected ? 3 : 2;
+        roundRect(ctx, buildingRect.x - 2, buildingRect.y - 2, buildingRect.w + 4, buildingRect.h + 4, 12);
+        ctx.stroke();
+      }
+
+      if (this.buildingPulse?.id === id) {
+        const age = performance.now() - this.buildingPulse.at;
+        if (age < 1600) {
+          const progress = age / 1600;
+          ctx.strokeStyle = `rgba(245, 196, 81, ${1 - progress})`;
+          ctx.lineWidth = 4;
+          const grow = progress * Math.max(buildingRect.w, buildingRect.h) * 0.5;
+          roundRect(ctx, buildingRect.x - grow, buildingRect.y - grow, buildingRect.w + grow * 2, buildingRect.h + grow * 2, 16 + grow);
+          ctx.stroke();
+        } else {
+          this.buildingPulse = null;
+        }
+      }
+    });
+
+    ctx.restore();
+  }
+
+  /** A locked district is fogged, gated and labelled — no per-building detail. */
+  drawLockedDistrict(ctx, district) {
+    const { rect } = district;
+    ctx.save();
+    ctx.fillStyle = 'rgba(5, 8, 13, 0.9)';
+    roundRect(ctx, rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 8, 20);
+    ctx.fill();
+
+    // Vague silhouettes under the fog: the city is there, just out of reach.
+    const cols = 3;
+    const rows = 3;
+    const pad = 26;
+    const cellW = (rect.w - pad * 2) / cols;
+    const cellH = (rect.h - pad * 2 - 40) / rows;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        roundRect(ctx, rect.x + pad + col * cellW + 6, rect.y + 44 + pad + row * cellH + 6, cellW - 12, cellH - 12, 8);
+        ctx.fill();
+      }
+    }
+
+    ctx.strokeStyle = 'rgba(245, 196, 81, 0.12)';
+    ctx.lineWidth = 1;
+    for (let offset = -rect.h; offset < rect.w; offset += 34) {
+      ctx.beginPath();
+      ctx.moveTo(rect.x + offset, rect.y + 4);
+      ctx.lineTo(rect.x + offset + rect.h, rect.y + rect.h - 4);
+      ctx.stroke();
+    }
+
+    const info = this.state ? this.districtLockInfo(district.id) : null;
+    const cx = rect.x + rect.w / 2;
+    const cy = rect.y + rect.h / 2;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.font = '30px system-ui';
+    ctx.fillText('🔒', cx, cy - 34);
+    ctx.fillStyle = '#f5c451';
+    ctx.font = '700 19px system-ui, sans-serif';
+    ctx.fillText(district.name, cx, cy + 4);
+    if (info) {
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.font = '600 13px system-ui, sans-serif';
+      ctx.fillText(info, cx, cy + 30);
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.font = '500 11px system-ui, sans-serif';
+    ctx.fillText('Tap to view requirements', cx, cy + 52);
+    ctx.textAlign = 'start';
+    ctx.restore();
+  }
+
+  districtLockInfo(districtId) {
+    const district = DISTRICT_BY_ID[districtId];
+    const unlockedPrev = district.requirement ? this.state.districts[district.requirement.district]?.unlocked : false;
+    if (!unlockedPrev) return 'Unlock the previous district first';
+    return `Unlock: ${this.money(district.unlockCurrency, district.unlockCost)}`;
+  }
+
+  money(currency, value) {
+    const symbols = { cash: '$', gold: '◉', rubies: '♦', tokens: '⚙', platinum: '▰', diamonds: '◈', credits: '✦' };
+    const abs = Math.abs(value);
+    const units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+    for (const [unit, suffix] of units) {
+      if (abs >= unit) return `${symbols[currency] ?? ''}${(value / unit).toFixed(abs / unit >= 10 ? 0 : 1)}${suffix}`;
+    }
+    return `${symbols[currency] ?? ''}${Math.round(value)}`;
+  }
+
+  drawTraffic(ctx, dtMs) {
+    const speedFactor = (dtMs / 1000) * 40;
+    const roadsY = [592, 1192];
+    const roadsX = [812, 1592, 2372];
+
+    for (const car of this.cars) {
+      car.offset = (car.offset + car.speed * speedFactor * 0.1 * car.direction + 2000) % 2000;
+      const along = car.offset;
+      let x;
+      let y;
+      if (car.axis === 'h') {
+        x = (along * 1.6) % WORLD.w;
+        y = roadsY[car.lane % roadsY.length] + (car.direction > 0 ? 14 : -14);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(car.direction, 1);
+        ctx.fillStyle = car.color;
+        roundRect(ctx, -11, -5, 22, 10, 4);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.fillRect(4, -3, 5, 6);
+        ctx.restore();
+      } else {
+        const laneIndex = car.lane % roadsX.length;
+        x = roadsX[laneIndex] + (car.direction > 0 ? 14 : -14);
+        y = (along * 1.2) % WORLD.h;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(Math.PI / 2);
+        ctx.scale(car.direction, 1);
+        ctx.fillStyle = car.color;
+        roundRect(ctx, -11, -5, 22, 10, 4);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.fillRect(4, -3, 5, 6);
+        ctx.restore();
+      }
+    }
+  }
+
+  drawPeople(ctx, dtMs) {
+    for (const person of this.people) {
+      person.x += person.vx * (dtMs / 1000);
+      person.y += person.vy * (dtMs / 1000);
+      if (person.x < 40 || person.x > WORLD.w - 40) person.vx *= -1;
+      if (person.y < 40 || person.y > WORLD.h - 40) person.vy *= -1;
+      ctx.fillStyle = person.color;
+      ctx.globalAlpha = 0.75;
+      ctx.beginPath();
+      ctx.arc(person.x, person.y, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+

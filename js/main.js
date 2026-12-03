@@ -1,0 +1,1703 @@
+/**
+ * Mega City Tycoon — bootstrap, routing and the game loop.
+ *
+ * Responsibilities kept deliberately narrow: start the state, own the clock,
+ * route `data-action` clicks into the core modules, and paint the screens.
+ * Every number comes from `js/core/*`; nothing is faked in the UI.
+ */
+
+import { BUSINESS_BY_ID, CURRENCIES, DISTRICT_BY_ID, DISTRICTS, GAME, formatNumber } from './data/config.js';
+import { addMoney, balanceOf, money } from './core/economy.js';
+import {
+  createInitialState,
+  eraseSave,
+  exportSave,
+  importSave,
+  loadState,
+  normalizeState,
+  saveState,
+  STORAGE,
+} from './core/state.js';
+import { applyOfflineIncome, accrueInactiveCities, tick, unlockDistrict as unlockDistrictNow } from './core/progression.js';
+import * as Biz from './core/business.js';
+import * as Workers from './core/workers.js';
+import * as Store from './core/store.js';
+import * as Vip from './core/vip.js';
+import { applyTimeSkip } from './core/timeSkip.js';
+import * as Crisis from './core/crisis.js';
+import * as World from './core/world.js';
+import * as Managers from './core/managers.js';
+import * as Trade from './core/trade.js';
+import * as Bunkers from './core/bunkers.js';
+import { incidentAlerts } from './core/events.js';
+import * as Net from './net/server.js';
+import { isNativePlatform } from './net/nativeBridge.js';
+import * as Support from './core/incidentSupport.js';
+import { playSound } from './core/audio.js';
+import { CityMap } from './render/city.js';
+import { InteriorView } from './render/interior.js';
+import * as UI from './ui/screens.js';
+import * as WorldUI from './ui/worldScreens.js';
+
+let installPrompt = null;
+
+const game = {
+  state: null,
+  screen: 'city',
+  selection: null,
+  businessId: null,
+  speed: 1,
+  panelOpen: window.innerWidth > 820,
+  lastFrame: performance.now(),
+  lastTick: Date.now(),
+  lastRefresh: 0,
+  lastPointerAt: 0,
+  storeSection: 'gems',
+  storeCategory: 'gems',
+  storeReturn: 'city',
+  storePending: null,
+  actionLock: {},
+  leaseWarnedAt: {},
+  cityMap: null,
+  interior: null,
+  bunkerId: null,
+  worldFilter: 'all',
+  manageCityId: null,
+  // Authoritative save: the server owns the accepted state and revision.
+  revision: 0,
+  serverOnline: false,
+  serverInFlight: false,
+  serverPending: false,
+  pushTimer: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+const REASONS = {
+  'insufficient-funds': 'Not enough funds',
+  'unknown-business': 'Unknown business',
+  'unknown-worker': 'Unknown worker',
+  'district-locked': 'District is locked',
+  'already-open': 'Business already open',
+  'station-at-max-units': 'Station already built',
+  'station-not-built': 'Build the station first',
+  'requires-previous-station': 'Build the previous station first',
+  'max-level': 'Already at maximum level',
+  'max-slots': 'All worker slots unlocked',
+  'slot-occupied': 'That slot is taken',
+  'invalid-slot': 'Invalid slot',
+  'not-assigned': 'Worker is not assigned',
+  'already-unlocked': 'District already unlocked',
+  'requirements-not-met': 'District requirements not met',
+  'premium-locked': 'Rubies are required for premium draws',
+  'max-tier': 'Already at the highest manager tier',
+  'city-not-visited': 'Visit this city before hiring a manager',
+  'route-limit': 'All trade route slots are in use',
+  'route-exists': 'These cities are already connected',
+  'same-city': 'Choose a different city',
+  'already-owned': 'Building already owned',
+  'station-threshold-not-met': 'Build 75% of stations first',
+  'lease-inactive': 'Lease is inactive',
+  'nothing-due': 'Nothing is due',
+  'vip-locked': 'VIP is required for that feature',
+  'insufficient-gems': 'Not enough Gems',
+  'duplicate-skip': 'That time skip was already processed',
+  'no-income': 'No eligible business income right now',
+  'invalid-request': 'Invalid time skip request',
+  'vp-max': 'VP is already at maximum level',
+  'permanent-unlock': 'VIP is permanently unlocked',
+  'testing-disabled': 'Local VIP testing is not active',
+  'unknown-boost': 'Unknown boost tier',
+  'no-lease': 'No active lease',
+  'sirens-locked': 'Sirens unlock at a higher prestige level',
+  'no-warning': 'No incident warning is active',
+  'already-reinforced': 'That district is already reinforced',
+  'district-locked': 'That district is not unlocked',
+  'must-be-in-city': 'Travel to this city to buy its policy',
+  'unknown-policy': 'Unknown insurance policy',
+  'unknown-city': 'Unknown city',
+  'unknown-district': 'Unknown district',
+};
+
+function explain(result, fallbackCurrency) {
+  const base = REASONS[result.reason] ?? 'Action not possible';
+  if (result.reason === 'insufficient-funds' && result.cost) {
+    return `${base} — need ${money(result.currency ?? fallbackCurrency ?? 'cash', result.cost)}`;
+  }
+  return base;
+}
+
+function toast(message, tone = '') {
+  if (!game.state?.settings.notifications) return;
+  const host = $('toasts');
+  if (!host) return;
+  const node = document.createElement('div');
+  node.className = `toast ${tone}`;
+  node.textContent = message;
+  host.append(node);
+  window.setTimeout(() => node.classList.add('out'), 2600);
+  window.setTimeout(() => node.remove(), 3200);
+}
+
+function announceCrisisEvents(events = [], limit = 3) {
+  let shown = 0;
+  for (const event of events) {
+    if (!event?.notify || shown >= limit) continue;
+    toast(event.message, event.severity === 'critical' || event.severity === 'bad' ? 'bad' : 'warn');
+    shown += 1;
+  }
+  // One OS alert per incident: a storm that hits several businesses, and the
+  // director repairs it then causes, never fan out into one alert per row.
+  for (const alert of incidentAlerts(events).slice(0, limit)) notifyIncident(alert);
+}
+
+/**
+ * OS notification for incidents while the game is only in a background tab.
+ * This cannot wake a closed app (the static PWA has no push server), but it
+ * covers the realistic idle case and follows the notifications setting.
+ */
+function notifyIncident(alert) {
+  if (!game.state?.settings.notifications || !document.hidden) return;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  if (!navigator.serviceWorker?.ready) return;
+  navigator.serviceWorker.ready.then((registration) => registration.showNotification('Mega City Tycoon', {
+    body: alert.message ?? 'A new incident was reported.',
+    tag: alert.id ?? `incident-${Date.now()}`,
+    icon: './icons/icon-192.png',
+    badge: './icons/icon-192.png',
+  })).catch(() => {
+    /* notifications are optional */
+  });
+}
+
+/** App badge: unrepaired incident damage plus a pending warning. */
+function updateAppBadge() {
+  if (!navigator.setAppBadge) return;
+  const state = game.state;
+  if (!state) return;
+  const damaged = Object.values(state.businesses ?? {})
+    .filter((business) => business.damage?.status === 'damaged').length;
+  const count = Math.min(99, damaged + (Support.incomingIncident(state) ? 1 : 0));
+  if (game.badged === count) return;
+  game.badged = count;
+  if (count > 0) navigator.setAppBadge(count)?.catch?.(() => {});
+  else navigator.clearAppBadge?.()?.catch?.(() => {});
+}
+
+function handleBunkerEvents(events = []) {
+  for (const event of events) {
+    if (!event) continue;
+    if (event.type === 'bunker-completed') {
+      game.bunkerId = event.bunkerId;
+      safeSave();
+      toast(`${event.bunkerId.toUpperCase()} stabilized — +${formatNumber(event.gems)} Gems`, 'gold');
+      if (!game.state.bunkers[event.bunkerId]?.bannerSeen) {
+        openModal(WorldUI.modalBunkerSuccess(game.state, event.bunkerId));
+      }
+    } else if (event.type === 'bunker-failed') {
+      toast(`${event.bunkerId.toUpperCase()} challenge failed — 24h cooldown`, 'bad');
+      safeSave();
+      refresh(true);
+    }
+  }
+}
+
+function maybeShowBunkerBanner() {
+  for (const id of ['alpha', 'omega']) {
+    const bunker = game.state.bunkers?.[id];
+    if (bunker?.status === 'completed' && !bunker.bannerSeen) {
+      game.bunkerId = id;
+      window.setTimeout(() => {
+        if ($('modal')?.hidden !== false) return;
+        openModal(WorldUI.modalBunkerSuccess(game.state, id));
+      }, 500);
+      return;
+    }
+  }
+}
+
+function sound(kind) {
+  playSound(kind, game.state?.settings.sound !== false);
+}
+
+function safeSave() {
+  try {
+    saveState(game.state);
+  } catch {
+    /* storage can be blocked; the game keeps running in memory */
+  }
+  queueServerSave();
+}
+
+/** Replace the live game with a state the server accepted. */
+function adoptSave(save, message, revision) {
+  game.state = normalizeState(save);
+  World.ensureWorld(game.state);
+  if (Number.isFinite(Number(revision))) game.revision = Number(revision);
+  game.cityMap?.setState(game.state);
+  game.lastTick = Date.now();
+  try {
+    saveState(game.state);
+  } catch {
+    /* the cache is optional; the server still holds the save */
+  }
+  if (message) toast(message, 'good');
+  refresh(true);
+}
+
+/** A rejected save is replaced by the server's last trusted one. */
+function restoreFromServer(canonical) {
+  if (!canonical?.save) {
+    // Without a trusted server save there is nothing to restore; stop pushing
+    // so the player is not met with the same refusal every autosave.
+    game.serverOnline = false;
+    toast('Save rejected — reload the page to reseed', 'bad');
+    return;
+  }
+  adoptSave(canonical.save, 'Progress restored from the server', canonical.revision);
+}
+
+/** Debounced sync: a burst of actions becomes one validated save. */
+function queueServerSave() {
+  if (!game.serverOnline || !game.state) return;
+  if (game.serverInFlight) {
+    game.serverPending = true;
+    return;
+  }
+  if (game.pushTimer) return;
+  game.pushTimer = window.setTimeout(() => {
+    game.pushTimer = null;
+    pushServerSave();
+  }, 2000);
+}
+
+async function pushServerSave() {
+  if (!game.serverOnline || !game.state) return;
+  if (game.serverInFlight) {
+    game.serverPending = true;
+    return;
+  }
+  game.serverInFlight = true;
+  let result;
+  try {
+    result = await Net.pushSave(game.state, game.revision);
+  } catch {
+    result = { online: false };
+  } finally {
+    game.serverInFlight = false;
+  }
+  if (!result.online) {
+    game.serverOnline = false;
+    return false;
+  }
+  if (result.conflict) {
+    restoreFromServer(result);
+    return false;
+  }
+  if (!result.ok) return false;
+  game.revision = result.revision;
+  if (game.serverPending) {
+    game.serverPending = false;
+    queueServerSave();
+  }
+  return true;
+}
+
+function setHTML(element, html) {
+  if (!element) return;
+  if (element.innerHTML === html) return;
+  const scroll = element.scrollTop;
+  element.innerHTML = html;
+  element.scrollTop = scroll;
+}
+
+/* ------------------------------------------------------------- rendering */
+
+function renderHud() {
+  const state = game.state;
+  setHTML($('hud-currencies'), UI.hudCurrencies(state));
+  setHTML($('hud-rate'), UI.hudRate(state));
+  setHTML($('hud-district'), UI.districtLabel(state));
+}
+
+function refresh(force = false) {
+  const now = Date.now();
+  // Never rebuild a sheet while a click is in flight: the button under the
+  // pointer would be replaced between pointerdown and pointerup and the click
+  // would be lost (notably when players tap purchases rapidly).
+  if (!force && (now - game.lastRefresh < 800 || now - game.lastPointerAt < 400)) return;
+  game.lastRefresh = now;
+  const state = game.state;
+  if (!state) return;
+
+  renderHud();
+
+  const modal = $('modal');
+  if (modal && !modal.hidden) {
+    // Actions re-render the sheet themselves; the idle tick keeps its live
+    // countdowns and reinforcement rows current in the meantime.
+    if (!force) updateOpenDesk(now);
+    return;
+  }
+
+  if (game.screen === 'world') {
+    setHTML($('world-sub'), `${World.prestigeInfo(state).unlockedCount}/25 cities · Prestige ${World.prestigeInfo(state).level}`);
+    setHTML($('world-body'), WorldUI.worldScreen(state, now, { filter: game.worldFilter }));
+    return;
+  }
+  if (game.screen === 'bunker') {
+    const bunkerInfo = game.bunkerId ? Bunkers.bunkerInfo(state, game.bunkerId, now) : null;
+    setHTML($('bunker-sub'), bunkerInfo ? `${bunkerInfo.def.shortName.toUpperCase()} · ${String(bunkerInfo.status).toUpperCase()}` : '');
+    setHTML($('bunker-body'), bunkerInfo ? WorldUI.bunkerScreen(state, game.bunkerId, now) : '');
+    return;
+  }
+
+  setHTML($('district-chips'), UI.districtChips(state));
+  setHTML($('objective-banner'), UI.objectiveHtml(state));
+
+  const panel = $('city-panel');
+  if (panel) {
+    setHTML(panel, UI.cityPanel(state, game.selection));
+    panel.hidden = !game.panelOpen;
+  }
+
+  switch (game.screen) {
+    case 'interior': {
+      if (!game.businessId) break;
+      const snapshot = Biz.businessSnapshot(state, game.businessId);
+      if (snapshot) {
+        const boostLabel = snapshot.boost ? ` · ⚡ +${Math.round(snapshot.boost.bonus * 100)}%` : '';
+        setHTML($('interior-title'), `<strong>${snapshot.def.icon} ${snapshot.def.name}</strong><small>${snapshot.district.name} · Level ${snapshot.level} · VP ${snapshot.vp.level}${boostLabel} · ${money(snapshot.currency, snapshot.income)}/s</small>`);
+        const manage = document.querySelector('#screen-interior [data-action="openBusiness"]');
+        if (manage) manage.dataset.id = game.businessId;
+        $('screen-interior')?.classList.toggle('is-vip-boosted', Boolean(snapshot.boost));
+      }
+      setHTML($('interior-panel'), UI.interiorPanel(state, game.businessId));
+      break;
+    }
+    case 'businesses':
+      setHTML($('businesses-sub'), `${Object.values(state.businesses).filter((business) => business.unlocked).length} open · ${DISTRICTS.filter((district) => state.districts[district.id]?.unlocked).length}/7 districts`);
+      setHTML($('businesses-body'), UI.businessesScreen(state));
+      break;
+    case 'business': {
+      if (!game.businessId) break;
+      const def = BUSINESS_BY_ID[game.businessId];
+      setHTML($('business-title'), def ? `${def.icon} ${def.name}` : 'Business');
+      const interiorButton = document.querySelector('#screen-business [data-action="enterInterior"]');
+      if (interiorButton) interiorButton.dataset.id = game.businessId;
+      setHTML($('business-body'), UI.businessScreen(state, game.businessId));
+      break;
+    }
+    case 'workers':
+      setHTML($('workers-fragments'), `${formatNumber(state.fragments)} fragments · ${Object.keys(state.workers).length} workers`);
+      setHTML($('workers-body'), UI.workersScreen(state));
+      break;
+    case 'city-management':
+      setHTML($('city-management-body'), UI.cityManagementScreen(state));
+      break;
+    case 'finance': {
+      const district = DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0];
+      setHTML($('finance-sub'), `${money(district.currency, Biz.incomeForCurrency(state, district.currency))}/s in ${district.name}`);
+      setHTML($('finance-body'), UI.financeScreen(state));
+      break;
+    }
+    case 'store':
+      setHTML($('store-sub'), 'Preview · no payments');
+      setHTML($('store-body'), UI.storeScreen(state, game.storeSection, game.storeCategory, game.storePending));
+      break;
+    case 'settings': {
+      // Never rebuild the sheet while a code is being typed: replacing the
+      // input would drop its focus and text on the next tick.
+      const codeInput = $('code-input');
+      if (!force && codeInput && (codeInput.value || document.activeElement === codeInput)) break;
+      setHTML($('settings-body'), UI.settingsScreen(state));
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+function showScreen(name) {
+  game.screen = name;
+  document.querySelectorAll('.screen').forEach((section) => section.classList.toggle('is-active', section.dataset.screen === name));
+  document.querySelectorAll('.nav-btn').forEach((button) => button.classList.toggle('is-active', button.dataset.screen === name));
+  if (name === 'city') {
+    game.cityMap?.resize();
+    game.cityMap?.setSelection(game.selection);
+  }
+  if (name === 'interior' && game.businessId) {
+    game.interior?.resize();
+    game.interior?.setBusiness(game.state, game.businessId);
+    game.interior?.pulse(-1);
+  }
+  if (name === 'world') game.cityMap?.setSelection(null);
+  refresh(true);
+  if (name === 'world' || name === 'bunker') {
+    const body = name === 'world' ? $('world-body') : $('bunker-body');
+    if (body) body.scrollTop = 0;
+  }
+}
+
+/* --------------------------------------------------------------- routing */
+
+function focusDistrict(districtId, openPanel = true) {
+  const district = DISTRICT_BY_ID[districtId];
+  if (!district) return;
+  if (game.state.districts[districtId]?.unlocked) game.state.currentDistrictId = districtId;
+  game.selection = { type: 'district', id: districtId };
+  game.panelOpen = openPanel;
+  game.cityMap?.setSelection(game.selection);
+  game.cityMap?.focusDistrict(districtId);
+  refresh(true);
+}
+
+function enterBusiness(businessId) {
+  const business = game.state.businesses[businessId];
+  if (!business?.unlocked) {
+    toast('Open this business first', 'bad');
+    return;
+  }
+  const crisis = Biz.crisisStatusOf(business);
+  if (crisis === 'destroyed' || crisis === 'foreclosed') {
+    toast(crisis === 'destroyed' ? 'This building is ruined — rebuild it first' : 'The bank has seized this business — recover it first', 'bad');
+    openDetail(businessId);
+    return;
+  }
+  game.businessId = businessId;
+  game.interior?.setBusiness(game.state, businessId);
+  showScreen('interior');
+}
+
+function openDetail(businessId) {
+  game.businessId = businessId;
+  showScreen('business');
+}
+
+function openStore() {
+  if (game.screen !== 'store') game.storeReturn = game.screen;
+  if (!['gems', 'currencies', 'services', 'vip'].includes(game.storeSection)) game.storeSection = 'gems';
+  if (!Store.storeCategory(game.storeCategory)) game.storeCategory = 'gems';
+  showScreen('store');
+}
+
+function requestId() {
+  return window.crypto?.randomUUID?.() ?? `skip-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function brieflyLock(key, ms = 450) {
+  const now = Date.now();
+  if (now - (game.actionLock[key] ?? 0) < ms) return false;
+  game.actionLock[key] = now;
+  return true;
+}
+
+function handlePick(pick) {
+  if (!pick) return;
+  if (pick.type === 'business') {
+    const business = game.state.businesses[pick.id];
+    game.selection = { type: 'business', id: pick.id };
+    game.panelOpen = true;
+    game.cityMap?.setSelection(game.selection);
+    if (business?.unlocked) {
+      game.state.currentDistrictId = business.districtId;
+      openDetail(pick.id);
+      return;
+    }
+    refresh(true);
+    return;
+  }
+  focusDistrict(pick.id);
+}
+
+function flashUnlock() {
+  const screen = $('screen-city');
+  if (!screen) return;
+  screen.classList.add('flash');
+  window.setTimeout(() => screen.classList.remove('flash'), 1400);
+}
+
+/* --------------------------------------------------------------- modals */
+
+function openModal(html) {
+  const modal = $('modal');
+  if (!modal) return;
+  modal.innerHTML = html;
+  modal.hidden = false;
+  requestAnimationFrame(() => modal.classList.add('is-open'));
+}
+
+/** Re-render the Incident desk in place after one of its actions. */
+function reopenDesk() {
+  const modal = $('modal');
+  if (!modal || modal.hidden || !modal.querySelector('.incident-desk')) return;
+  openModal(WorldUI.modalIncidentDesk(game.state, game.deskCityId ?? game.state.world.activeCityId));
+}
+
+/**
+ * Keep an open Incident desk current without disturbing its controls: countdown
+ * and status slots are patched in place, so every action button keeps its
+ * element, focus and pressed state. A block is rebuilt only when its rows
+ * changed (a new storm, a consumed shield, a district unlock), and never while
+ * a pointer is down.
+ */
+function updateOpenDesk(now) {
+  const modal = $('modal');
+  const desk = modal && !modal.hidden ? modal.querySelector('.incident-desk') : null;
+  if (!desk) return;
+  const cityId = game.deskCityId ?? game.state.world.activeCityId;
+  const fresh = document.createElement('template');
+  fresh.innerHTML = WorldUI.modalIncidentDesk(game.state, cityId, now);
+  const pressed = Boolean(desk.querySelector(':active'));
+  const rowKeys = (root) => [...root.querySelectorAll('[data-desk-row]')]
+    .map((row) => row.dataset.deskRow)
+    .join('|');
+  for (const name of ['summary', 'damage', 'sirens', 'reinforce', 'insurance']) {
+    const next = fresh.content.querySelector(`[data-desk-block="${name}"]`);
+    const live = desk.querySelector(`[data-desk-block="${name}"]`);
+    if (!next || !live) continue;
+    if (rowKeys(next) !== rowKeys(live)) {
+      if (pressed || now - game.lastPointerAt < 500) continue;
+      live.innerHTML = next.innerHTML;
+      continue;
+    }
+    for (const slot of next.querySelectorAll('[data-desk-text]')) {
+      const id = slot.dataset.deskId ? `[data-desk-id="${slot.dataset.deskId}"]` : '';
+      const target = live.querySelector(`[data-desk-text="${slot.dataset.deskText}"]${id}`);
+      if (!target) continue;
+      if (target.textContent !== slot.textContent) target.textContent = slot.textContent;
+      if (slot.tagName === 'BUTTON' && !pressed && target.disabled !== slot.disabled) {
+        target.disabled = slot.disabled;
+      }
+    }
+  }
+}
+
+function closeModal() {
+  game.storePending = null;
+  const modal = $('modal');
+  if (!modal) return;
+  // Escaping or otherwise dismissing a success banner counts as dismissal; it
+  // must not reappear on every reload.
+  if (game.bunkerId && modal.querySelector('.bunker-success-modal')) {
+    const bunker = game.state?.bunkers?.[game.bunkerId];
+    if (bunker && !bunker.bannerSeen) {
+      bunker.bannerSeen = true;
+      safeSave();
+    }
+  }
+  modal.classList.remove('is-open');
+  window.setTimeout(() => {
+    modal.hidden = true;
+    modal.innerHTML = '';
+    // Repaint now that the dialog no longer blocks refresh (this clears
+    // transient states such as "awaiting confirmation").
+    refresh(true);
+  }, 180);
+}
+
+function showOffline(report) {
+  const container = $('offline');
+  if (!container) return;
+  container.innerHTML = UI.modalOffline(report);
+  container.hidden = false;
+  requestAnimationFrame(() => container.classList.add('is-open'));
+}
+
+/* --------------------------------------------------------------- actions */
+
+const actions = {
+  nav(el) {
+    if (el.dataset.screen === 'store') {
+      openStore();
+      return;
+    }
+    showScreen(el.dataset.screen);
+  },
+  storeBack() {
+    const target = game.storeReturn && game.storeReturn !== 'store' ? game.storeReturn : 'city';
+    showScreen(target);
+  },
+  storeSection(el) {
+    game.storeSection = ['gems', 'currencies', 'services', 'vip'].includes(el.dataset.id) ? el.dataset.id : 'gems';
+    if (game.storeSection === 'gems') game.storeCategory = 'gems';
+    if (game.storeSection === 'currencies' && game.storeCategory === 'gems') game.storeCategory = 'cash';
+    game.storePending = null;
+    refresh(true);
+  },
+  storeCategory(el) {
+    const category = Store.storeCategory(el.dataset.id);
+    if (!category) return;
+    game.storeSection = 'currencies';
+    game.storeCategory = category.id;
+    game.storePending = null;
+    refresh(true);
+  },
+  buyVip() {
+    if (Vip.isVipUnlocked(game.state)) {
+      toast('VIP is already active', 'good');
+      return;
+    }
+    openModal(UI.modalVipUnlock());
+  },
+  confirmVipPurchase() {
+    openModal(UI.modalVipUnavailable());
+    toast('VIP was not granted — storefront preview only', 'bad');
+    refresh(true);
+  },
+  toggleVipTesting() {
+    if (!brieflyLock('vip-testing')) return;
+    const result = Vip.toggleVipTesting(game.state);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Could not change VIP testing', 'bad');
+      return;
+    }
+    safeSave();
+    toast(result.unlocked ? 'Test VIP activated' : 'Test VIP deactivated', result.unlocked ? 'good' : '');
+    refresh(true);
+  },
+  addTestGems() {
+    if (!brieflyLock('test-gems')) return;
+    const result = Vip.grantTestGems(game.state, 1000);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Test Gems are only available in testing mode', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`+${formatNumber(result.amount)} test Gems`, 'good');
+    refresh(true);
+  },
+  openTimeSkip(el) {
+    if (!Vip.isVipUnlocked(game.state)) {
+      toast('VIP is required for time skips', 'bad');
+      return;
+    }
+    openModal(UI.modalTimeSkip(game.state, Number(el.dataset.ms), requestId()));
+  },
+  confirmTimeSkip(el) {
+    const key = `skip:${el.dataset.request}`;
+    if (!brieflyLock(key, 1500)) return;
+    const result = applyTimeSkip(game.state, { durationMs: Number(el.dataset.ms), requestId: el.dataset.request });
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Time skip failed', 'bad');
+      if (result.reason === 'duplicate-skip' || result.reason === 'insufficient-gems' || result.reason === 'no-income' || result.reason === 'vip-locked') {
+        openModal(UI.modalTimeSkip(game.state, Number(el.dataset.ms), requestId()));
+        refresh(true);
+      }
+      return;
+    }
+    safeSave();
+    openModal(UI.modalTimeSkipResult(result));
+    toast(`Time skip complete — ${Object.entries(result.earned ?? {}).map(([currency, amount]) => money(currency, amount)).join(' · ') || 'carried forward'}`, 'good');
+    refresh(true);
+  },
+  openBoostPanel(el) {
+    openModal(UI.modalBoost(game.state, el.dataset.id));
+  },
+  activateBoost(el) {
+    const key = `boost:${el.dataset.id}`;
+    if (!brieflyLock(key)) return;
+    const result = Vip.activateBoost(game.state, el.dataset.id, el.dataset.tier);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Boost failed', 'bad');
+      return;
+    }
+    safeSave();
+    openModal(UI.modalBoost(game.state, el.dataset.id));
+    toast(`${result.tier.name} active for ${BUSINESS_BY_ID[el.dataset.id].name}`, 'good');
+    refresh(true);
+  },
+  openVpPanel(el) {
+    openModal(UI.modalVp(game.state, el.dataset.id));
+  },
+  upgradeVp(el) {
+    const key = `vp:${el.dataset.id}`;
+    if (!brieflyLock(key)) return;
+    const result = Vip.upgradeVp(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'VP upgrade failed', 'bad');
+      return;
+    }
+    safeSave();
+    openModal(UI.modalVp(game.state, el.dataset.id));
+    const earned = result.milestones.map((milestone) => milestone.label).join(', ');
+    toast(`VP ${result.level} reached${earned ? ` — ${earned}` : ''}`, 'good');
+    refresh(true);
+  },
+  buyStorePackage(el) {
+    const check = Store.validateStoreRequest(game.state, el.dataset.id);
+    if (!check.ok) {
+      toast(check.reason === 'package-unavailable' ? 'This pack is not available' : 'Unknown pack', 'bad');
+      return;
+    }
+    game.storePending = check.package.id;
+    // Repaint the card as "awaiting confirmation" before the dialog covers it.
+    refresh(true);
+    openModal(UI.modalStorePurchase(check.package.id));
+  },
+  confirmStorePurchase(el) {
+    const result = Store.completeStorePurchase(game.state, el.dataset.id);
+    game.storePending = null;
+    if (!result.package) {
+      toast('Unknown pack', 'bad');
+      return;
+    }
+    openModal(UI.modalStoreUnavailable(result.package.id));
+    refresh(true);
+  },
+  cancelStorePurchase() {
+    game.storePending = null;
+    closeModal();
+    toast('Purchase cancelled — nothing was charged.', '');
+    refresh(true);
+  },
+  closeStoreNotice() {
+    closeModal();
+    showScreen('store');
+  },
+  zoom(el) {
+    game.cityMap?.zoom(el.dataset.dir);
+  },
+  focusDistrict(el) {
+    focusDistrict(el.dataset.id);
+  },
+  selectBusiness(el) {
+    game.selection = { type: 'business', id: el.dataset.id };
+    game.panelOpen = true;
+    game.cityMap?.setSelection(game.selection);
+    refresh(true);
+  },
+  closePanel() {
+    game.panelOpen = false;
+    game.selection = null;
+    game.cityMap?.setSelection(null);
+    refresh(true);
+  },
+  enterInterior(el) {
+    enterBusiness(el.dataset.id);
+  },
+  openBusiness(el) {
+    if (!el.dataset.id) return;
+    openDetail(el.dataset.id);
+  },
+  openBusinessNow(el) {
+    const id = el.dataset.id;
+    const def = BUSINESS_BY_ID[id];
+    const result = Biz.openBusiness(game.state, id);
+    if (!result.ok) {
+      sound('bad');
+      toast(explain(result, DISTRICT_BY_ID[def.districtId].currency), 'bad');
+      return;
+    }
+    sound('gold');
+    toast(result.cost === 0 ? `${def.name} opened — your empire begins!` : `${def.name} opened for ${money(result.currency, result.cost)}`, 'good');
+    safeSave();
+    game.selection = { type: 'business', id };
+    enterBusiness(id);
+  },
+  buyStation(el) {
+    const result = Biz.buyStation(game.state, el.dataset.id, Number(el.dataset.index));
+    if (!result.ok) {
+      toast(explain(result, Biz.currencyOfBusiness(el.dataset.id)), 'bad');
+      return;
+    }
+    game.interior?.pulse(Number(el.dataset.index));
+    sound('good');
+    toast(`Station built · ${money(result.currency, result.cost)}`, 'good');
+    safeSave();
+    refresh(true);
+  },
+  upgradeStation(el) {
+    const index = Number(el.dataset.index);
+    const result = Biz.upgradeStationAt(game.state, el.dataset.id, index);
+    if (!result.ok) {
+      toast(explain(result, Biz.currencyOfBusiness(el.dataset.id)), 'bad');
+      return;
+    }
+    game.interior?.pulse(index);
+    sound('good');
+    toast(`Station upgraded to level ${result.level} · ${money(result.currency, result.cost)}`, 'good');
+    safeSave();
+    refresh(true);
+  },
+  levelBusiness(el) {
+    const result = Biz.upgradeBusinessLevel(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(explain(result, Biz.currencyOfBusiness(el.dataset.id)), 'bad');
+      return;
+    }
+    toast(`Business level ${result.level} · ${money(result.currency, result.cost)}`, 'good');
+    safeSave();
+    refresh(true);
+  },
+  addSlot(el) {
+    const result = Biz.addWorkerSlot(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(explain(result, Biz.currencyOfBusiness(el.dataset.id)), 'bad');
+      return;
+    }
+    toast(`Worker slot ${result.slots} unlocked`, 'good');
+    safeSave();
+    refresh(true);
+  },
+  buyBuilding(el) {
+    openModal(UI.modalBuyBuilding(game.state, el.dataset.id));
+  },
+  confirmBuyBuilding(el) {
+    const id = el.dataset.id;
+    const def = BUSINESS_BY_ID[id];
+    const result = Biz.buyBuilding(game.state, id);
+    if (!result.ok) {
+      toast(explain(result, Biz.currencyOfBusiness(id)), 'bad');
+      return;
+    }
+    closeModal();
+    game.cityMap?.pulseBuilding(id);
+    sound('gold');
+    toast(`${def.name} is now yours — ${money(result.currency, result.price)} · rent removed`, 'gold');
+    safeSave();
+    refresh(true);
+  },
+  payOverdue(el) {
+    const quote = Crisis.delinquencyQuote(game.state, el.dataset.id);
+    if (quote?.active) {
+      openModal(UI.modalDelinquency(game.state, el.dataset.id));
+      return;
+    }
+    const result = Biz.payOverdue(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(explain(result, Biz.currencyOfBusiness(el.dataset.id)), 'bad');
+      return;
+    }
+    toast(`Lease settled · ${money(result.currency, result.spent)}`, 'good');
+    safeSave();
+    refresh(true);
+  },
+  openDelinquency(el) {
+    openModal(UI.modalDelinquency(game.state, el.dataset.id));
+  },
+  recoverLease(el) {
+    if (!brieflyLock(`crisis-${el.dataset.id}`)) return;
+    const result = Crisis.recoverDelinquent(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(result.reason === 'insufficient-funds' ? `Need ${money(result.currency ?? 'cash', result.need ?? result.cost ?? 0)} more` : 'This lease is no longer delinquent', 'bad');
+      return;
+    }
+    safeSave();
+    closeModal();
+    toast(`Lease recovered · paid ${money(result.quote.currency, result.quote.balance)}`, 'good');
+    sound('cash');
+    refresh(true);
+  },
+  openForeclosure(el) {
+    openModal(UI.modalForeclosure(game.state, el.dataset.id));
+  },
+  recoverForeclosure(el) {
+    if (!brieflyLock(`crisis-${el.dataset.id}`)) return;
+    const result = Crisis.recoverForeclosed(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(result.reason === 'insufficient-funds' ? `Need ${money(result.currency ?? 'cash', result.need ?? result.cost ?? 0)} more` : 'This business is not foreclosed', 'bad');
+      return;
+    }
+    safeSave();
+    closeModal();
+    toast(`Business recovered · paid ${money(result.quote.currency, result.quote.balance)}`, 'good');
+    sound('cash');
+    refresh(true);
+  },
+  openStrike(el) {
+    openModal(UI.modalStrike(game.state, el.dataset.id));
+  },
+  settleStrike(el) {
+    if (!brieflyLock(`crisis-${el.dataset.id}`)) return;
+    const result = Crisis.settleStrike(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(result.reason === 'insufficient-funds' ? `Need ${money(result.currency ?? 'cash', result.need ?? result.cost ?? 0)} more` : 'This strike is no longer active', 'bad');
+      return;
+    }
+    safeSave();
+    closeModal();
+    toast(`Strike settled · paid ${money(result.quote.currency, result.quote.currentCost)}`, 'good');
+    sound('cash');
+    refresh(true);
+  },
+  openIncidentDesk(el) {
+    const cityId = el?.dataset?.id ?? game.state.world.activeCityId;
+    game.deskCityId = cityId;
+    openModal(WorldUI.modalIncidentDesk(game.state, cityId));
+  },
+  buySirens() {
+    if (!brieflyLock('sirens', 600)) return;
+    const result = Support.buySirens(game.state);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Sirens purchase failed', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`Sirens active for ${result.quote.durationDays} in-game days`, 'good');
+    refresh(true);
+    reopenDesk();
+  },
+  buyReinforcement(el) {
+    if (!brieflyLock(`reinforce:${el.dataset.id}`, 600)) return;
+    const result = Support.buyReinforcement(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Reinforcement failed', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`${result.quote.district.name} reinforced`, 'good');
+    refresh(true);
+    reopenDesk();
+  },
+  buyInsurance(el) {
+    const districtId = el.dataset.district;
+    if (!brieflyLock(`insurance:${el.dataset.id}:${districtId}:${el.dataset.tier}`, 600)) return;
+    const result = Support.buyInsurance(game.state, el.dataset.id, districtId, el.dataset.tier);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Insurance purchase failed', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`${result.quote.tier.name} active for ${result.quote.district.name}`, 'good');
+    refresh(true);
+    reopenDesk();
+  },
+  repairCityDamage(el) {
+    const key = `repair:${el.dataset.city}:${el.dataset.id}`;
+    if (!brieflyLock(key)) return;
+    const result = World.repairCityDamage(game.state, el.dataset.city, el.dataset.id);
+    if (!result.ok) {
+      toast(result.reason === 'insufficient-funds'
+        ? `Need ${money(result.currency ?? 'cash', result.need ?? result.cost ?? 0)} more`
+        : 'That damage is already repaired', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`Repairs complete · paid ${money(result.quote.currency, result.cost)}`, 'good');
+    sound('upgrade');
+    refresh(true);
+    reopenDesk();
+  },
+  openDamage(el) {
+    openModal(UI.modalDamage(game.state, el.dataset.id));
+  },
+  repairDamage(el) {
+    if (!brieflyLock(`crisis-${el.dataset.id}`)) return;
+    const result = Crisis.repairDamage(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(result.reason === 'insufficient-funds' ? `Need ${money(result.currency ?? 'cash', result.need ?? result.cost ?? 0)} more` : 'This damage is already repaired', 'bad');
+      return;
+    }
+    safeSave();
+    closeModal();
+    toast(`Repairs complete · paid ${money(result.quote.currency, result.cost)}`, 'good');
+    sound('upgrade');
+    refresh(true);
+  },
+  openRebuild(el) {
+    openModal(UI.modalRebuild(game.state, el.dataset.id));
+  },
+  rebuildBusiness(el) {
+    if (!brieflyLock(`crisis-${el.dataset.id}`)) return;
+    const result = Crisis.rebuildBusiness(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(result.reason === 'insufficient-funds' ? `Need ${money(result.currency ?? 'cash', result.need ?? result.cost ?? 0)} more` : 'This business does not need rebuilding', 'bad');
+      return;
+    }
+    safeSave();
+    closeModal();
+    toast(`Business rebuilt · paid ${money(result.quote.currency, result.quote.cost)}`, 'good');
+    sound('upgrade');
+    refresh(true);
+  },
+  openEventLog(el) {
+    openModal(UI.modalEventLog(game.state, el?.dataset?.id ?? null));
+  },
+  assignMenu(el) {
+    openModal(UI.modalAssign(game.state, el.dataset.id, Number(el.dataset.slot)));
+  },
+  assignWorker(el) {
+    const result = Workers.assignWorker(game.state, el.dataset.worker, el.dataset.id, Number(el.dataset.slot));
+    if (!result.ok) {
+      toast(explain(result), 'bad');
+      return;
+    }
+    const worker = game.state.workers[el.dataset.worker];
+    toast(`${worker.name} assigned`, 'good');
+    closeModal();
+    safeSave();
+    refresh(true);
+  },
+  unassignWorker(el) {
+    const result = Workers.unassignWorker(game.state, el.dataset.worker);
+    if (!result.ok) {
+      toast(explain(result), 'bad');
+      return;
+    }
+    toast('Worker unassigned');
+    safeSave();
+    refresh(true);
+  },
+  levelWorker(el) {
+    const result = Workers.levelWorker(game.state, el.dataset.worker);
+    if (!result.ok) {
+      toast(explain(result), 'bad');
+      return;
+    }
+    toast(`Worker reached level ${result.level} · ${result.cost} fragments`, 'good');
+    safeSave();
+    refresh(true);
+  },
+  draw(el) {
+    const result = Workers.drawWorkers(game.state, el.dataset.mode);
+    if (!result.ok) {
+      toast(explain(result), 'bad');
+      return;
+    }
+    safeSave();
+    sound('draw');
+    openModal(UI.modalDraw(result));
+    refresh(true);
+  },
+  currencyInfo(el) {
+    openModal(UI.modalCurrency(game.state, el.dataset.currency));
+  },
+  travelCity(el) {
+    const result = World.switchCity(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? `Requires Prestige ${result.requirement ?? '?'}`, 'bad');
+      return;
+    }
+    World.ensureWorld(game.state);
+    game.selection = null;
+    game.businessId = null;
+    game.bunkerId = null;
+    game.panelOpen = false;
+    game.cityMap?.setState(game.state);
+    game.cityMap?.overview();
+    safeSave();
+    showScreen('city');
+    toast(`Arrived in ${result.city.name}`, 'good');
+  },
+  worldLockedCity(el) {
+    const city = World.CITY_BY_ID[el.dataset.id];
+    if (city) toast(`${city.name} unlocks at Prestige ${city.prestigeRequirement}`, 'bad');
+  },
+  setWorldFilter(el) {
+    if (!['all', 'away', 'attention', 'managed'].includes(el.dataset.id)) return;
+    game.worldFilter = el.dataset.id;
+    refresh(true);
+  },
+  dismissIdleHint() {
+    game.state.settings.idleHintSeen = true;
+    safeSave();
+    refresh(true);
+  },
+  openIdleReport() {
+    openModal(WorldUI.modalIdleReport(game.state));
+  },
+  manageCity(el) {
+    const city = World.CITY_BY_ID[el.dataset.id];
+    if (!city) return;
+    game.manageCityId = city.id;
+    openModal(WorldUI.modalCityManage(game.state, city.id));
+  },
+  hireManager(el) {
+    if (!brieflyLock(`manager:${el.dataset.id}`, 400)) return;
+    const result = Managers.hireManager(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Could not hire a manager', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`${result.tier === 1 ? 'Manager hired' : 'Manager upgraded'} · ${formatNumber(result.cost)} ${result.currency}`, 'good');
+    openModal(WorldUI.modalCityManage(game.state, el.dataset.id));
+    refresh(true);
+  },
+  openTradeRoutes() {
+    openModal(WorldUI.modalTradeRoutes(game.state));
+  },
+  createTradeRoute(el) {
+    if (!brieflyLock(`trade:${el.dataset.id}`, 500)) return;
+    const result = Trade.createTradeRoute(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Could not create that trade route', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`Trade route connected · ${formatNumber(result.cost)} ${result.currency}`, 'good');
+    openModal(WorldUI.modalTradeRoutes(game.state));
+    refresh(true);
+  },
+  openPrestige() {
+    openModal(WorldUI.modalPrestige(game.state));
+  },
+  async confirmPrestige() {
+    if (!brieflyLock('prestige', 4000)) return;
+    // The reset is only accepted after the server authorizes it from the last
+    // trusted save; a fabricated reset never mints or absorbs Gems.
+    if (!game.serverOnline) {
+      toast('Prestige needs a connection', 'bad');
+      return;
+    }
+    let auth;
+    try {
+      auth = await Net.authorizePrestige(game.state, game.revision);
+    } catch {
+      auth = { online: false };
+    }
+    if (!auth.online) {
+      game.serverOnline = false;
+      toast('Prestige needs a connection', 'bad');
+      return;
+    }
+    if (auth.conflict) {
+      restoreFromServer(auth);
+      return;
+    }
+    if (!auth.ok) {
+      toast(auth.reason === 'not-eligible'
+        ? `Need ${formatNumber(auth.info?.remaining ?? 0)} more earnings`
+        : 'Prestige is not available', 'bad');
+      return;
+    }
+    if (auth.save) adoptSave(auth.save, null, auth.revision);
+    const result = World.prestigeReset(game.state);
+    if (!result.ok) {
+      toast(result.reason === 'requirements-not-met' ? `Need ${formatNumber(result.info?.remaining ?? 0)} more earnings` : 'Prestige is not available', 'bad');
+      return;
+    }
+    game.businessId = null;
+    game.bunkerId = null;
+    game.selection = null;
+    game.lastTick = Date.now();
+    game.cityMap?.setState(game.state);
+    game.cityMap?.overview();
+    safeSave();
+    if (game.pushTimer) {
+      window.clearTimeout(game.pushTimer);
+      game.pushTimer = null;
+    }
+    while (game.serverInFlight) await new Promise((resolve) => window.setTimeout(resolve, 40));
+    const committed = await pushServerSave();
+    if (!committed) return;
+    openModal(WorldUI.modalPrestigeResult(result));
+    toast(`Prestige ${result.level} — permanent ×${result.multiplier.toFixed(2)} income`, 'gold');
+  },
+  enterBunker(el) {
+    const id = el.dataset.id === 'alpha' || el.dataset.id === 'omega' ? el.dataset.id : null;
+    if (!id) return;
+    const info = Bunkers.bunkerInfo(game.state, id);
+    if (!info?.unlocked) {
+      toast(`This bunker unlocks at Prestige ${info?.def.prestigeRequirement ?? '?'}`, 'bad');
+      return;
+    }
+    if (info.status === 'completed' || info.status === 'active') {
+      game.bunkerId = id;
+      if (info.status === 'active') Bunkers.processBunkers(game.state);
+      showScreen('bunker');
+      return;
+    }
+    const result = Bunkers.startBunker(game.state, id);
+    if (!result.ok) {
+      toast(result.reason === 'cooldown' ? `Bunker cooldown — ${Math.ceil((result.until - Date.now()) / 3600000)}h remaining` : 'Bunker is not available', 'bad');
+      return;
+    }
+    game.bunkerId = id;
+    safeSave();
+    showScreen('bunker');
+    toast(result.completed ? 'Bunker already stabilized' : `${info.def.name} challenge started`, 'gold');
+  },
+  buyBunkerBuilding(el) {
+    const id = el.dataset.id;
+    const buildingId = el.dataset.building;
+    if (!id || !buildingId || !brieflyLock(`bunker:${id}:${buildingId}`, 220)) return;
+    const result = Bunkers.buyBunkerBuilding(game.state, id, buildingId);
+    if (!result.ok) {
+      toast(result.reason === 'insufficient-funds' ? `Need ${result.currency === 'stabilization' ? '⊛' : '⊘'}${formatNumber(result.cost - (result.balance ?? 0))} more` : 'Cannot buy that building', 'bad');
+      return;
+    }
+    safeSave();
+    if (result.event) {
+      handleBunkerEvents([result.event]);
+    } else {
+      toast(result.level > 1 ? `Building upgraded to level ${result.level}` : 'Building purchased', 'good');
+    }
+    refresh(true);
+  },
+  buyBunkerUpgrade(el) {
+    const id = el.dataset.id;
+    const upgradeId = el.dataset.upgrade;
+    if (!id || !upgradeId || !brieflyLock(`bunkershop:${id}:${upgradeId}`, 220)) return;
+    const result = Bunkers.buyBunkerUpgrade(game.state, id, upgradeId);
+    if (!result.ok) {
+      toast(result.reason === 'insufficient-funds' ? 'Not enough bunker credits' : 'Cannot upgrade that shop item', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`Permanent bunker boost upgraded to level ${result.level}`, 'good');
+    refresh(true);
+  },
+  claimBunkerGems(el) {
+    const id = el.dataset.id;
+    const result = Bunkers.claimBunkerGems(game.state, id);
+    if (!result.ok) {
+      toast(result.reason === 'cooldown' ? `Next claim in ${Math.ceil(result.remainingMs / 3600000)}h` : 'This reward is not available', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`+${formatNumber(result.gems)} Gems claimed`, 'gold');
+    sound('gold');
+    refresh(true);
+  },
+  closeBunkerBanner() {
+    if (game.bunkerId && game.state.bunkers[game.bunkerId]) game.state.bunkers[game.bunkerId].bannerSeen = true;
+    safeSave();
+    closeModal();
+    const body = $('bunker-body');
+    if (body) body.scrollTop = 0;
+  },
+  unlockDistrict(el) {
+    openModal(UI.modalUnlockDistrict(game.state, el.dataset.id));
+  },
+  confirmUnlockDistrict(el) {
+    const id = el.dataset.id;
+    const result = unlockDistrictNow(game.state, id);
+    if (!result.ok) {
+      toast(explain(result, DISTRICT_BY_ID[id].unlockCurrency), 'bad');
+      return;
+    }
+    closeModal();
+    const district = DISTRICT_BY_ID[id];
+    sound('gold');
+    toast(`${district.name} unlocked — ${money(district.seed.currency, district.seed.amount)} seed capital granted`, 'gold');
+    flashUnlock();
+    safeSave();
+    focusDistrict(id);
+  },
+  toggleSound() {
+    game.state.settings.sound = !game.state.settings.sound;
+    safeSave();
+    if (game.state.settings.sound) sound('good');
+    refresh(true);
+  },
+  requestNotifications() {
+    if (typeof Notification === 'undefined') {
+      toast('This browser does not support OS alerts', 'bad');
+      refresh(true);
+      return;
+    }
+    const done = (permission) => {
+      toast(
+        permission === 'granted' ? 'OS alerts enabled' : permission === 'denied' ? 'Alerts blocked in browser settings' : 'Alert permission not granted',
+        permission === 'granted' ? 'good' : 'bad',
+      );
+      refresh(true);
+    };
+    toast('Allow notifications in the browser prompt');
+    try {
+      const asked = Notification.requestPermission();
+      if (asked?.then) asked.then(done).catch(() => refresh(true));
+      else done(asked ?? Notification.permission);
+    } catch {
+      done(Notification.permission);
+    }
+  },
+  async redeemCode() {
+    const input = $('code-input');
+    const code = input?.value?.trim();
+    if (!code) return;
+    if (!game.serverOnline) {
+      toast('Codes need a connection', 'bad');
+      return;
+    }
+    let result;
+    try {
+      result = await Net.redeemCode(code, game.state, game.revision);
+    } catch {
+      result = { online: false };
+    }
+    if (!result.online) {
+      game.serverOnline = false;
+      toast('Codes need a connection', 'bad');
+      return;
+    }
+    if (result.conflict) {
+      restoreFromServer(result);
+      return;
+    }
+    if (!result.ok) {
+      toast(result.reason === 'rate-limited' ? 'Too many codes — try again in a minute' : 'Code not recognized', 'bad');
+      input?.focus();
+      return;
+    }
+    if (input) input.value = '';
+    if (result.save) adoptSave(result.save, 'Code accepted', result.revision);
+    sound('gold');
+  },
+  toggleNotifications() {
+    game.state.settings.notifications = !game.state.settings.notifications;
+    if (game.state.settings.notifications && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        const asked = Notification.requestPermission();
+        if (asked?.catch) asked.catch(() => {});
+      } catch {
+        /* notifications are optional */
+      }
+    }
+    safeSave();
+    refresh(true);
+  },
+  setSpeed(el) {
+    const speed = Number(el.dataset.speed) || 1;
+    game.state.settings.speed = speed;
+    game.speed = speed;
+    safeSave();
+    refresh(true);
+  },
+  saveNow() {
+    safeSave();
+    toast('Game saved', 'good');
+    refresh(true);
+  },
+  exportSave() {
+    openModal(UI.modalExport(exportSave(game.state)));
+  },
+  copySave() {
+    const text = exportSave(game.state);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(() => toast('Save copied to clipboard', 'good')).catch(() => toast('Copy failed — select the text instead', 'bad'));
+    }
+  },
+  importSave() {
+    openModal(UI.modalImport());
+  },
+  confirmImport() {
+    const field = $('import-text');
+    if (!field) return;
+    const result = importSave(field.value);
+    if (!result.ok) {
+      toast(result.reason ?? 'Invalid save', 'bad');
+      return;
+    }
+    game.state = result.state;
+    World.ensureWorld(game.state);
+    game.speed = game.state.settings.speed ?? 1;
+    game.selection = null;
+    game.businessId = null;
+    game.storePending = null;
+    game.cityMap?.setState(game.state);
+    closeModal();
+    showScreen('city');
+    toast('Save imported', 'good');
+  },
+  resetSave() {
+    openModal(UI.modalReset());
+  },
+  async installApp() {
+    const standalone = window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone;
+    if (standalone) {
+      toast('Mega City is already running as an installed app', 'good');
+      return;
+    }
+    if (!installPrompt) {
+      toast("Use Chrome's menu → Install app (Android: Add to Home screen)", 'warn');
+      return;
+    }
+    const prompt = installPrompt;
+    installPrompt = null;
+    await prompt.prompt();
+    const choice = await prompt.userChoice;
+    toast(choice?.outcome === 'accepted' ? 'Installing Mega City…' : 'Install dismissed', choice?.outcome === 'accepted' ? 'good' : '');
+    refresh(true);
+  },
+  confirmReset() {
+    eraseSave();
+    game.storeSection = 'gems';
+    game.storeCategory = 'gems';
+    game.storeReturn = 'city';
+    game.storePending = null;
+    game.actionLock = {};
+    game.state = createInitialState();
+    addMoney(game.state, 'cash', 1500);
+    addMoney(game.state, 'rubies', GAME.premiumDrawCost);
+    game.speed = 1;
+    game.selection = null;
+    game.businessId = null;
+    game.lastTick = Date.now();
+    safeSave();
+    closeModal();
+    game.cityMap?.setState(game.state);
+    showScreen('city');
+    focusDistrict('area1');
+    toast('New empire started', 'good');
+  },
+  closeModal() {
+    closeModal();
+  },
+  collectOffline() {
+    const container = $('offline');
+    if (container) {
+      container.classList.remove('is-open');
+      window.setTimeout(() => {
+        container.hidden = true;
+        container.innerHTML = '';
+      }, 180);
+    }
+    safeSave();
+    refresh(true);
+  },
+};
+
+/* ----------------------------------------------------------- game clock */
+
+function gameTick() {
+  if (!game.state) return;
+  const now = Date.now();
+  const raw = Math.min(10_000, Math.max(0, now - game.lastTick));
+  game.lastTick = now;
+  if (raw <= 0) return;
+  const result = tick(game.state, raw * game.speed, now);
+
+  announceCrisisEvents(result.events);
+  handleBunkerEvents((result.events ?? []).filter((event) => event?.type?.startsWith('bunker-')));
+
+  for (const event of result.leases) {
+    if (event.ok) continue;
+    const last = game.leaseWarnedAt[event.businessId] ?? 0;
+    if (now - last < 45_000) continue;
+    game.leaseWarnedAt[event.businessId] = now;
+    const def = BUSINESS_BY_ID[event.businessId];
+    toast(`Lease due on ${def.name} — not enough ${CURRENCIES[event.currency].name}`, 'bad');
+  }
+
+  renderHud();
+  updateAppBadge();
+}
+
+function autosave() {
+  if (!game.state) return;
+  safeSave();
+}
+
+function loop(frameTime) {
+  const dt = Math.min(120, Math.max(0, frameTime - game.lastFrame));
+  game.lastFrame = frameTime;
+  if (game.screen === 'city') game.cityMap?.render(frameTime, dt);
+  else if (game.screen === 'interior') game.interior?.render(frameTime, dt);
+  requestAnimationFrame(loop);
+}
+
+/* ---------------------------------------------------------------- startup */
+
+function bindEvents() {
+  window.addEventListener('pointerdown', () => { game.lastPointerAt = Date.now(); }, { passive: true });
+  window.addEventListener('online', () => {
+    game.serverOnline = true;
+    queueServerSave();
+  });
+  window.addEventListener('offline', () => { game.serverOnline = false; });
+  // The last save of a closing page must reach the server too, so a hidden tab
+  // cannot be reopened from an older server revision.
+  window.addEventListener('pagehide', () => {
+    if (!game.state) return;
+    try {
+      saveState(game.state);
+    } catch {
+      /* storage can be blocked */
+    }
+    if (game.serverOnline) Net.beaconSave(game.state, game.revision);
+  });
+  document.addEventListener('click', (event) => {
+    const target = event.target.closest('[data-action]');
+    if (!target) return;
+    const handler = actions[target.dataset.action];
+    if (!handler) return;
+    event.preventDefault();
+    handler(target);
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target?.id === 'code-input') {
+      event.preventDefault();
+      actions.redeemCode();
+      return;
+    }
+    if (event.key === 'Escape') {
+      const modal = $('modal');
+      if (modal && !modal.hidden) closeModal();
+      return;
+    }
+    if (event.key === '1' && game.screen === 'city') focusDistrict('area1');
+    if (event.key === ' ' && event.target === document.body) {
+      event.preventDefault();
+      showScreen(game.screen === 'city' ? 'businesses' : 'city');
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      safeSave();
+      return;
+    }
+    const now = Date.now();
+    const gap = now - game.lastTick;
+    if (gap > 60_000) {
+      const report = applyOfflineIncome(game.state, gap, now);
+      safeSave();
+      if (report.paid) showOffline(report);
+      announceCrisisEvents(report.crisisEvents, 2);
+      handleBunkerEvents(report.bunkerEvents);
+    } else if (gap > 0) {
+      // Short tab switch: credit the missed seconds instead of dropping them.
+      tick(game.state, gap, now);
+    }
+    game.lastTick = now;
+    refresh(true);
+  });
+
+  window.addEventListener('beforeunload', () => safeSave());
+  window.addEventListener('resize', () => {
+    game.cityMap?.resize();
+    game.interior?.resize();
+  });
+}
+
+function registerPwa() {
+  // The Capacitor shell already ships these assets inside the APK; a Service
+  // Worker there would only risk serving a stale cache over the bundled files.
+  if (isNativePlatform()) return;
+  window.addEventListener('beforeinstallprompt', (event) => {
+    // Keep Chrome's install event until the player chooses Install in Settings.
+    event.preventDefault();
+    installPrompt = event;
+    refresh(true);
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = null;
+    toast('Mega City installed', 'good');
+  });
+  if (!('serviceWorker' in navigator)) return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {
+      // Installability is optional: the game still runs normally if the
+      // browser blocks service workers (private mode, insecure origin, etc.).
+    });
+  });
+}
+
+registerPwa();
+
+async function start() {
+  // The server is authoritative when reachable: its save wins over the local
+  // cache, which only exists for offline play and recovery.
+  let server = null;
+  let loaded = null;
+  try {
+    server = await Net.loadSave();
+  } catch {
+    server = null;
+  }
+  game.serverOnline = Boolean(server?.online);
+  if (game.serverOnline && server?.save) {
+    game.revision = Number(server.revision) || 0;
+    try {
+      loaded = { state: normalizeState(server.save), offlineMs: 0, migrated: false, warnings: [] };
+    } catch {
+      loaded = null;
+    }
+  }
+  if (!loaded) {
+    try {
+      loaded = loadState();
+    } catch {
+      loaded = null;
+    }
+  }
+
+  // Never silently overwrite an unreadable save: keep a copy for recovery.
+  let recoveredBackup = false;
+  if (!loaded) {
+    try {
+      const raw = STORAGE.get(GAME.saveKey);
+      if (raw) {
+        STORAGE.set(`${GAME.saveKey}.unreadable`, raw);
+        recoveredBackup = true;
+      }
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  if (loaded) {
+    game.state = loaded.state;
+    World.ensureWorld(game.state);
+    const elapsed = Math.max(0, loaded.offlineMs, Date.now() - (loaded.state.lastSeenAt ?? Date.now()));
+    if (elapsed > 60_000) {
+      const report = applyOfflineIncome(game.state, elapsed, Date.now());
+      // Save at once: otherwise a quick reload could claim the same offline
+      // window again before the first autosave.
+      safeSave();
+      if (report.paid) window.setTimeout(() => showOffline(report), 400);
+      announceCrisisEvents(report.crisisEvents, 2);
+      handleBunkerEvents(report.bunkerEvents);
+    }
+    // Other cities earned at the same bounded idle rate while this one was open.
+    const inactive = accrueInactiveCities(game.state, Date.now(), { force: true });
+    if (inactive.processed > 0) safeSave();
+    maybeShowBunkerBanner();
+    game.lastTick = Date.now();
+  } else {
+    game.state = createInitialState();
+    addMoney(game.state, 'cash', 1500);
+    addMoney(game.state, 'rubies', GAME.premiumDrawCost);
+    safeSave();
+  }
+
+  game.speed = game.state.settings.speed ?? 1;
+  // Match the map to the loaded city before the first paint.
+  game.businessId = null;
+  game.bunkerId = null;
+
+  game.cityMap = new CityMap($('city-canvas'), { onPick: handlePick });
+  game.cityMap.setState(game.state);
+  game.interior = new InteriorView($('interior-canvas'), {
+    onStation: (index) => {
+      if (!game.businessId) return;
+      const rows = Biz.stationRows(game.state, game.businessId);
+      const row = rows[index];
+      if (!row) return;
+      const action = row.built ? actions.upgradeStation : actions.buyStation;
+      action({ dataset: { id: game.businessId, index: String(index) } });
+    },
+  });
+
+  bindEvents();
+  if (window.innerWidth < 720) game.cityMap.focusDistrict(game.state.currentDistrictId);
+  else game.cityMap.overview();
+  showScreen('city');
+  if (recoveredBackup) toast('The old save could not be read. A copy was kept and a new empire started.', 'bad');
+
+  const boot = $('boot');
+  if (boot) {
+    boot.classList.add('is-hidden');
+    window.setTimeout(() => boot.remove(), 500);
+  }
+
+  updateAppBadge();
+  window.setInterval(gameTick, GAME.tickMs);
+  window.setInterval(autosave, GAME.autosaveMs);
+  window.setInterval(() => refresh(), 1000);
+  requestAnimationFrame(loop);
+  queueServerSave();
+}
+
+start().catch((error) => {
+  console.error('Boot failed', error);
+  const boot = $('boot');
+  if (boot) boot.classList.remove('is-hidden');
+});
+
+// Exposed for debugging in the console (and for the simulation test harness).
+window.megaCity = { game, actions, refresh };

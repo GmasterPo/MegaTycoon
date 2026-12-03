@@ -1,0 +1,137 @@
+{
+  "meta": {
+    "name": "Seven-district progression reference",
+    "toolkit": "game-dev/tycoon-toolkit",
+    "purpose": "Example ladder for idle tycoon games: increasing business counts, escalating unlock costs and required milestones.",
+    "generatedBy": "generateLadder({ count: 7 }) from src/progression/districts.js",
+    "validated": "2026-11-29",
+    "note": "Numbers match the toolkit defaults exactly. Change the config block to regenerate a different curve."
+  },
+  "config": {
+    "baseBusinesses": 2,
+    "businessGrowth": 1.35,
+    "businessStep": 2,
+    "unlockCostBase": 50000,
+    "unlockCostGrowth": 5.5,
+    "incomeMultiplier": 25
+  },
+  "formulas": {
+    "businesses": "ceil(baseBusinesses * businessGrowth ^ districtIndex)",
+    "unlockCost": "ceil(unlockCostBase * unlockCostGrowth ^ districtIndex)",
+    "incomePerSecond": "round(unlockCost / incomeMultiplier)",
+    "stations": "businesses + districtIndex * businessStep",
+    "ownedBuildings": "index === 0 ? 0 : max(1, floor(index / 2))"
+  },
+  "totals": {
+    "districts": 7,
+    "cumulativeUnlockCost": 1690651881,
+    "businessMilestones": [2, 3, 4, 5, 7, 9, 13],
+    "businessCountGrowth": "~1.35x per district",
+    "unlockCostGrowth": "5.5x per district"
+  },
+  "districts": [
+    {
+      "id": "district-1",
+      "order": 0,
+      "name": "Starter Strip",
+      "theme": "First commercial street; teaches stations, rent and the first hire.",
+      "businessCount": 2,
+      "exampleBusinesses": ["Burger Bar", "Coffee Cart"],
+      "unlockCost": 50000,
+      "requiredIncomePerSecond": 2000,
+      "requiredStations": 2,
+      "requiredOwnedBuildings": 0,
+      "incomeMultiplier": 1,
+      "notes": "No prerequisites: the player starts here. Two cheap businesses, one station type each."
+    },
+    {
+      "id": "district-2",
+      "order": 1,
+      "name": "Market Row",
+      "theme": "Busier foot traffic; introduces a second station and the first weekly lease.",
+      "businessCount": 3,
+      "exampleBusinesses": ["Noodle Shop", "Bakery", "Corner Store"],
+      "unlockCost": 275000,
+      "requiredIncomePerSecond": 11000,
+      "requiredStations": 5,
+      "requiredOwnedBuildings": 1,
+      "incomeMultiplier": 1.25,
+      "notes": "First owned-building requirement: the player must buy out one building to progress."
+    },
+    {
+      "id": "district-3",
+      "order": 2,
+      "name": "Harbour Front",
+      "theme": "Tourism and evening trade; leases get more expensive per week.",
+      "businessCount": 4,
+      "exampleBusinesses": ["Fish Grill", "Ice Cream Kiosk", "Seafood Market", "Boat Tours"],
+      "unlockCost": 1512500,
+      "requiredIncomePerSecond": 60500,
+      "requiredStations": 8,
+      "requiredOwnedBuildings": 1,
+      "incomeMultiplier": 1.5,
+      "notes": "Income requirement starts to dominate; idle income and worker bonuses matter here."
+    },
+    {
+      "id": "district-4",
+      "order": 3,
+      "name": "Midtown",
+      "theme": "Office crowd; higher station tiers and the first double-slot business.",
+      "businessCount": 5,
+      "exampleBusinesses": ["Deli", "Print Shop", "Gym", "Barber", "Phone Repair"],
+      "unlockCost": 8318750,
+      "requiredIncomePerSecond": 332750,
+      "requiredStations": 11,
+      "requiredOwnedBuildings": 1,
+      "incomeMultiplier": 1.75,
+      "notes": "Worker draws become the main productivity lever; duplicates fund level-ups."
+    },
+    {
+      "id": "district-5",
+      "order": 4,
+      "name": "Neon Quarter",
+      "theme": "Nightlife; premium leases, larger staff rosters.",
+      "businessCount": 7,
+      "exampleBusinesses": ["Nightclub", "Karaoke Bar", "Ramen Bar", "Arcade", "Hotel", "Casino", "Rooftop Lounge"],
+      "unlockCost": 45753125,
+      "requiredIncomePerSecond": 1830125,
+      "requiredStations": 15,
+      "requiredOwnedBuildings": 2,
+      "incomeMultiplier": 2,
+      "notes": "Two owned buildings required; buyouts should be planned around lease savings."
+    },
+    {
+      "id": "district-6",
+      "order": 5,
+      "name": "Financial District",
+      "theme": "Corporate towers; the economy is now driven by upgraded stations.",
+      "businessCount": 9,
+      "exampleBusinesses": ["Bank Branch", "Law Office", "Coworking Hub", "Data Centre", "Exchange", "Insurance Desk", "Consultancy", "Courier Hub", "Exec Lounge"],
+      "unlockCost": 251642188,
+      "requiredIncomePerSecond": 10065688,
+      "requiredStations": 19,
+      "requiredOwnedBuildings": 2,
+      "incomeMultiplier": 2.5,
+      "notes": "Long tail: expect long offline sessions to bridge the income requirement."
+    },
+    {
+      "id": "district-7",
+      "order": 6,
+      "name": "Skyline Heights",
+      "theme": "Endgame district; every system maxed, prestige currency introduced.",
+      "businessCount": 13,
+      "exampleBusinesses": ["Sky Restaurant", "Observation Deck", "Luxury Mall", "Private Clinic", "Media Studio", "Tech Campus", "Convention Centre", "Heliport", "Spa", "Museum", "Opera House", "Skyscraper Club", "Royal Suite"],
+      "unlockCost": 1384032032,
+      "requiredIncomePerSecond": 55361281,
+      "requiredStations": 25,
+      "requiredOwnedBuildings": 3,
+      "incomeMultiplier": 3,
+      "notes": "Final district in the reference ladder; gates the prestige reset."
+    }
+  ],
+  "usage": {
+    "load": "import ladderData from './examples/district-business-counts.json' with { type: 'json' };",
+    "build": "const ladder = ladderData.districts.map((district, index) => defineDistrict({ ...district, requirements: { businesses: district.businessCount, incomePerSecond: district.requiredIncomePerSecond, stations: district.requiredStations, ownedBuildings: district.requiredOwnedBuildings } }, index));",
+    "alternative": "generateLadder({ count: 7 }) reproduces the same numbers directly from config."
+  }
+}

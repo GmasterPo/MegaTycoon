@@ -1,0 +1,52 @@
+# Mega City Tycoon — PWA / WebAPK
+
+## Run locally
+
+Chrome only enables service workers and installation on a secure origin. `localhost` counts as secure; opening `index.html` with `file://` does not.
+
+```bash
+node server/index.mjs
+# open http://127.0.0.1:3000/
+```
+
+The server is a plain Node process with no dependencies. It serves the app and
+owns the save; `PORT` and `MCT_DATA_DIR` are optional. Do not use a plain static
+file server for normal play: the client then cannot reach `/api/*` and keeps only
+the offline cache.
+
+## Install with Chrome
+
+1. Open the game over **HTTPS** (or `http://localhost`).
+2. On Android Chrome, use **⋮ → Install app** (or **Add to Home screen**). Chrome mints a **WebAPK** with the launcher icon from `manifest.webmanifest`.
+3. On desktop Chrome, use the install icon in the address bar or **⋮ → Cast, save, and share → Install page as app**.
+4. The in-game **Settings → Install app** button uses Chrome's `beforeinstallprompt` event when available, otherwise it shows the browser path.
+
+The app runs offline after the first load; the service worker precaches the game shell and toolkit, and the last save stays in local storage as an offline copy.
+
+## Authoritative saves and anti-tamper
+
+- **The server owns the save.** `GET /api/save` returns the stored state and revision; `PUT /api/save` stores it. The browser keeps a local copy only for offline play and recovery. On the next online boot the server copy wins.
+- **A player is an anonymous account** identified by an HttpOnly random cookie. Only the cookie's hash names the server file; there is no account name, email or password.
+- **Every save is validated before it is stored.** Wallet balances must equal that city's earned minus spent, plus the server's recorded code grants and a one-time legacy offset for saves that existed before this update. A balance edited in devtools or in local storage is refused; the browser then restores the last accepted save.
+- **Revisions prevent replay.** Each accepted save advances a revision; a stale revision is refused, so an older copy cannot replace newer progress.
+- **Prestige is authorized, never assumed.** `POST /api/prestige` accepts and validates the current save, checks the real prestige requirement server-side and pins the account's Gems. Only a reset at the authorized level that keeps exactly those Gems is accepted; the old city ledgers are replaced at that point. A fabricated reset is refused, not absorbed.
+- **Codes are server-only.** The code table never ships to the browser. `POST /api/codes` hashes the typed code with a local per-installation pepper, sets only the wallets the code names (Admin1: 10 billion cash and 10 billion rubies), stores the result server-side and returns the accepted save. Codes need a connection and are rate-limited (30 per minute per player).
+- **Limits.** The game still simulates on the client, so a determined player can invent a whole consistent save. An authorized prestige keeps exactly the Gems that existed when the server authorized it, so a reset cannot mint Gems; closing the rest needs the economy to run on the server too. The server side here catches the common edit (change a balance or a reset, reload, keep playing) and keeps codes out of the shipped files.
+
+## Incident services
+
+- **Sirens** are a recurring Gem subscription: unlock at Prestige 4, then buy or extend it in **Store → Services**. While active, the World Map warns of the next storm or Kaiju and the Incident desk sells district reinforcements (one per district, paid in that district's currency).
+- **Incident insurance** is sold per district in a city's **Incident desk**, paid in that district's currency. The premium scales with the district's repair cost scale and with the city's repair growth; it covers part of that district's repair bills until the term ends. One policy per city at a time.
+- Repairs for any unlocked city (including one you are not currently in) are available from its Incident desk; an inactive city pays from its own wallet.
+- OS notifications are local only: they need the notification toggle on and browser permission (enable it with **Settings → OS alerts**), and can only appear while the app is running in a background tab. There is one alert per incident, so a storm and the director repairs it triggers notify once. The app icon badge counts unrepaired damage plus a pending warning.
+
+## Package
+
+- `index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `icons/`, `js/`, `game-dev/` — shipped to the browser.
+- `server/` — runs on the host only (state files live in `server/data/`, which is not shipped). Never copy `server/data/` into a public folder.
+
+Serve the folder at the domain root (or a subpath; the manifest uses relative URLs).
+
+## Updating a deployed install
+
+If the app shell or module graph changes, bump `CACHE_VERSION` in `sw.js`. The new worker precaches the new shell and deletes the old app cache during activation.

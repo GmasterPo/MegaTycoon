@@ -1,0 +1,2362 @@
+/**
+ * Node simulation of the game systems.
+ *
+ * Runs the real core modules (no DOM, no canvas) against a fake clock and
+ * asserts economy, stations, leases, ownership, draws, pity, assignment,
+ * leveling, district gating, offline income and save/load behaviour.
+ *
+ *   node tests/sim.mjs
+ */
+
+import {
+  createInitialState,
+  normalizeState,
+  saveState,
+  loadState,
+  exportSave,
+  importSave,
+} from '../js/core/state.js';
+import { addMoney, balanceOf, spendMoney, unlockedCurrencies } from '../js/core/economy.js';
+import * as Biz from '../js/core/business.js';
+import * as Workers from '../js/core/workers.js';
+import * as Store from '../js/core/store.js';
+import * as Exchange from '../js/core/exchange.js';
+import * as Vip from '../js/core/vip.js';
+import { applyTimeSkip, timeSkipQuote } from '../js/core/timeSkip.js';
+import { BOOST_TIERS, TIME_SKIPS, VP } from '../js/data/vip.js';
+import * as Crisis from '../js/core/crisis.js';
+import { LEASE_CRISIS, STRIKE } from '../js/data/crisis.js';
+import { INSURANCE, KAIJU, SIRENS, WEATHER } from '../js/data/idleEvents.js';
+import * as Support from '../js/core/incidentSupport.js';
+import { gameDayOf } from '../js/core/events.js';
+import * as UI from '../js/ui/screens.js';
+import * as UIWorld from '../js/ui/worldScreens.js';
+import { STORE_CATEGORIES, STORE_PACKAGES } from '../js/data/store.js';
+import {
+  applyOfflineIncome,
+  accrueInactiveCities,
+  districtUnlockInfo,
+  tick,
+  unlockDistrict,
+} from '../js/core/progression.js';
+import {
+  BUSINESS_BY_ID,
+  CURRENCIES,
+  DISTRICT_BY_ID,
+  DISTRICTS,
+  GAME,
+  STANDARD_ODDS,
+  TOOLKIT_CONFIG,
+} from '../js/data/config.js';
+import * as World from '../js/core/world.js';
+import * as Managers from '../js/core/managers.js';
+import { managerProfile } from '../js/data/managers.js';
+import { incidentAlerts } from '../js/core/events.js';
+import * as Trade from '../js/core/trade.js';
+import * as Bunkers from '../js/core/bunkers.js';
+import { CITIES, CITY_BY_ID, PRESTIGE, prestigeMultiplier, prestigeRequirement } from '../js/data/world.js';
+import { BUNKERS, BUNKER_CHALLENGE_MS, BUNKER_COOLDOWN_MS } from '../js/data/bunkers.js';
+import { prestigeInfo } from '../js/core/meta.js';
+
+let passed = 0;
+const failures = [];
+
+function check(name, fn) {
+  try {
+    fn();
+    passed += 1;
+    console.log(`  ok  ${name}`);
+  } catch (error) {
+    failures.push({ name, message: error.message });
+    console.error(`FAIL  ${name}\n        ${error.message}`);
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function near(actual, expected, tolerance = 1e-6) {
+  return Math.abs(actual - expected) <= Math.max(1, Math.abs(expected)) * tolerance;
+}
+
+const T0 = 1_700_000_000_000;
+const WEEK = GAME.weekMs;
+
+function freshGame() {
+  const state = createInitialState(T0);
+  addMoney(state, 'cash', 2_000_000);
+  addMoney(state, 'rubies', 5_000);
+  addMoney(state, 'gold', 500_000);
+  return state;
+}
+
+/** A test-VIP game with one open, productive business. */
+function vipGame(now = T0) {
+  const state = createInitialState(now);
+  addMoney(state, 'cash', 2_000_000);
+  addMoney(state, 'gems', 10_000);
+  Biz.openBusiness(state, 'area1-b1', now);
+  Biz.buyStation(state, 'area1-b1', 0, now);
+  assert(Vip.toggleVipTesting(state, now).ok, 'test VIP should activate');
+  return state;
+}
+
+/* ---------------------------------------------------------------- content */
+
+check('content: 7 districts and 106 businesses', () => {
+  const state = createInitialState(T0);
+  assert(Object.keys(state.districts).length === 7, 'district count');
+  assert(Object.keys(state.businesses).length === 106, `business count was ${Object.keys(state.businesses).length}`);
+  assert(BUSINESS_BY_ID['area7-b35'], 'last business exists');
+  assert(BUSINESS_BY_ID['area1-b1'].stationNames.length === 6, 'six stations');
+});
+
+check('content: only Area 1 starts unlocked and no foreign currency is earned', () => {
+  const state = freshGame();
+  assert(state.districts.area1.unlocked, 'area1 unlocked');
+  assert(!state.districts.area2.unlocked, 'area2 locked');
+  const before = balanceOf(state, 'gold');
+  tick(state, 10_000, T0);
+  assert(balanceOf(state, 'gold') === before, 'gold must not accrue while area2 is locked');
+});
+
+/* -------------------------------------------------------------- founding */
+
+check('business: first business in a district is free, later ones cost', () => {
+  const state = freshGame();
+  const store = Biz.openBusiness(state, 'area1-b2', T0);
+  assert(store.ok, `founding open failed: ${store.reason}`);
+  assert(store.cost === 0, 'founding business must be free');
+  assert(state.districts.area1 && state.businesses['area1-b2'].unlocked, 'store unlocked');
+  assert(!state.businesses['area1-b1'].unlocked, 'others stay locked');
+
+  const cafe = Biz.openBusiness(state, 'area1-b1', T0);
+  assert(cafe.ok, `second open failed: ${cafe.reason}`);
+  assert(cafe.cost === BUSINESS_BY_ID['area1-b1'].unlockCost, 'second costs its listed price');
+});
+
+check('business: cannot open a business in a locked district', () => {
+  const state = freshGame();
+  const result = Biz.openBusiness(state, 'area2-b1', T0);
+  assert(!result.ok && result.reason === 'district-locked', `unexpected: ${result.reason}`);
+});
+
+/* -------------------------------------------------------------- stations */
+
+check('stations: sequential purchases, income and upgrades', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  const business = state.businesses['area1-b1'];
+
+  const blocked = Biz.buyStation(state, 'area1-b1', 1, T0);
+  assert(!blocked.ok && blocked.reason === 'requires-previous-station', `expected lock, got ${blocked.reason}`);
+
+  const first = Biz.buyStation(state, 'area1-b1', 0, T0);
+  assert(first.ok, `first station failed: ${first.reason}`);
+  assert(business.stations[0].units === 1, 'station built');
+  assert(first.cost === 60, `first station cost ${first.cost}`);
+
+  const second = Biz.buyStation(state, 'area1-b1', 1, T0);
+  assert(second.ok, `second station failed: ${second.reason}`);
+  assert(second.cost > first.cost, 'station costs increase');
+
+  const incomeBefore = Biz.incomeOf(state, business, T0);
+  assert(incomeBefore > 0, 'income after building');
+
+  const upgrade = Biz.upgradeStationAt(state, 'area1-b1', 1, T0);
+  assert(upgrade.ok, `upgrade failed: ${upgrade.reason}`);
+  assert(upgrade.level === 1, `level ${upgrade.level}`);
+  assert(Biz.incomeOf(state, business, T0) > incomeBefore, 'upgrade raises income');
+
+  const duplicateBuild = Biz.buyStation(state, 'area1-b1', 0, T0);
+  assert(!duplicateBuild.ok, 'a station cannot be built twice');
+});
+
+check('stations: unaffordable purchase is refused without spending', () => {
+  const state = createInitialState(T0);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  const balance = balanceOf(state, 'cash');
+  const result = Biz.buyStation(state, 'area1-b1', 0, T0);
+  assert(!result.ok && result.reason === 'insufficient-funds', `unexpected: ${result.reason}`);
+  assert(balanceOf(state, 'cash') === balance, 'balance unchanged');
+});
+
+/* ---------------------------------------------------------------- income */
+
+check('income: tick credits the district currency once and matches snapshots', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 6; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+
+  const before = balanceOf(state, 'cash');
+  const expected = Biz.incomeOf(state, state.businesses['area1-b1'], T0) * 60;
+  tick(state, 60_000, T0);
+  const gained = balanceOf(state, 'cash') - before;
+  assert(gained > 0, 'income was credited');
+  assert(near(gained, expected, 0.02), `tick credited ${gained}, expected ${expected}`);
+
+  const snapshot = Biz.businessSnapshot(state, 'area1-b1', T0);
+  assert(near(snapshot.income, Biz.incomeOf(state, state.businesses['area1-b1'], T0)), 'snapshot income consistent');
+  assert(near(Biz.districtSummary(state, 'area1', T0).income, snapshot.income), 'district income consistent');
+  assert(near(snapshot.incomePerMinute, snapshot.income * 60), 'per-minute math');
+});
+
+/* ---------------------------------------------------------------- leases */
+
+check('lease: charged once per period and never twice', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  const business = state.businesses['area1-b1'];
+  business.lease.startAt = T0 - WEEK - 1000;
+
+  const before = balanceOf(state, 'cash');
+  const events = Biz.settleLeases(state, T0, { maxPeriods: 3 });
+  assert(events.length === 1 && events[0].ok, `settle failed: ${JSON.stringify(events)}`);
+  assert(balanceOf(state, 'cash') < before, 'rent debited');
+  assert(business.lease.paidPeriods.length === 1, 'one period paid');
+
+  const again = Biz.settleLeases(state, T0, { maxPeriods: 3 });
+  assert(again.length === 0, 'no second charge for the same period');
+  assert(business.lease.paidPeriods.length === 1, 'still one period');
+});
+
+check('lease: delinquency stops income, grace halves it, payment restores it', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 4; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  const business = state.businesses['area1-b1'];
+  business.lease.startAt = T0 - 1000;
+
+  const current = Biz.incomeOf(state, business, T0);
+  assert(Biz.leaseStateOf(business, T0).status === 'current', 'lease should start current');
+  business.lease.startAt = T0 - WEEK * 1.5;
+  const grace = Biz.incomeOf(state, business, T0);
+  assert(near(grace, current * 0.5, 0.001), `grace should halve output (${grace} vs ${current})`);
+
+  business.lease.startAt = T0 - WEEK * 6;
+  state.wallets.cash.balance = 0;
+  assert(Biz.leaseStateOf(business, T0).status === 'delinquent', 'should be delinquent');
+  assert(Biz.incomeOf(state, business, T0) === 0, 'delinquent income is suspended');
+
+  addMoney(state, 'cash', 1_000_000);
+  const paid = Biz.payOverdue(state, 'area1-b1', T0);
+  assert(paid.ok, `payOverdue failed: ${paid.reason}`);
+  assert(Biz.leaseStateOf(business, T0).status === 'current', `status ${Biz.leaseStateOf(business, T0).status}`);
+  assert(Biz.incomeOf(state, business, T0) > 0, 'income restored');
+});
+
+/* ------------------------------------------------------------- ownership */
+
+check('ownership: 75% stations, buyout ends rent and persists', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  const business = state.businesses['area1-b1'];
+
+  for (let index = 0; index < 3; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  assert(!Biz.buyoutPriceFor(state, 'area1-b1').eligible, '3/6 is below the threshold');
+  const refused = Biz.buyBuilding(state, 'area1-b1', T0);
+  assert(!refused.ok && refused.reason === 'station-threshold-not-met', `unexpected: ${refused.reason}`);
+
+  for (let index = 3; index < 5; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  const quote = Biz.buyoutPriceFor(state, 'area1-b1');
+  assert(quote.eligible, '5/6 qualifies');
+  const rent = Biz.weeklyRent(state, business, T0);
+  assert(rent > 0, 'rent before buyout');
+
+  const purchase = Biz.buyBuilding(state, 'area1-b1', T0);
+  assert(purchase.ok, `buyout failed: ${purchase.reason}`);
+  assert(business.owned, 'owned flag');
+  assert(Biz.weeklyRent(state, business, T0) === 0, 'no rent after buyout');
+  assert(business.lease.active === false, 'lease terminated');
+
+  const before = balanceOf(state, 'cash');
+  business.lease.startAt = T0 - WEEK * 4;
+  const events = Biz.settleLeases(state, T0 + WEEK * 4, { maxPeriods: 3 });
+  assert(events.length === 0, 'owned building is never charged');
+  assert(balanceOf(state, 'cash') === before, 'no rent debited after ownership');
+
+  assert(Biz.incomeOf(state, business, T0) > 0, 'still earning');
+  const ownedSnapshot = Biz.businessSnapshot(state, 'area1-b1', T0);
+  assert(ownedSnapshot.owned && ownedSnapshot.rent === 0, 'snapshot reflects ownership');
+});
+
+/* ----------------------------------------------------------------- draws */
+
+check('draws: premium 5x spends rubies and returns 5 real results', () => {
+  const state = freshGame();
+  const before = balanceOf(state, 'rubies');
+  const result = Workers.drawWorkers(state, 'premium', T0);
+  assert(result.ok, `draw failed: ${result.reason}`);
+  assert(result.results.length === 5, `got ${result.results.length} results`);
+  assert(balanceOf(state, 'rubies') === before - GAME.premiumDrawCost, 'rubies spent once');
+  for (const entry of result.results) {
+    assert(['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic'].includes(entry.rarity), `bad rarity ${entry.rarity}`);
+    assert(state.workers[entry.worker.id], 'worker stored');
+  }
+  assert(Object.keys(state.workers).length > 0, 'roster grew');
+});
+
+check('draws: standard 10x costs 10 units and guarantees a rare', () => {
+  const state = freshGame();
+  const offer = Workers.drawOffer(state, 'ten');
+  const before = balanceOf(state, offer.currency);
+  const result = Workers.drawWorkers(state, 'ten', T0);
+  assert(result.ok, `draw failed: ${result.reason}`);
+  assert(result.results.length === 10, `got ${result.results.length}`);
+  assert(balanceOf(state, offer.currency) === before - offer.cost, `cost mismatch ${offer.cost}`);
+  const ranks = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4, mythic: 5 };
+  assert(result.results.some((entry) => ranks[entry.rarity] >= 2), 'guaranteed rare missing');
+});
+
+check('draws: duplicates convert into fragments', () => {
+  const state = freshGame();
+  const first = Workers.drawWorkers(state, 'single', T0, () => 0);
+  assert(first.ok, 'first draw');
+  const workerId = first.results[0].worker.id;
+  const fragments = state.fragments;
+  const second = Workers.drawWorkers(state, 'single', T0, () => 0);
+  assert(second.ok, 'second draw');
+  assert(second.results[0].duplicate, 'same character should be a duplicate');
+  assert(state.fragments > fragments, 'fragments granted');
+  assert(state.workers[workerId].duplicates >= 1, 'duplicate counter');
+  assert(Object.keys(state.workers).length === 1, 'no duplicate worker instance');
+});
+
+check('draws: odds tables are real percentages', () => {
+  const state = freshGame();
+  const odds = Workers.oddsTable(state, 'premium');
+  const total = odds.reduce((sum, row) => sum + row.percent, 0);
+  assert(near(total, 100, 0.001), `odds sum to ${total}`);
+  assert(odds.length === 6, 'six rarities');
+  const standard = STANDARD_ODDS.reduce((sum, entry) => sum + entry.weight, 0);
+  assert(near(standard, 100, 0.001), `standard weights ${standard}`);
+});
+
+check('pity: hard pity forces a legendary and persists', () => {
+  const state = freshGame();
+  state.pity.standard.drawsSinceTarget = TOOLKIT_CONFIG.draws.pity.hardPity - 1;
+  const result = Workers.drawWorkers(state, 'single', T0, () => 0.5);
+  assert(result.ok, 'draw ok');
+  assert(result.results.some((entry) => entry.rarity === 'legendary' || entry.rarity === 'mythic'), `pity failed: ${result.results.map((r) => r.rarity)}`);
+  assert(state.pity.standard.drawsSinceTarget === 0, 'pity reset after legendary');
+  assert(state.pity.standard.totalDraws === 1, 'pity draw counted');
+});
+
+check('pity: guaranteed epic after 30 draws without one', () => {
+  const state = freshGame();
+  state.drawCounters.standard.sinceEpic = 29;
+  const result = Workers.drawWorkers(state, 'single', T0, () => 0.999);
+  assert(result.ok, 'draw ok');
+  assert(result.results.some((entry) => ['epic', 'legendary', 'mythic'].includes(entry.rarity)), `no epic: ${result.results.map((r) => r.rarity)}`);
+  assert(state.drawCounters.standard.sinceEpic === 0, 'epic counter reset');
+});
+
+/* ------------------------------------------------------- worker handling */
+
+check('workers: assignment changes income and moves between businesses', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.openBusiness(state, 'area1-b2', T0);
+  for (let index = 0; index < 2; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  Biz.buyStation(state, 'area1-b2', 0, T0);
+
+  const draw = Workers.drawWorkers(state, 'premium', T0);
+  const worker = draw.results[0].worker;
+  const first = state.businesses['area1-b1'];
+  const second = state.businesses['area1-b2'];
+  const before = Biz.incomeOf(state, first, T0);
+
+  const assigned = Workers.assignWorker(state, worker.id, 'area1-b1', 0);
+  assert(assigned.ok, `assign failed: ${assigned.reason}`);
+  assert(Biz.incomeOf(state, first, T0) > before, 'assignment raises income');
+  assert(state.workers[worker.id].assignedTo === 'area1-b1', 'worker assignment stored');
+
+  const moved = Workers.assignWorker(state, worker.id, 'area1-b2', 0);
+  assert(moved.ok, `move failed: ${moved.reason}`);
+  assert(first.assignments[0] === null, 'old slot cleared');
+  assert(second.assignments[0] === worker.id, 'new slot filled');
+  assert(near(Biz.incomeOf(state, first, T0), before), 'old business lost the bonus');
+
+  const removed = Workers.unassignWorker(state, worker.id);
+  assert(removed.ok, 'unassign ok');
+  assert(state.workers[worker.id].assignedTo === null, 'unassigned');
+});
+
+check('workers: levelling spends fragments and respects max level', () => {
+  const state = freshGame();
+  const draw = Workers.drawWorkers(state, 'premium', T0);
+  const worker = draw.results[0].worker;
+  state.fragments = 100_000;
+  const bonusBefore = Workers.workerBonusValue(worker);
+  const level = Workers.levelWorker(state, worker.id);
+  assert(level.ok, `level failed: ${level.reason}`);
+  assert(worker.level === 2, `level ${worker.level}`);
+  assert(Workers.workerBonusValue(worker) > bonusBefore, 'bonus grows');
+
+  worker.level = Workers.workerRarity(worker).maxLevel;
+  const maxed = Workers.levelWorker(state, worker.id);
+  assert(!maxed.ok && maxed.reason === 'max-level', `expected max-level, got ${maxed.reason}`);
+});
+
+check('workers: slots can be expanded to the cap', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  const business = state.businesses['area1-b1'];
+  while (business.slots < GAME.maxWorkerSlots) {
+    const result = Biz.addWorkerSlot(state, 'area1-b1');
+    assert(result.ok, `slot failed: ${result.reason}`);
+  }
+  assert(business.slots === GAME.maxWorkerSlots, 'max slots');
+  assert(business.assignments.length === GAME.maxWorkerSlots, 'assignment array resized');
+  const extra = Biz.addWorkerSlot(state, 'area1-b1');
+  assert(!extra.ok && extra.reason === 'max-slots', 'cap enforced');
+});
+
+/* -------------------------------------------------------------- districts */
+
+check('districts: gating needs operational businesses and income', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.openBusiness(state, 'area1-b2', T0);
+  for (const id of ['area1-b1', 'area1-b2']) {
+    for (let index = 0; index < 4; index += 1) Biz.buyStation(state, id, index, T0);
+  }
+  const info = districtUnlockInfo(state, 'area2', T0);
+  assert(info.checks.length === 3, 'three checks');
+  assert(info.checks.every((entry) => entry.met), `checks: ${info.checks.map((entry) => `${entry.key}:${entry.met}`)}`);
+  assert(info.canUnlock, 'can unlock');
+
+  const before = balanceOf(state, 'cash');
+  const goldBefore = balanceOf(state, 'gold');
+  const result = unlockDistrict(state, 'area2', T0);
+  assert(result.ok, `unlock failed: ${result.reason}`);
+  assert(state.districts.area2.unlocked, 'area2 unlocked');
+  assert(balanceOf(state, 'cash') === before - DISTRICT_BY_ID.area2.unlockCost, 'price charged once');
+  assert(balanceOf(state, 'gold') === goldBefore + DISTRICT_BY_ID.area2.seed.amount, 'seed gold granted');
+
+  const again = unlockDistrict(state, 'area2', T0);
+  assert(!again.ok && again.reason === 'already-unlocked', 'cannot pay twice');
+});
+
+check('districts: Area 3 stays locked until Area 2 produces gold', () => {
+  const state = freshGame();
+  const info = districtUnlockInfo(state, 'area3', T0);
+  assert(!info.canUnlock, 'area3 must not be unlockable at the start');
+  const result = unlockDistrict(state, 'area3', T0);
+  assert(!result.ok, 'unlock refused');
+});
+
+/* ---------------------------------------------------------------- offline */
+
+check('offline: paid once, capped, and never duplicated', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 4; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+
+  const before = balanceOf(state, 'cash');
+  const report = applyOfflineIncome(state, 3 * 60 * 60 * 1000, T0);
+  assert(report.paid, 'offline paid');
+  assert(report.amounts.cash > 0, 'cash credited');
+  assert(report.cappedMs <= GAME.offlineCapMs, 'cap respected');
+  assert(balanceOf(state, 'cash') > before, 'balance increased');
+
+  const snapshot = balanceOf(state, 'cash');
+  const second = applyOfflineIncome(state, 0, T0);
+  assert(!second.paid, 'no second payout for zero elapsed time');
+  assert(balanceOf(state, 'cash') === snapshot, 'balance unchanged');
+});
+
+/* ------------------------------------------------------------- save/load */
+
+check('save: round-trips progress without duplicating income or rent', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 5; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  Biz.buyStation(state, 'area1-b1', 5, T0);
+  Biz.buyBuilding(state, 'area1-b1', T0);
+  const draw = Workers.drawWorkers(state, 'premium', T0);
+  Workers.assignWorker(state, draw.results[0].worker.id, 'area1-b1', 0);
+  tick(state, 30_000, T0);
+  state.businesses['area1-b1'].lease.startAt = T0 - WEEK - 1000;
+
+  const balance = balanceOf(state, 'cash');
+  const paidPeriods = state.businesses['area1-b1'].lease.paidPeriods.length;
+  const workerCount = Object.keys(state.workers).length;
+
+  const saved = saveState(state, T0 + 1000);
+  assert(saved.ok, 'save ok');
+  const loaded = loadState();
+  assert(loaded && loaded.state, 'load ok');
+  const restored = loaded.state;
+
+  assert(balanceOf(restored, 'cash') === balance, 'balance preserved');
+  assert(Object.keys(restored.workers).length === workerCount, 'workers preserved');
+  assert(restored.businesses['area1-b1'].owned === true, 'ownership preserved');
+  assert(restored.businesses['area1-b1'].lease.paidPeriods.length === paidPeriods, 'lease history preserved');
+  assert(restored.workers[draw.results[0].worker.id].assignedTo === 'area1-b1', 'assignment preserved');
+
+  const before = balanceOf(restored, 'cash');
+  Biz.settleLeases(restored, T0 + 1000, { maxPeriods: 2 });
+  assert(balanceOf(restored, 'cash') === before, 'owned building charged nothing after reload');
+});
+
+check('save: corrupt or empty data is repaired, not fatal', () => {
+  const repaired = normalizeState({ businesses: {}, wallets: { cash: { balance: 'NaN' } }, districts: {} });
+  assert(repaired.businesses['area1-b1'], 'businesses rebuilt');
+  assert(repaired.districts.area1.unlocked, 'area1 available');
+  assert(balanceOf(repaired, 'cash') === 0, 'invalid balance repaired');
+  assert(Array.isArray(repaired.workerOrder), 'worker order array');
+});
+
+check('save: export and import keep the empire intact', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  const text = exportSave(state);
+  assert(typeof text === 'string' && text.length > 100, 'export produced JSON');
+  const imported = importSave(text);
+  assert(imported.ok, `import failed: ${imported.reason}`);
+  assert(imported.state.businesses['area1-b1'].unlocked, 'business unlocked after import');
+  assert(imported.state.businesses['area1-b1'].stations[0].units === 1, 'stations preserved');
+});
+
+check('economy: spending is validated and cannot go negative', () => {
+  const state = freshGame();
+  const balance = balanceOf(state, 'cash');
+  const failed = spendMoney(state, 'cash', balance + 1);
+  assert(!failed.ok, 'overspend refused');
+  assert(balanceOf(state, 'cash') === balance, 'balance unchanged');
+  assert(!addMoney(state, 'cash', -100), 'negative credit refused');
+  assert(!addMoney(state, 'nonsense', 10), 'unknown currency refused');
+});
+
+/* ---------------------------------------------------- regression: audit */
+
+check('business: a non-founding index-0 business still costs money', () => {
+  const state = freshGame();
+  const barber = Biz.openBusiness(state, 'area1-b3', T0);
+  assert(barber.ok && barber.cost === 0, 'founding choice must be free');
+  const cafe = Biz.openBusiness(state, 'area1-b1', T0);
+  assert(cafe.ok, `cafe open failed: ${cafe.reason}`);
+  assert(cafe.cost === BUSINESS_BY_ID['area1-b1'].unlockCost && cafe.cost > 0, `unchosen starter cost ${cafe.cost}`);
+});
+
+check('lease: rent uses gross income and never drops when suspended', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 4; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  const business = state.businesses['area1-b1'];
+
+  business.lease.startAt = T0 - 1000;
+  const current = Biz.weeklyRent(state, business);
+  assert(current > BUSINESS_BY_ID['area1-b1'].leaseBase, `rent ${current} should exceed the base`);
+
+  business.lease.startAt = T0 - WEEK * 6;
+  state.wallets.cash.balance = 0;
+  assert(Biz.leaseStateOf(business, T0).status === 'delinquent', 'should be delinquent');
+  assert(Biz.weeklyRent(state, business) === current, 'delinquency must not discount rent');
+});
+
+check('ownership: buyout is refused while rent is in arrears', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 5; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  const business = state.businesses['area1-b1'];
+  business.lease.startAt = T0 - WEEK * 6;
+  state.wallets.cash.balance = 0;
+
+  const result = Biz.buyBuilding(state, 'area1-b1', T0);
+  assert(!result.ok && result.reason === 'lease-in-arrears', `expected arrears block, got ${result.reason}`);
+  assert(!business.owned, 'building must stay leased');
+});
+
+check('economy: station, upgrade and buyout spending is recorded', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  const spent0 = state.stats.spent.cash ?? 0;
+
+  const station = Biz.buyStation(state, 'area1-b1', 0, T0);
+  assert(station.ok, 'station bought');
+  assert(state.stats.spent.cash === spent0 + station.cost, `station spend ${state.stats.spent.cash - spent0}`);
+
+  const upgrade = Biz.upgradeStationAt(state, 'area1-b1', 0, T0);
+  assert(upgrade.ok, 'station upgraded');
+  assert(state.stats.spent.cash === spent0 + station.cost + upgrade.cost, 'upgrade spend recorded');
+
+  for (let index = 1; index < 5; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  const beforeBuyout = state.stats.spent.cash;
+  const purchase = Biz.buyBuilding(state, 'area1-b1', T0);
+  assert(purchase.ok, `buyout failed: ${purchase.reason}`);
+  assert(state.stats.spent.cash === beforeBuyout + purchase.price, 'buyout spend recorded');
+});
+
+check('offline: capped at 15 minutes, leases pause, timestamp is stamped', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 4; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  const business = state.businesses['area1-b1'];
+  const startAt = business.lease.startAt;
+  const now = T0 + 30 * 60 * 1000;
+  // Idle incidents resolve after the payout, so snapshot the rate the report
+  // was calculated from before any weather front can reduce it.
+  const expectedRate = Biz.grossIncomeOf(state, business);
+
+  const report = applyOfflineIncome(state, 30 * 60 * 1000, now);
+  assert(report.paid, 'offline income paid');
+  assert(report.leasesPaused === 1, `paused ${report.leasesPaused} leases`);
+  assert(business.lease.startAt === startAt + 30 * 60 * 1000, 'lease start moved by the absence');
+  assert(report.cappedMs === GAME.offlineCapMs, `cap ${report.cappedMs}`);
+  assert(state.lastSeenAt === now, 'lastSeen stamped so a reload cannot re-claim');
+
+  const expected = Math.floor(expectedRate * (GAME.offlineCapMs / 1000) * GAME.offlineEfficiency);
+  assert(Math.abs(report.amounts.cash - expected) <= 1, `paid ${report.amounts.cash}, expected ${expected}`);
+
+  const again = applyOfflineIncome(state, 1000, now + 1000);
+  assert(!again.paid, 'a short gap pays nothing');
+});
+
+check('offline: a grace-period business still earns its gross offline', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 4; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  const business = state.businesses['area1-b1'];
+  business.lease.startAt = T0 - WEEK * 2.5;
+  state.wallets.cash.balance = 0;
+  assert(Biz.leaseStateOf(business, T0).status === 'grace', 'setup grace');
+
+  const report = applyOfflineIncome(state, 30 * 60 * 1000, T0 + 30 * 60 * 1000);
+  assert(report.paid && report.amounts.cash > 0, 'gross offline income paid');
+});
+
+check('draws: a refused draw cannot advance pity or the epic counter', () => {
+  const state = createInitialState(T0);
+  addMoney(state, 'rubies', 1);
+  const epicBefore = state.drawCounters.premium.sinceEpic;
+  const pityBefore = state.pity.premium.totalDraws;
+
+  const result = Workers.drawWorkers(state, 'premium', T0);
+  assert(!result.ok && result.reason === 'insufficient-funds', `got ${result.reason}`);
+  assert(state.drawCounters.premium.sinceEpic === epicBefore, 'epic counter unchanged');
+  assert(state.pity.premium.totalDraws === pityBefore, 'pity unchanged');
+});
+
+check('save: normalisation clamps speeds, levels and future timestamps', () => {
+  const future = Date.now() + 86_400_000;
+  const repaired = normalizeState({
+    settings: { speed: 99 },
+    lastSeenAt: future,
+    lastTickAt: -50,
+    pendingIncome: { cash: 'NaN', gold: 0.5 },
+    workers: { test: { id: 'test', rarity: 'common', level: 999 } },
+  });
+  assert(repaired.settings.speed === 1, `speed ${repaired.settings.speed}`);
+  assert(repaired.lastSeenAt <= Date.now(), 'future timestamp clamped');
+  assert(repaired.lastTickAt >= 0, 'negative timestamp clamped');
+  assert(repaired.workers.test.level === 20, `level ${repaired.workers.test.level}`);
+  assert(repaired.pendingIncome.gold === 0.5 && repaired.pendingIncome.cash === undefined, 'pending carry sanitised');
+});
+
+check('balance: district unlock prices track the previous district income', () => {
+  for (let index = 1; index < DISTRICTS.length; index += 1) {
+    const previous = DISTRICTS[index - 1];
+    const district = DISTRICTS[index];
+    const fullWeekly = previous.businessCount * 93.5 * GAME.ratePerProductivity * previous.costScale * (GAME.weekMs / 1000);
+    const weeks = district.unlockCost / fullWeekly;
+    assert(weeks >= 0.7 && weeks <= 2.5, `${district.id} costs ${weeks.toFixed(2)} weeks of income`);
+  }
+});
+
+check('balance: worker level costs stay bounded at max level', () => {
+  const mythic = Workers.workerLevelCost({ rarity: 'mythic', level: 74 });
+  assert(mythic <= GAME.workerLevelBase * GAME.workerLevelMultiplierCap * 4, `mythic cost ${mythic}`);
+  const common = Workers.workerLevelCost({ rarity: 'common', level: 1 });
+  assert(common === 6, `common level-1 cost ${common}`);
+});
+
+check('currencies: a spent-out premium currency stays visible', () => {
+  const state = freshGame();
+  state.wallets.rubies.balance = 0;
+  assert(unlockedCurrencies(state).includes('rubies'), 'rubies should stay in the HUD');
+});
+
+/* --------------------------------------------------------------- store */
+
+const stateSnapshot = (state) => JSON.stringify({
+  wallets: state.wallets,
+  stats: state.stats,
+  businesses: state.businesses,
+  districts: state.districts,
+  workers: state.workers,
+  pity: state.pity,
+  fragments: state.fragments,
+});
+
+check('store: eight categories cover Gems and all seven currencies', () => {
+  assert(STORE_CATEGORIES.length === 8, `categories ${STORE_CATEGORIES.length}`);
+  const ids = STORE_CATEGORIES.map((entry) => entry.id);
+  for (const id of ['gems', 'cash', 'gold', 'rubies', 'tokens', 'platinum', 'diamonds', 'credits']) {
+    assert(ids.includes(id), `missing category ${id}`);
+  }
+  assert(STORE_PACKAGES.length === 41, `packages ${STORE_PACKAGES.length}`);
+});
+
+check('store: gem packages match the prototype tiers', () => {
+  const expected = [
+    ['gems-starter', 100, 0, '$0.99'],
+    ['gems-small', 550, 50, '$4.99'],
+    ['gems-medium', 1200, 200, '$9.99'],
+    ['gems-large', 2500, 500, '$19.99'],
+    ['gems-mega', 6500, 1500, '$49.99'],
+    ['gems-ultimate', 15000, 5000, '$99.99'],
+  ];
+  const gems = Store.storePackages('gems');
+  assert(gems.length === expected.length, `gem packs ${gems.length}`);
+  for (const [id, base, bonus, price] of expected) {
+    const entry = Store.storePackage(id);
+    assert(entry, `missing ${id}`);
+    assert(entry.base === base && entry.bonus === bonus, `${id} quantities`);
+    assert(entry.price === price, `${id} price ${entry.price}`);
+    assert(Store.packageTotal(entry) === base + bonus, `${id} total`);
+  }
+  assert(gems.filter((entry) => entry.featured).length === 1, 'one featured gem pack');
+});
+
+check('store: every category has five or more valid packages', () => {
+  const ids = new Set();
+  for (const category of STORE_CATEGORIES) {
+    const packages = Store.storePackages(category.id);
+    assert(packages.length >= 5, `${category.id} has ${packages.length}`);
+    for (const entry of packages) {
+      assert(!ids.has(entry.id), `duplicate id ${entry.id}`);
+      ids.add(entry.id);
+      assert(entry.category === category.id, `${entry.id} category`);
+      assert(entry.base > 0 && entry.bonus >= 0, `${entry.id} quantities`);
+      assert(Store.packageTotal(entry) === entry.base + entry.bonus, `${entry.id} total`);
+      assert(/^\$\d+\.\d{2}$/.test(entry.price), `${entry.id} price ${entry.price}`);
+      assert(typeof entry.available === 'boolean', `${entry.id} availability`);
+      assert(entry.districtId === category.districtId, `${entry.id} district`);
+    }
+  }
+  assert(ids.size === STORE_PACKAGES.length, 'package ids unique');
+});
+
+check('store: locked districts are detected but stay browsable', () => {
+  const state = freshGame();
+  assert(Store.storeDistrictLocked(state, Store.storePackage('cash-starter')) === false, 'Downtown is open');
+  assert(Store.storeDistrictLocked(state, Store.storePackage('credits-starter')) === true, 'Metropolitan is locked');
+  const credits = Store.storePackages('credits');
+  assert(credits.every((entry) => entry.available), 'locked packs remain listed');
+});
+
+check('store: purchase attempt awards nothing and reports the preview notice', () => {
+  const state = freshGame();
+  const before = stateSnapshot(state);
+  const result = Store.completeStorePurchase(state, 'gems-small');
+  assert(!result.ok && result.reason === 'store-preview', `got ${result.reason}`);
+  assert(result.message === Store.STORE_NOTICE, 'notice text');
+  assert(stateSnapshot(state) === before, 'state must not change');
+  assert(balanceOf(state, 'gems') === 0, 'no gems awarded');
+});
+
+check('store: rendering the storefront and dialogs mutates nothing', () => {
+  const state = freshGame();
+  const before = stateSnapshot(state);
+  const html = UI.storeScreen(state, 'gems') + UI.storeScreen(state, 'credits') +
+    UI.modalStorePurchase('gems-small') + UI.modalStoreUnavailable('gems-small');
+  assert(html.includes('Purchases are currently unavailable'), 'notice copied into the dialog');
+  assert(html.includes('Sovereign Credits'), 'all categories are offered');
+  assert(html.includes('data-action="buyStorePackage"'), 'purchase buttons exist');
+  assert(html.includes('placeholder'), 'prices labelled as placeholders');
+  assert(html.includes('Gem uses') && html.includes('Planned'), 'future Gem sinks are presented without controls');
+  assert(!html.includes('http://') && !html.includes('https://'), 'no external endpoints in store markup');
+  assert(stateSnapshot(state) === before, 'render is read-only');
+});
+
+check('store: the Gem wallet exists, persists and starts empty', () => {
+  const state = freshGame();
+  assert(state.wallets.gems, 'gems wallet');
+  assert(balanceOf(state, 'gems') === 0, 'fresh gems balance');
+  addMoney(state, 'gems', 250);
+  saveState(state, T0);
+  const loaded = loadState();
+  assert(loaded && balanceOf(loaded.state, 'gems') === 250, 'gems survive a save round-trip');
+  assert(loaded.state.wallets.rubies.balance === state.wallets.rubies.balance, 'other wallets intact');
+});
+
+check('exchange: internal Gem exchange is disabled and read-only', () => {
+  assert(Exchange.EXCHANGE_ENABLED === false, 'must ship disabled');
+  assert(Exchange.exchangeTargets().length === 7, 'seven destinations defined');
+  const quote = Exchange.exchangeQuote({ target: 'cash', gems: 100 });
+  assert(!quote.ok && quote.reason === 'exchange-disabled', 'quote refuses');
+  const state = freshGame();
+  const before = stateSnapshot(state);
+  const result = Exchange.executeExchange(state, { target: 'cash', gems: 100 });
+  assert(!result.ok && result.reason === 'exchange-disabled', 'execution refuses');
+  assert(stateSnapshot(state) === before, 'no balances changed');
+});
+
+/* --------------------------------------------------------------- VIP core */
+
+check('vip: locked by default and the storefront preview cannot grant it', () => {
+  const state = freshGame();
+  assert(Vip.vipStatus(state) === 'locked', 'starts locked');
+  assert(!Vip.isVipUnlocked(state), 'entitlement is false');
+  const before = stateSnapshot(state);
+  const vipHtml = UI.storeScreen(state, 'vip');
+  assert(vipHtml.includes('LOCKED'), 'locked badge shown');
+  assert(vipHtml.includes('data-action="toggleVipTesting"'), 'separate testing control exists');
+  assert(vipHtml.includes('data-action="buyVip"'), 'placeholder purchase button exists');
+  assert(vipHtml.includes('VIP required'), 'locked skips are shown as previews');
+  assert(UI.modalVipUnavailable().includes('VIP purchases are currently unavailable. This feature is a storefront preview.'), 'exact unavailable notice');
+  assert(UI.modalVipUnlock().includes('does not contact a payment provider'), 'preview warning');
+  assert(!vipHtml.includes('http://') && !vipHtml.includes('https://'), 'no external payment links');
+  assert(stateSnapshot(state) === before, 'rendering never grants VIP');
+});
+
+check('vip: local testing toggle is reversible, saved and grants test Gems', () => {
+  const state = freshGame();
+  const before = balanceOf(state, 'gems');
+  const on = Vip.toggleVipTesting(state, T0);
+  assert(on.ok && on.testing && on.unlocked, 'testing active');
+  assert(Vip.vipStatus(state) === 'active', 'status active');
+  const grant = Vip.grantTestGems(state, 1000);
+  assert(grant.ok && balanceOf(state, 'gems') === before + 1000, 'test Gems granted');
+  const loaded = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(loaded.vip.unlocked && loaded.vip.testing, 'testing state normalizes');
+  const off = Vip.toggleVipTesting(loaded, T0 + 1);
+  assert(off.ok && !Vip.isVipUnlocked(loaded), 'testing can be turned off');
+  assert(!Vip.grantTestGems(loaded, 1000).ok, 'test Gems require testing mode');
+});
+
+check('vip: time skips reject locked VIP and never charge Gems', () => {
+  const state = createInitialState(T0);
+  addMoney(state, 'cash', 100_000);
+  addMoney(state, 'gems', 1000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  const before = balanceOf(state, 'gems');
+  const result = applyTimeSkip(state, { durationMs: 300_000, requestId: 'locked-skip', now: T0 });
+  assert(!result.ok && result.reason === 'vip-locked', `got ${result.reason}`);
+  assert(balanceOf(state, 'gems') === before, 'no Gems charged');
+  assert((state.stats.timeSkips ?? 0) === 0, 'no skip counted');
+});
+
+check('time skips: every configured duration charges Gems and awards the live net once', () => {
+  const state = vipGame();
+  for (const option of TIME_SKIPS) {
+    const quote = timeSkipQuote(state, option.durationMs, T0);
+    assert(quote.ok && quote.totalNet > 0, `${option.id} should quote income`);
+    const cashBefore = balanceOf(state, 'cash');
+    const gemsBefore = balanceOf(state, 'gems');
+    const result = applyTimeSkip(state, { durationMs: option.durationMs, requestId: `skip-${option.id}`, now: T0 });
+    assert(result.ok, `${option.id} failed: ${result.reason}`);
+    assert(balanceOf(state, 'gems') === gemsBefore - option.gems, `${option.id} Gem deduction`);
+    assert(near(balanceOf(state, 'cash') - cashBefore, quote.totalNet, 0.01), `${option.id} net award`);
+    assert(result.rows.length > 0 && result.totalRent >= quote.totalRent - 1e-9, 'breakdown returned');
+  }
+  assert(state.stats.timeSkips === TIME_SKIPS.length, 'skip counter');
+  assert(state.vip.timeSkipHistory.length === TIME_SKIPS.length, 'history saved in state');
+});
+
+check('time skips: insufficient Gems and duplicate requests are refused without a payout', () => {
+  const state = vipGame();
+  const ok = applyTimeSkip(state, { durationMs: 300_000, requestId: 'once-only', now: T0 });
+  assert(ok.ok, 'first request succeeds');
+  const cash = balanceOf(state, 'cash');
+  const gems = balanceOf(state, 'gems');
+  const duplicate = applyTimeSkip(state, { durationMs: 300_000, requestId: 'once-only', now: T0 });
+  assert(!duplicate.ok && duplicate.reason === 'duplicate-skip', `got ${duplicate.reason}`);
+  assert(balanceOf(state, 'cash') === cash && balanceOf(state, 'gems') === gems, 'duplicate changes nothing');
+
+  state.wallets.gems.balance = 0;
+  const broke = applyTimeSkip(state, { durationMs: 900_000, requestId: 'no-gems', now: T0 });
+  assert(!broke.ok && broke.reason === 'insufficient-gems', `got ${broke.reason}`);
+  assert(balanceOf(state, 'cash') === cash, 'no income without payment');
+});
+
+check('time skips: lease reserve reduces the payout and leaves lease periods untouched', () => {
+  const state = vipGame();
+  Biz.openBusiness(state, 'area1-b2', T0);
+  Biz.buyStation(state, 'area1-b2', 0, T0);
+  const lease = state.businesses['area1-b2'].lease;
+  const paid = lease ? lease.paidPeriods.length : 0;
+  const quote = timeSkipQuote(state, 3_600_000, T0);
+  assert(quote.totalRent > 0, 'leased business produces a reserve');
+  const cashBefore = balanceOf(state, 'cash');
+  const result = applyTimeSkip(state, { durationMs: 3_600_000, requestId: 'lease-reserve', now: T0 });
+  assert(result.ok, result.reason);
+  assert(near(balanceOf(state, 'cash') - cashBefore, quote.totalNet, 0.01), 'net after reserve');
+  assert(near(quote.totalGross - quote.totalNet, quote.totalRent, 0.01), 'gross minus reserve = net');
+  assert((state.businesses['area1-b2'].lease?.paidPeriods.length ?? 0) === paid, 'lease clock not advanced');
+});
+
+check('time skips: a short boost only applies to the remaining part of a long skip', () => {
+  const state = vipGame();
+  const baseGross = Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0);
+  assert(Vip.activateBoost(state, 'area1-b1', 'gold', T0).ok, 'gold boost');
+  const boostedGross = Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0);
+  assert(near(boostedGross, baseGross * 3), 'boost triples the current rate');
+  const quote = timeSkipQuote(state, 4 * 60 * 60 * 1000, T0);
+  const expected = baseGross * (4 * 60 * 60) * 1.25; // 30m at 3x, 3.5h at 1x
+  assert(near(quote.totalGross, expected, 0.001), `weighted gross ${quote.totalGross} vs ${expected}`);
+  assert(quote.totalGross < boostedGross * 4 * 60 * 60, 'does not apply the boost to the whole skip');
+});
+
+check('time skips: VIP with no productive businesses is refused before charging', () => {
+  const state = createInitialState(T0);
+  addMoney(state, 'gems', 1000);
+  Vip.toggleVipTesting(state, T0);
+  const result = applyTimeSkip(state, { durationMs: 300_000, requestId: 'empty-skip', now: T0 });
+  assert(!result.ok && result.reason === 'no-income', `got ${result.reason}`);
+  assert(balanceOf(state, 'gems') === 1000, 'no charge');
+});
+
+/* ----------------------------------------------------------------- boosts */
+
+check('boosts: one business only, Gem cost, real income multiplier and expiry', () => {
+  const state = vipGame();
+  Biz.openBusiness(state, 'area1-b2', T0);
+  Biz.buyStation(state, 'area1-b2', 0, T0);
+  const baseOne = Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0);
+  const baseTwo = Biz.grossIncomeOf(state, state.businesses['area1-b2'], T0);
+  const gems = balanceOf(state, 'gems');
+  const result = Vip.activateBoost(state, 'area1-b1', 'bronze', T0);
+  assert(result.ok && result.cost === 25, 'bronze activation');
+  assert(balanceOf(state, 'gems') === gems - 25, 'Gem deduction');
+  assert(near(Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0), baseOne * 1.5), 'boosted income');
+  assert(near(Biz.grossIncomeOf(state, state.businesses['area1-b2'], T0), baseTwo), 'other business unchanged');
+  assert(Vip.activeBoost(state, 'area1-b1', T0).remainingMs === 300_000, 'timer');
+  assert(!Vip.activeBoost(state, 'area1-b1', T0 + 300_000), 'expires exactly on time');
+  assert(near(Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0 + 300_000), baseOne), 'income returns to base');
+});
+
+check('boosts: activation replaces rather than stacks, and VIP is required', () => {
+  const state = vipGame();
+  assert(Vip.activateBoost(state, 'area1-b1', 'bronze', T0).ok, 'first');
+  const gems = balanceOf(state, 'gems');
+  assert(Vip.activateBoost(state, 'area1-b1', 'platinum', T0 + 1000).ok, 'replacement');
+  const boost = Vip.activeBoost(state, 'area1-b1', T0 + 1000);
+  assert(boost.tierId === 'platinum' && boost.bonus === 3, 'new tier wins');
+  assert(balanceOf(state, 'gems') === gems - 300, 'replacement is charged');
+  assert(Object.keys(state.boosts).length === 1, 'only one boost entry');
+  assert(Vip.boostMultiplier(state, 'area1-b1', T0 + 1000) === 4, 'single 4x multiplier');
+
+  const locked = freshGame();
+  Biz.openBusiness(locked, 'area1-b1', T0);
+  addMoney(locked, 'gems', 1000);
+  const denied = Vip.activateBoost(locked, 'area1-b1', 'bronze', T0);
+  assert(!denied.ok && denied.reason === 'vip-locked', 'locked rejection');
+  assert(balanceOf(locked, 'gems') === 1000, 'no charge when locked');
+});
+
+check('boosts: survive save/load while active and are pruned after offline expiry', () => {
+  const now = Date.now();
+  const state = vipGame(now);
+  assert(Vip.activateBoost(state, 'area1-b1', 'gold', now).ok, 'activate');
+  saveState(state, now);
+  const loaded = loadState();
+  assert(loaded && loaded.state.boosts['area1-b1']?.tierId === 'gold', 'boost saved');
+  const expiredRaw = JSON.parse(JSON.stringify(state));
+  expiredRaw.boosts['area1-b1'].expiresAt = now - 1;
+  const normalized = normalizeState(expiredRaw);
+  assert(!normalized.boosts['area1-b1'], 'expired boost dropped on load');
+});
+
+/* --------------------------------------------------------------------- VP */
+
+check('vp: costs scale in the district currency and upgrades are business-specific', () => {
+  const state = vipGame();
+  Biz.openBusiness(state, 'area1-b2', T0);
+  Biz.buyStation(state, 'area1-b2', 0, T0);
+  const cost1 = Vip.vpCostFor(state, 'area1-b1');
+  assert(cost1.currency === 'cash' && cost1.amount === VP.baseCost, 'level 0 base cost');
+  const cash = balanceOf(state, 'cash');
+  const first = Vip.upgradeVp(state, 'area1-b1', T0);
+  assert(first.ok && first.level === 1, 'upgrade to VP 1');
+  assert(balanceOf(state, 'cash') === cash - cost1.amount, 'cash deducted');
+  const cost2 = Vip.vpCostFor(state, 'area1-b1');
+  assert(cost2.amount > cost1.amount, 'cost scales up');
+  assert(state.businesses['area1-b2'].vp.level === 0, 'other business untouched');
+  assert(Vip.upgradeVp(state, 'area1-b2', T0).ok, 'second business upgrades independently');
+  assert(state.businesses['area1-b1'].vp.level === 1 && state.businesses['area1-b2'].vp.level === 1, 'independent levels');
+});
+
+check('vp: district currency mapping covers all seven currencies', () => {
+  const state = createInitialState(T0);
+  const seen = new Set();
+  for (const district of DISTRICTS) {
+    const businessId = Object.keys(BUSINESS_BY_ID).find((id) => BUSINESS_BY_ID[id].districtId === district.id);
+    state.businesses[businessId].unlocked = true;
+    const cost = Vip.vpCostFor(state, businessId);
+    assert(cost.currency === district.currency, `${district.id} uses ${district.currency}`);
+    seen.add(cost.currency);
+  }
+  assert(seen.size === 7, 'seven distinct currencies');
+});
+
+check('vp: real output rises with levels and milestones fire at VP 5', () => {
+  const state = vipGame();
+  const business = state.businesses['area1-b1'];
+  const base = Biz.grossIncomeOf(state, business, T0);
+  assert(Vip.upgradeVp(state, 'area1-b1', T0).ok, 'VP 1');
+  assert(near(Biz.grossIncomeOf(state, business, T0), base * 1.1), 'level 1 = +10% output');
+  let milestone = null;
+  for (let level = 2; level <= 5; level += 1) {
+    const result = Vip.upgradeVp(state, 'area1-b1', T0);
+    assert(result.ok, `VP ${level}: ${result.reason}`);
+    if (result.milestones.length) milestone = result;
+  }
+  const summary = Vip.vpSummary(business);
+  assert(summary.level === 5, 'VP 5');
+  assert(milestone && milestone.milestones.some((entry) => entry.level === 5), 'VP 5 milestone returned');
+  assert(summary.milestones.length === 1 && summary.current.milestoneBonus > 0, 'milestone bonus active');
+  assert(near(summary.current.multiplier, 1.55), `multiplier ${summary.current.multiplier}`);
+  assert(near(Biz.grossIncomeOf(state, business, T0), base * 1.55), 'income uses multiplier');
+  assert((state.stats.vpUpgrades ?? 0) === 5, 'upgrade counter');
+});
+
+check('vp: VIP gate blocks upgrades and existing levels still normalize', () => {
+  const state = createInitialState(T0);
+  addMoney(state, 'cash', 100_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  const cash = balanceOf(state, 'cash');
+  const denied = Vip.upgradeVp(state, 'area1-b1', T0);
+  assert(!denied.ok && denied.reason === 'vip-locked', 'locked rejection');
+  assert(balanceOf(state, 'cash') === cash, 'no charge');
+  state.businesses['area1-b1'].vp = { level: 7, invested: 1234, history: [], milestones: [] };
+  const normalized = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(normalized.businesses['area1-b1'].vp.level === 7, 'level retained');
+  assert(normalized.businesses['area1-b1'].vp.milestones.includes(5), 'milestones rebuilt');
+});
+
+/* ------------------------------------------------------------ VIP saving */
+
+check('vip: entitlement, VP, boosts and skip history survive save/load', () => {
+  const now = Date.now();
+  const state = vipGame(now);
+  Vip.activateBoost(state, 'area1-b1', 'silver', now);
+  Vip.upgradeVp(state, 'area1-b1', now);
+  const skip = applyTimeSkip(state, { durationMs: 300_000, requestId: 'persist-skip', now });
+  assert(skip.ok, skip.reason);
+  saveState(state, now);
+  const loaded = loadState();
+  assert(loaded && Vip.isVipUnlocked(loaded.state) && Vip.isVipTesting(loaded.state), 'VIP saved');
+  assert(loaded.state.businesses['area1-b1'].vp.level === 1, 'VP saved');
+  assert(loaded.state.boosts['area1-b1']?.tierId === 'silver', 'boost saved');
+  assert(loaded.state.vip.timeSkipHistory.some((entry) => entry.id === 'persist-skip'), 'skip history saved');
+  assert(loaded.state.stats.timeSkips === 1, 'stats saved');
+});
+
+check('vip: legacy saves without VIP fields normalize without losing progress', () => {
+  const legacy = freshGame();
+  Biz.openBusiness(legacy, 'area1-b1', T0);
+  legacy.businesses['area1-b1'].level = 4;
+  delete legacy.vip;
+  delete legacy.boosts;
+  delete legacy.businesses['area1-b1'].vp;
+  const normalized = normalizeState(JSON.parse(JSON.stringify(legacy)));
+  assert(Vip.vipStatus(normalized) === 'locked', 'VIP defaults locked');
+  assert(normalized.businesses['area1-b1'].level === 4, 'business progress preserved');
+  assert(normalized.businesses['area1-b1'].vp.level === 0, 'VP defaults to 0');
+  assert(Object.keys(normalized.boosts).length === 0, 'boosts default empty');
+  assert(Array.isArray(normalized.vip.timeSkipHistory), 'skip history array');
+});
+
+/* ------------------------------------------------------------- VIP panels */
+
+check('ui: VIP store, time skip, boost and VP panels expose the required controls', () => {
+  const state = vipGame();
+  const store = UI.storeScreen(state, 'vip');
+  assert(store.includes('Gems') && store.includes('Game Currencies') && store.includes('VIP'), 'primary tabs');
+  assert(store.includes('Income Time Skips'), 'skip section');
+  assert(TIME_SKIPS.every((option) => store.includes(`data-ms="${option.durationMs}"`)), 'all skip durations');
+  assert(store.includes('data-action="addTestGems"'), 'testing Gem control');
+  assert(store.includes('data-action="toggleVipTesting"'), 'testing VIP control');
+  assert(UI.modalTimeSkip(state, 300_000, 'request-1').includes('data-action="confirmTimeSkip"'), 'skip confirmation');
+  assert(UI.modalBoost(state, 'area1-b1').includes('data-tier="platinum"'), 'all boost tiers');
+  assert(UI.modalVp(state, 'area1-b1').includes('data-action="upgradeVp"'), 'VP upgrade control');
+  assert(UI.businessScreen(state, 'area1-b1').includes('data-action="openVpPanel"'), 'business VP entry');
+  assert(UI.interiorPanel(state, 'area1-b1').includes('data-action="openBoostPanel"'), 'interior boost entry');
+  assert(!store.includes('http://') && !store.includes('https://'), 'no payment endpoints');
+  assert(stateSnapshot(state).includes('"unlocked":true'), 'rendering does not change VIP state');
+});
+
+/* ------------------------------------------------------- crisis systems */
+
+const DAY = GAME.dayMs;
+
+function crisisGame(now = T0) {
+  const state = createInitialState(now);
+  addMoney(state, 'cash', 5_000_000);
+  Biz.openBusiness(state, 'area1-b1', now);
+  for (let index = 0; index < 5; index += 1) Biz.buyStation(state, 'area1-b1', index, now);
+  const business = state.businesses['area1-b1'];
+  state.workers.w1 = { id: 'w1', name: 'Ava', rarity: 'common', role: 'Barista', level: 1, portrait: 'A', assignedTo: 'area1-b1', slot: 0 };
+  state.workerOrder = ['w1'];
+  business.assignments[0] = 'w1';
+  return state;
+}
+
+function incidentGame(now = T0) {
+  const state = createInitialState(now);
+  addMoney(state, 'cash', 5_000_000);
+  Biz.openBusiness(state, 'area1-b1', now);
+  for (let index = 0; index < 5; index += 1) Biz.buyStation(state, 'area1-b1', index, now);
+  return state;
+}
+
+function makeDelinquent(state, days, now = T0) {
+  const business = state.businesses['area1-b1'];
+  // Grace is three toolkit weeks = 1.5 in-game days. Start exactly `days`
+  // completed days before `now` at the grace boundary.
+  business.lease.startAt = now - (days + 1.5) * DAY;
+  return business;
+}
+
+function scheduleStrike(state, businessId = 'area1-b1') {
+  state.crisis.nextStrike = { at: T0, businessId };
+  state.crisis.processedAt = T0;
+}
+
+check('events: weather damage cuts output and repairs restore it', () => {
+  const state = incidentGame();
+  const business = state.businesses['area1-b1'];
+  const before = Biz.grossIncomeOf(state, business, T0);
+
+  Crisis.scheduleWeather(state, T0);
+  const events = Crisis.processIdleEvents(state, T0);
+  assert(events.some((event) => event.type === 'weather-damage'), 'weather event recorded');
+  assert(state.crisis.idle.nextWeatherAt > T0, 'next weather front scheduled');
+  assert(business.damage.status === 'damaged', 'business damaged');
+  assert(business.damage.kind === 'weather', 'weather kind');
+  assert(business.damage.penalty > 0 && business.damage.repairCost > 0, 'damage terms recorded');
+  const damagedIncome = Biz.grossIncomeOf(state, business, T0);
+  assert(damagedIncome < before, `damaged income ${damagedIncome} vs ${before}`);
+
+  const quote = Crisis.damageQuote(state, 'area1-b1');
+  assert(quote && quote.repairCost === business.damage.repairCost, 'repair quote matches damage');
+  const cash = balanceOf(state, 'cash');
+  const repaired = Crisis.repairDamage(state, 'area1-b1', T0);
+  assert(repaired.ok, repaired.reason);
+  assert(business.damage.status === 'none', 'damage cleared');
+  assert(near(Biz.grossIncomeOf(state, business, T0), before), 'income fully restored');
+  assert(near(cash - balanceOf(state, 'cash'), quote.repairCost), 'repair charged once');
+  assert(state.crisis.idle.weather?.status === 'cleared', 'repaired weather alert clears');
+  assert(!Crisis.repairDamage(state, 'area1-b1', T0).ok, 'no duplicate repair charge');
+  assert(state.stats.weatherRepairs === 1, 'repair counted');
+});
+
+check('events: Kaiju attacks damage multiple businesses and are persisted', () => {
+  const state = incidentGame();
+  Biz.openBusiness(state, 'area1-b2', T0);
+  for (let index = 0; index < 4; index += 1) Biz.buyStation(state, 'area1-b2', index, T0);
+  Crisis.scheduleKaiju(state, T0);
+  const events = Crisis.processIdleEvents(state, T0);
+  assert(events.some((event) => event.type === 'kaiju-attack'), 'Kaiju event recorded');
+  const damaged = Object.values(state.businesses).filter((business) => business.damage?.status === 'damaged');
+  assert(damaged.length >= 2, 'at least two businesses damaged');
+  assert(damaged.every((business) => business.damage.kind === 'kaiju'), 'all damage tagged Kaiju');
+  assert(state.crisis.idle.kaiju?.status === 'active', 'Kaiju aftermath active');
+  assert(state.stats.kaijuAttacks === 1, 'attack counted');
+
+  const next = state.crisis.idle.nextKaijuAt;
+  saveState(state, T0);
+  const loaded = loadState().state;
+  assert(loaded.crisis.idle.nextKaijuAt === next, 'schedule survives reload');
+  assert(Object.values(loaded.businesses).some((business) => business.damage?.kind === 'kaiju'), 'damage survives reload');
+  const beforeHistory = loaded.crisis.history.length;
+  Crisis.processIdleEvents(loaded, T0);
+  assert(loaded.crisis.history.length === beforeHistory, 'no duplicate attack at same timestamp');
+});
+
+check('events: weather and Kaiju schedules start inside their configured windows', () => {
+  const state = incidentGame();
+  const idle = state.crisis.idle;
+  assert(idle.nextWeatherAt >= T0 + WEATHER.firstMinDays * DAY - 1, 'weather first window start');
+  assert(idle.nextWeatherAt <= T0 + WEATHER.firstMaxDays * DAY + 1, 'weather first window end');
+  assert(idle.nextKaijuAt >= T0 + KAIJU.firstMinDays * DAY - 1, 'Kaiju first window start');
+  assert(idle.nextKaijuAt <= T0 + KAIJU.firstMaxDays * DAY + 1, 'Kaiju first window end');
+});
+
+check('events: a future watermark cannot stall incidents', () => {
+  const state = incidentGame();
+  state.crisis.idle.processedAt = T0 + 30 * DAY;
+  Crisis.scheduleWeather(state, T0);
+  const events = Crisis.processIdleEvents(state, T0);
+  assert(events.some((event) => event.type === 'weather-damage'), 'weather still fires');
+  assert(state.crisis.idle.processedAt === T0, 'watermark clamped to now');
+  assert(state.crisis.idle.nextWeatherAt > T0, 'next front scheduled');
+});
+
+check('events: a save from a future clock is brought back into its window', () => {
+  const state = incidentGame();
+  const ahead = Date.now() + 400 * DAY;
+  state.crisis.idle.processedAt = ahead;
+  state.crisis.idle.nextWeatherAt = ahead;
+  state.crisis.idle.nextKaijuAt = ahead + 30 * DAY;
+  saveState(state, T0);
+  const idle = loadState().state.crisis.idle;
+  assert(idle.processedAt <= Date.now(), 'watermark clamped to now');
+  assert(idle.nextWeatherAt <= Date.now() + WEATHER.firstMaxDays * DAY, 'weather back in its window');
+  assert(idle.nextKaijuAt <= Date.now() + KAIJU.firstMaxDays * DAY, 'Kaiju back in its window');
+});
+
+check('events: overdue schedules stay overdue across reload', () => {
+  const state = incidentGame();
+  state.crisis.idle.nextWeatherAt = T0 + WEATHER.firstMaxDays * DAY;
+  state.crisis.idle.nextKaijuAt = T0 + KAIJU.firstMaxDays * DAY;
+  saveState(state, T0);
+  const idle = loadState().state.crisis.idle;
+  assert(idle.nextWeatherAt === T0 + WEATHER.firstMaxDays * DAY, 'weather stays due');
+  assert(idle.nextKaijuAt === T0 + KAIJU.firstMaxDays * DAY, 'Kaiju stays due');
+});
+
+check('events: malformed saved incident data is repaired on load', () => {
+  const state = incidentGame();
+  state.crisis.idle.nextWeatherAt = 'soon';
+  state.crisis.idle.processedAt = Number.NaN;
+  state.crisis.idle.weather = { id: 'weather-bad', status: 'active', endsAt: 'later', businessIds: ['area1-b1', 7, 'gone'] };
+  saveState(state, T0);
+  const idle = loadState().state.crisis.idle;
+  assert(Number.isFinite(idle.nextWeatherAt), 'next front is a number');
+  assert(Number.isFinite(idle.processedAt), 'watermark is a number');
+  assert(idle.weather?.id === 'weather-bad' && idle.weather.status === 'active', 'incident kept');
+  assert(idle.weather.endsAt === null, 'bad timestamp dropped');
+  assert(idle.weather.businessIds.length === 1, 'unknown business ids dropped');
+});
+
+check('crisis: daily interest is exactly 6.2% of the original lease per completed day', () => {
+  const state = crisisGame();
+  const business = makeDelinquent(state, 3);
+  const quote = Crisis.delinquencyQuote(state, 'area1-b1', T0);
+  assert(quote.active && quote.days === 3, `days ${quote.days}`);
+  assert(quote.originalAmount === 400, `original ${quote.originalAmount}`);
+  assert(near(quote.dailyInterest, 400 * LEASE_CRISIS.interestRate), `daily ${quote.dailyInterest}`);
+  assert(near(quote.interest, 3 * 400 * 0.062), `interest ${quote.interest}`);
+  assert(near(quote.balance, Math.round(quote.originalAmount + quote.interest + quote.additionalObligations)), 'balance components');
+  assert(quote.foreclosureDaysLeft === 4, `countdown ${quote.foreclosureDaysLeft}`);
+  assert(business.lease.originalAmount === 400, 'original lease saved');
+});
+
+check('crisis: partial days, same-time reloads and a rolled-back clock add no interest', () => {
+  const state = crisisGame();
+  makeDelinquent(state, 2);
+  const first = Crisis.processCrises(state, T0);
+  assert(first.events.some((event) => event.type === 'lease-interest'), 'daily interest event');
+  const before = Crisis.delinquencyQuote(state, 'area1-b1', T0).interest;
+  Crisis.processCrises(state, T0 + DAY * 0.75);
+  assert(near(Crisis.delinquencyQuote(state, 'area1-b1', T0 + DAY * 0.75).interest, before), 'partial day adds nothing');
+  Crisis.processCrises(state, T0 + DAY);
+  const after = Crisis.delinquencyQuote(state, 'area1-b1', T0 + DAY).interest;
+  assert(near(after - before, 400 * 0.062), `one day delta ${after - before}`);
+  Crisis.processCrises(state, T0 - DAY);
+  assert(near(Crisis.delinquencyQuote(state, 'area1-b1', T0 - DAY).interest, after), 'clock rollback does not rewind or duplicate');
+});
+
+check('crisis: seven full days foreclose, liquidate every purchased station at 25% and pay once', () => {
+  const state = crisisGame();
+  Biz.openBusiness(state, 'area1-b2', T0);
+  Biz.buyStation(state, 'area1-b2', 0, T0);
+  const business = makeDelinquent(state, 7);
+  const other = state.businesses['area1-b2'];
+  const types = Biz.stationTypes('area1-b1');
+  const expected = business.stations.reduce((sum, station, index) => sum + (station.units ? Math.round(types[index].baseCost * LEASE_CRISIS.liquidationRate) * station.units : 0), 0);
+  const cashBefore = balanceOf(state, 'cash');
+  const events = Crisis.processCrises(state, T0).events;
+  assert(business.leaseCrisis.status === 'foreclosed', 'foreclosed');
+  assert(!business.lease.active, 'lease ended');
+  assert(business.stations.every((station) => station.units === 0), 'all stations liquidated');
+  assert(business.leaseCrisis.liquidation.rows.length === 5, `rows ${business.leaseCrisis.liquidation.rows.length}`);
+  assert(business.leaseCrisis.liquidation.rows.every((row) => row.payout === Math.round(row.originalPrice * 0.25) * row.units), 'each row 25%');
+  assert(near(balanceOf(state, 'cash') - cashBefore, expected), 'one liquidation payout');
+  assert(other.stations[0].units === 1, 'other business untouched');
+  assert(events.some((event) => event.type === 'bank-foreclosure'), 'foreclosure event');
+  assert(events.some((event) => event.type === 'station-liquidation'), 'liquidation event');
+  const after = balanceOf(state, 'cash');
+  Crisis.processCrises(state, T0 + DAY);
+  assert(near(balanceOf(state, 'cash'), after), 'no duplicate payout');
+  assert(state.stats.foreclosures === 1, 'one foreclosure');
+});
+
+check('crisis: foreclosure recovery pays the saved balance, restores lease/VP/workers, never stations', () => {
+  const state = crisisGame();
+  const business = makeDelinquent(state, 8);
+  business.vp.level = 2;
+  Crisis.processCrises(state, T0);
+  const quote = Crisis.foreclosureQuote(state, 'area1-b1');
+  assert(quote && quote.balance > 0, 'recovery quote');
+  const cashBefore = balanceOf(state, 'cash');
+  const recovered = Crisis.recoverForeclosed(state, 'area1-b1', T0);
+  assert(recovered.ok, recovered.reason);
+  assert(near(cashBefore - balanceOf(state, 'cash'), quote.balance), 'charged saved balance once');
+  assert(business.leaseCrisis.status === 'none' && business.lease.active, 'lease restored');
+  assert(business.stations.every((station) => station.units === 0), 'liquidated stations stay sold');
+  assert(business.assignments[0] === 'w1', 'workers preserved');
+  assert(business.vp.level === 2, 'VP preserved');
+  assert(business.leaseCrisis.liquidation?.proceeds > 0, 'liquidation history preserved');
+  assert(business.leaseCrisis.recovery?.paid === true, 'recovery payment recorded');
+  const cashAfter = balanceOf(state, 'cash');
+  const again = Crisis.recoverForeclosed(state, 'area1-b1', T0);
+  assert(!again.ok && near(balanceOf(state, 'cash'), cashAfter), 'no duplicate recovery charge');
+  assert(Biz.buyStation(state, 'area1-b1', 0, T0).ok, 'station repurchase after recovery');
+  assert(business.stations[0].units === 1, 'repurchased station active');
+});
+
+check('crisis: autopay cannot bypass delinquency interest or restore income', () => {
+  const state = crisisGame();
+  makeDelinquent(state, 3);
+  Crisis.processCrises(state, T0);
+  const business = state.businesses['area1-b1'];
+  const cash = balanceOf(state, 'cash');
+  Biz.settleLeases(state, T0, { maxPeriods: 20 });
+  assert(business.leaseCrisis.status === 'active', 'crisis remains');
+  assert(near(balanceOf(state, 'cash'), cash), 'autopay charged nothing');
+  assert(Biz.incomeOf(state, business, T0) === 0, 'income stays stopped');
+  assert(!Biz.payOverdue(state, 'area1-b1', T0).ok, 'ordinary overdue payment blocked');
+});
+
+check('crisis: delinquency recovery settles interest and due periods once, then clears the timer', () => {
+  const state = crisisGame();
+  makeDelinquent(state, 3);
+  Crisis.processCrises(state, T0);
+  const quote = Crisis.delinquencyQuote(state, 'area1-b1', T0);
+  const cashBefore = balanceOf(state, 'cash');
+  const result = Crisis.recoverDelinquent(state, 'area1-b1', T0);
+  assert(result.ok, result.reason);
+  assert(near(cashBefore - balanceOf(state, 'cash'), quote.balance), 'charged full balance');
+  const business = state.businesses['area1-b1'];
+  assert(business.leaseCrisis.status === 'none' && business.leaseCrisis.days === 0 && business.leaseCrisis.interest === 0, 'timer reset');
+  assert(business.lease.paidPeriods.length >= 2, 'due periods marked paid');
+  const cashAfter = balanceOf(state, 'cash');
+  assert(!Crisis.recoverDelinquent(state, 'area1-b1', T0).ok, 'second recovery refused');
+  assert(near(balanceOf(state, 'cash'), cashAfter), 'no double charge');
+  assert(Crisis.delinquencyQuote(state, 'area1-b1', T0) === null, 'no longer delinquent');
+});
+
+check('crisis: delinquency and foreclosure survive save/load without duplicate interest or liquidation', () => {
+  const state = crisisGame();
+  makeDelinquent(state, 8);
+  Crisis.processCrises(state, T0);
+  const beforeCash = balanceOf(state, 'cash');
+  const beforeQuote = Crisis.foreclosureQuote(state, 'area1-b1');
+  saveState(state, T0);
+  const loaded = loadState().state;
+  const business = loaded.businesses['area1-b1'];
+  assert(business.leaseCrisis.status === 'foreclosed', 'foreclosure restored');
+  assert(near(business.leaseCrisis.recovery.balance, beforeQuote.balance), 'recovery balance restored');
+  assert(near(loaded.wallets.cash.balance, beforeCash), 'wallet restored');
+  Crisis.processCrises(loaded, T0 + DAY);
+  assert(near(loaded.wallets.cash.balance, beforeCash), 'no liquidation re-payout after load');
+  assert(loaded.stats.foreclosures === 1, 'single foreclosure count');
+});
+
+check('crisis: offline elapsed days accrue once and can trigger foreclosure', () => {
+  const state = crisisGame();
+  makeDelinquent(state, 2);
+  const cashBefore = balanceOf(state, 'cash');
+  const report = applyOfflineIncome(state, 6 * DAY, T0 + 6 * DAY);
+  const business = state.businesses['area1-b1'];
+  assert(business.leaseCrisis.status === 'foreclosed', 'offline foreclosure');
+  assert(report.crisisEvents.some((event) => event.type === 'bank-foreclosure'), 'offline crisis event');
+  const cashAfter = balanceOf(state, 'cash');
+  assert(cashAfter >= cashBefore, 'liquidation paid once');
+  applyOfflineIncome(state, 0, T0 + 6 * DAY);
+  assert(near(balanceOf(state, 'cash'), cashAfter), 'no duplicate offline payout');
+});
+
+check('crisis: strike eligibility needs operational, non-crisis, staffed businesses', () => {
+  const state = crisisGame();
+  const business = state.businesses['area1-b1'];
+  assert(Crisis.strikeEligible(state, business, T0), 'staffed cafe eligible');
+  business.assignments[0] = null;
+  assert(!Crisis.strikeEligible(state, business, T0), 'no workers rejected');
+  business.assignments[0] = 'w1';
+  business.leaseCrisis.status = 'foreclosed';
+  assert(!Crisis.strikeEligible(state, business, T0), 'foreclosed rejected');
+  business.leaseCrisis.status = 'none';
+  business.destruction.status = 'destroyed';
+  assert(!Crisis.strikeEligible(state, business, T0), 'destroyed rejected');
+  business.destruction.status = 'none';
+  business.strike.status = 'active';
+  assert(!Crisis.strikeEligible(state, business, T0), 'already striking rejected');
+});
+
+check('crisis: a strike stops only its business and escalation is calendar-driven', () => {
+  const state = crisisGame();
+  Biz.openBusiness(state, 'area1-b2', T0);
+  for (let index = 0; index < 5; index += 1) Biz.buyStation(state, 'area1-b2', index, T0);
+  const other = state.businesses['area1-b2'];
+  scheduleStrike(state);
+  Crisis.processCrises(state, T0);
+  const business = state.businesses['area1-b1'];
+  assert(business.strike.status === 'active', 'strike active');
+  assert(Biz.incomeOf(state, business, T0) === 0, 'struck income stopped');
+  assert(Biz.incomeOf(state, other, T0) > 0, 'other business keeps earning');
+  const base = business.strike.baseCost;
+  const startEvents = state.crisis.history.filter((event) => event.type === 'strike-start').length;
+  Crisis.processCrises(state, T0);
+  assert(state.crisis.history.filter((event) => event.type === 'strike-start').length === startEvents, 'no duplicate strike');
+  const quote = Crisis.strikeQuote(state, 'area1-b1', T0 + 3 * DAY);
+  assert(quote.days === 3 && quote.stage === 3, `stage ${quote.stage}`);
+  assert(quote.multiplier === 2.5 && quote.currentCost === Math.round(base * 2.5), '250% at day three');
+  assert(quote.currentCost > base, 'cost escalates');
+  assert(quote.rebellionDaysLeft === 4, `rebellion countdown ${quote.rebellionDaysLeft}`);
+});
+
+check('crisis: strike settlement charges once, restores production, and handles insufficient funds', () => {
+  const state = crisisGame();
+  scheduleStrike(state);
+  Crisis.processCrises(state, T0);
+  const business = state.businesses['area1-b1'];
+  const quote = Crisis.strikeQuote(state, 'area1-b1', T0 + 2 * DAY);
+  // Keep the lease itself current so this check isolates strike production.
+  business.lease.startAt = T0 + 10 * DAY;
+  const cashBefore = balanceOf(state, 'cash');
+  const result = Crisis.settleStrike(state, 'area1-b1', T0 + 2 * DAY);
+  assert(result.ok, result.reason);
+  assert(near(cashBefore - balanceOf(state, 'cash'), quote.currentCost), 'charged exact settlement');
+  assert(business.strike.status === 'settled', 'strike ended');
+  assert(Biz.incomeOf(state, business, T0 + 2 * DAY) > 0, 'production restored');
+  const cashAfter = balanceOf(state, 'cash');
+  assert(!Crisis.settleStrike(state, 'area1-b1', T0 + 2 * DAY).ok, 'duplicate settlement refused');
+  assert(near(balanceOf(state, 'cash'), cashAfter), 'no duplicate charge');
+
+  const poor = crisisGame();
+  scheduleStrike(poor);
+  Crisis.processCrises(poor, T0);
+  poor.wallets.cash.balance = 0;
+  const blocked = Crisis.settleStrike(poor, 'area1-b1', T0);
+  assert(!blocked.ok && blocked.reason === 'insufficient-funds', blocked.reason);
+  assert(poor.businesses['area1-b1'].strike.status === 'active', 'strike remains active');
+  assert(poor.wallets.cash.balance === 0, 'nothing charged');
+});
+
+check('crisis: seven strike days rebel, destroy the business, remove workers and preserve progress', () => {
+  const state = crisisGame();
+  const business = state.businesses['area1-b1'];
+  business.vp.level = 3;
+  scheduleStrike(state);
+  Crisis.processCrises(state, T0);
+  Crisis.processCrises(state, T0 + 7 * DAY);
+  assert(business.strike.status === 'rebellion', business.strike.status);
+  assert(business.destruction.status === 'destroyed', 'destroyed');
+  assert(business.destruction.stationsLost === 5, 'stations recorded lost');
+  assert(business.destruction.workersLost.length === 1 && !state.workers.w1, 'workers removed');
+  assert(business.assignments.every((worker) => worker === null), 'assignments cleared');
+  assert(business.vp.level === 3, 'VP preserved');
+  assert(business.owned === false, 'ownership record preserved');
+  assert(Biz.incomeOf(state, business, T0 + 7 * DAY) === 0, 'income stopped');
+  assert(state.stats.rebellions === 1, 'one rebellion');
+  const historyBefore = state.crisis.history.length;
+  Crisis.processCrises(state, T0 + 8 * DAY);
+  assert(state.stats.rebellions === 1, 'no duplicate rebellion');
+  assert(state.crisis.history.length === historyBefore, 'no duplicate events');
+});
+
+check('crisis: rebuild restores access, lease and VP but not workers or stations', () => {
+  const state = crisisGame();
+  const business = state.businesses['area1-b1'];
+  business.vp.level = 2;
+  scheduleStrike(state);
+  Crisis.processCrises(state, T0);
+  Crisis.processCrises(state, T0 + 7 * DAY);
+  const quote = Crisis.rebuildQuote(state, 'area1-b1');
+  assert(quote && quote.cost > Math.round(BUSINESS_BY_ID['area1-b1'].unlockCost * 0.5), 'rebuild cost includes surcharge');
+  const cashBefore = balanceOf(state, 'cash');
+  const result = Crisis.rebuildBusiness(state, 'area1-b1', T0 + 7 * DAY);
+  assert(result.ok, result.reason);
+  assert(near(cashBefore - balanceOf(state, 'cash'), quote.cost), 'rebuild charged once');
+  assert(business.destruction.status === 'none' && business.strike.status === 'none', 'status cleared');
+  assert(business.lease.active, 'lease restored');
+  assert(business.stations.every((station) => station.units === 0), 'stations stay gone');
+  assert(!state.workers.w1 && business.assignments.every((worker) => worker === null), 'workers stay gone');
+  assert(business.vp.level === 2, 'VP preserved');
+  assert(business.destruction.rebuildHistory.length === 1, 'rebuild history saved');
+  assert(business.destruction.rebuildHistory[0].cost === quote.cost, 'rebuild cost history');
+  const cashAfter = balanceOf(state, 'cash');
+  assert(!Crisis.rebuildBusiness(state, 'area1-b1', T0 + 7 * DAY).ok, 'repeat rebuild refused');
+  assert(near(balanceOf(state, 'cash'), cashAfter), 'no second rebuild charge');
+});
+
+check('crisis: active strike and event IDs survive save/load without rerolls or duplicate starts', () => {
+  const state = crisisGame();
+  scheduleStrike(state);
+  Crisis.processCrises(state, T0);
+  saveState(state, T0);
+  const loaded = loadState().state;
+  const business = loaded.businesses['area1-b1'];
+  assert(business.strike.status === 'active', 'strike restored');
+  assert(business.strike.eventId, 'event id saved');
+  const quote = Crisis.strikeQuote(loaded, 'area1-b1', T0 + 2 * DAY);
+  assert(quote && quote.stage === 2, `stage ${quote?.stage}`);
+  const starts = loaded.crisis.history.filter((event) => event.type === 'strike-start').length;
+  Crisis.processCrises(loaded, T0 + 2 * DAY);
+  assert(loaded.crisis.history.filter((event) => event.type === 'strike-start').length === starts, 'no start reroll');
+  const ids = loaded.crisis.history.map((event) => event.id);
+  assert(new Set(ids).size === ids.length, 'unique event ids');
+});
+
+check('crisis: scheduled strike survives reload and does not reroll', () => {
+  const state = crisisGame();
+  Crisis.processCrises(state, T0);
+  const scheduled = { ...state.crisis.nextStrike };
+  saveState(state, T0);
+  const loaded = loadState().state;
+  assert(loaded.crisis.nextStrike.at === scheduled.at, 'schedule time kept');
+  assert(loaded.crisis.nextStrike.businessId === scheduled.businessId, 'business kept');
+  Crisis.processCrises(loaded, T0);
+  assert(loaded.crisis.nextStrike.at === scheduled.at && loaded.crisis.nextStrike.businessId === scheduled.businessId, 'no reroll');
+});
+
+check('crisis: event history records dates, business, district, amount and outcome once', () => {
+  const state = crisisGame();
+  makeDelinquent(state, 7);
+  Crisis.processCrises(state, T0);
+  const events = state.crisis.history;
+  assert(events.some((event) => event.type === 'lease-delinquent'), 'delinquency event');
+  assert(events.some((event) => event.type === 'lease-interest' && event.amount > 0), 'interest event');
+  assert(events.some((event) => event.type === 'station-liquidation' && event.currency === 'cash'), 'liquidation event');
+  assert(events.every((event) => Number.isFinite(event.at) && event.businessId && event.districtId), 'event fields');
+  assert(events.every((event) => event.outcome), 'event outcome');
+  const html = UI.eventHistoryCard(state, { businessId: 'area1-b1', limit: 40 });
+  assert(html.includes('Bank foreclosure') && html.includes('Station liquidation'), 'event log UI');
+  assert(gameDayOf(state, T0) >= 1, 'game day helper');
+});
+
+check('crisis: UI exposes delinquency, foreclosure, strike, rebuild and event controls', () => {
+  const delinquent = crisisGame();
+  makeDelinquent(delinquent, 3);
+  Crisis.processCrises(delinquent, T0);
+  const screen = UI.businessScreen(delinquent, 'area1-b1');
+  assert(screen.includes('Recover delinquent lease') && screen.includes('Daily interest'), 'delinquency panel');
+  const modal = UI.modalDelinquency(delinquent, 'area1-b1');
+  assert(modal.includes('data-action="recoverLease"') && modal.includes('Foreclosure countdown'), 'delinquency modal');
+  assert(UI.cityPanel(delinquent, { type: 'district', id: 'area1' }).includes('LATE'), 'district list crisis tag');
+
+  const foreclosed = crisisGame();
+  makeDelinquent(foreclosed, 8);
+  Crisis.processCrises(foreclosed, T0);
+  const bank = UI.modalForeclosure(foreclosed, 'area1-b1');
+  assert(bank.includes('Recover from bank') || bank.includes('data-action="recoverForeclosure"'), 'foreclosure modal');
+  assert(bank.includes('Bank liquidation report'), 'liquidation report');
+  assert(UI.businessScreen(foreclosed, 'area1-b1').includes('Foreclosed by the bank'), 'foreclosure screen');
+
+  const strike = crisisGame();
+  scheduleStrike(strike);
+  Crisis.processCrises(strike, T0);
+  const strikeModal = UI.modalStrike(strike, 'area1-b1');
+  assert(strikeModal.includes('data-action="settleStrike"') && strikeModal.includes('Escalation'), 'strike modal');
+  assert(UI.businessScreen(strike, 'area1-b1').includes('Workers on strike'), 'strike card');
+
+  const destroyed = crisisGame();
+  scheduleStrike(destroyed);
+  Crisis.processCrises(destroyed, T0);
+  Crisis.processCrises(destroyed, T0 + 7 * DAY);
+  const rebuild = UI.modalRebuild(destroyed, 'area1-b1');
+  assert(rebuild.includes('data-action="rebuildBusiness"') && rebuild.includes('Shortage'), 'rebuild modal');
+  assert(UI.businessScreen(destroyed, 'area1-b1').includes('Ruined building'), 'destroyed screen');
+});
+
+check('crisis: offline strike days escalate and rebel once', () => {
+  const state = crisisGame();
+  const business = state.businesses['area1-b1'];
+  business.owned = true;
+  business.lease = null;
+  scheduleStrike(state);
+  Crisis.processCrises(state, T0);
+  const report = applyOfflineIncome(state, 7 * DAY, T0 + 7 * DAY);
+  assert(business.destruction.status === 'destroyed', 'offline rebellion');
+  assert(business.strike.status === 'rebellion', 'strike rebellion state');
+  assert(report.crisisEvents.some((event) => event.type === 'worker-rebellion'), 'offline rebellion event');
+  const history = state.crisis.history.length;
+  Crisis.processCrises(state, T0 + 8 * DAY);
+  assert(state.stats.rebellions === 1 && state.crisis.history.length === history, 'no duplicate offline rebellion');
+});
+
+check('crisis: a scheduled strike missed during offline time rebels when overdue', () => {
+  const state = crisisGame();
+  state.crisis.nextStrike = { at: T0 - 10 * DAY, businessId: 'area1-b1' };
+  state.crisis.processedAt = T0 - 10 * DAY;
+  Crisis.processCrises(state, T0);
+  const business = state.businesses['area1-b1'];
+  assert(business.strike.status === 'rebellion', business.strike.status);
+  assert(business.destruction.status === 'destroyed', 'destroyed after overdue strike');
+});
+
+check('crisis: strike scheduling respects configured frequency bounds', () => {
+  const state = crisisGame();
+  Crisis.processCrises(state, T0);
+  const first = state.crisis.nextStrike;
+  assert(first && first.at >= T0 + STRIKE.firstMinDays * DAY && first.at <= T0 + STRIKE.firstMaxDays * DAY + 1, 'first strike window');
+  scheduleStrike(state);
+  Crisis.processCrises(state, T0);
+  Crisis.settleStrike(state, 'area1-b1', T0);
+  const next = state.crisis.nextStrike;
+  assert(next && next.at >= T0 + STRIKE.minDaysBetween * DAY && next.at <= T0 + STRIKE.maxDaysBetween * DAY + 1, 'resolved strike window');
+});
+
+check('crisis: legacy saves migrate crisis fields and original lease amounts', () => {
+  const legacy = freshGame();
+  Biz.openBusiness(legacy, 'area1-b1', T0);
+  delete legacy.crisis;
+  delete legacy.businesses['area1-b1'].leaseCrisis;
+  delete legacy.businesses['area1-b1'].strike;
+  delete legacy.businesses['area1-b1'].destruction;
+  delete legacy.businesses['area1-b1'].lease.originalAmount;
+  const normalized = normalizeState(JSON.parse(JSON.stringify(legacy)));
+  assert(normalized.crisis && normalized.crisis.history.length === 0, 'global crisis defaults');
+  const business = normalized.businesses['area1-b1'];
+  assert(business.leaseCrisis.status === 'none' && business.strike.status === 'none' && business.destruction.status === 'none', 'business crisis defaults');
+  assert(business.lease.originalAmount === business.lease.amount, 'original lease fallback');
+  assert(normalized.businesses['area1-b2'].unlocked === false, 'unrelated progress preserved');
+});
+
+check('crisis: a struck business leaves district income and other operations intact', () => {
+  const state = crisisGame();
+  Biz.openBusiness(state, 'area1-b2', T0);
+  for (let index = 0; index < 5; index += 1) Biz.buyStation(state, 'area1-b2', index, T0);
+  scheduleStrike(state);
+  Crisis.processCrises(state, T0);
+  const struck = state.businesses['area1-b1'];
+  const other = state.businesses['area1-b2'];
+  assert(Biz.businessSnapshot(state, 'area1-b1').operational === false, 'struck not operational');
+  assert(Biz.businessSnapshot(state, 'area1-b2').operational === true, 'other operational');
+  assert(near(Biz.incomeForCurrency(state, 'cash', T0), Biz.incomeOf(state, other, T0)), 'district income excludes strike');
+  Crisis.settleStrike(state, 'area1-b1', T0);
+  assert(Biz.businessSnapshot(state, 'area1-b1').operational === true, 'operations restored after settlement');
+});
+
+/* ----------------------------------------------------- world / prestige */
+
+function worldGame(now = T0) {
+  const state = createInitialState(now);
+  World.ensureWorld(state, now);
+  addMoney(state, 'cash', 1_000_000);
+  addMoney(state, 'gems', 1_000);
+  return state;
+}
+
+function setPrestige(state, level, now = T0) {
+  state.world.prestigeLevel = level;
+  World.ensureWorld(state, now);
+  Bunkers.syncBunkerUnlocks(state, now);
+}
+
+check('world: exactly 25 configured cities and 25 distinct local currencies', () => {
+  assert(CITIES.length === 25, `cities ${CITIES.length}`);
+  const currencies = new Set(CITIES.map((city) => city.currency));
+  assert(currencies.size === 25, `currencies ${currencies.size}`);
+  for (const city of CITIES) assert(CURRENCIES[city.currency], `missing currency ${city.currency}`);
+  assert(CITIES[0].name === "Founder's Row" && CITIES[24].name === "Empire's Edge", 'ordered city names');
+});
+
+check('world: only the first city is available before prestige', () => {
+  const state = worldGame();
+  assert(state.world.cities['founders-row'].unlocked, 'start city unlocked');
+  assert(!state.world.cities.copperfield.unlocked, 'second city locked');
+  assert(World.cityOverview(state, 'copperfield').requirement === 2, 'city 2 requires prestige 2');
+  const failed = World.switchCity(state, 'copperfield');
+  assert(!failed.ok && failed.reason === 'city-locked', 'locked city cannot be entered');
+});
+
+check('world: city switching preserves independent businesses, workers and wallets', () => {
+  const state = worldGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  const cash = balanceOf(state, 'cash');
+  setPrestige(state, 2);
+  assert(World.switchCity(state, 'copperfield', T0).ok, 'unlocked city enters');
+  assert(state.cityCurrency === 'copper', 'local currency active');
+  assert(!state.businesses['area1-b1'].unlocked, 'new city is fresh');
+  addMoney(state, 'copper', 50_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  const copper = balanceOf(state, 'copper');
+  assert(World.switchCity(state, 'founders-row', T0).ok, 'return to first city');
+  assert(state.cityCurrency === 'cash', 'cash active again');
+  assert(Biz.businessSnapshot(state, 'area1-b1').stationsBuilt === 1, 'first city stations preserved');
+  assert(balanceOf(state, 'cash') === cash, 'first city wallet preserved');
+  assert(World.switchCity(state, 'copperfield', T0).ok, 'second city still available');
+  assert(Biz.businessSnapshot(state, 'area1-b1').unlocked, 'second city business preserved');
+  assert(balanceOf(state, 'copper') === copper, 'second city wallet preserved');
+});
+
+function inactiveCityGame() {
+  const state = worldGame();
+  setPrestige(state, 2);
+  assert(World.switchCity(state, 'copperfield', T0).ok, 'enter second city');
+  Biz.openBusiness(state, 'area1-b1', T0);
+  addMoney(state, 'copper', 20_000);
+  for (let index = 0; index < 4; index += 1) {
+    assert(Biz.buyStation(state, 'area1-b1', index, T0).ok, `station ${index + 1}`);
+  }
+  const rate = Biz.incomeForCurrency(state, 'copper', T0);
+  assert(rate > 0, 'second city has local income');
+  assert(World.switchCity(state, 'founders-row', T0 + 1000).ok, 'leave second city');
+  const before = state.world.cities.copperfield.snapshot.wallets.copper.balance;
+  return { state, rate, before };
+}
+
+check('world: inactive cities earn bounded offline income while elsewhere', () => {
+  const { state, rate, before } = inactiveCityGame();
+  const activeCash = balanceOf(state, 'cash');
+  const now = T0 + 1000 + GAME.inactiveCapMs * 4;
+  const report = accrueInactiveCities(state, now, { force: true });
+  assert(balanceOf(state, 'cash') === activeCash, 'active city wallet is not touched');
+  assert(report.total > 0, 'inactive catch-up paid');
+  const after = state.world.cities.copperfield.snapshot.wallets.copper.balance;
+  assert(after > before, `copper went ${before} -> ${after}`);
+  const expected = Math.floor(rate * (GAME.inactiveCapMs / 1000) * GAME.inactiveEfficiency);
+  assert(after - before <= expected + 1, `bounded by ${expected}, got ${after - before}`);
+  assert(state.world.cities.copperfield.summary?.byCurrency?.copper > 0, 'world summary updated');
+  const away = state.world.cities.copperfield.away;
+  assert(away && away.currency === 'copper' && away.amount === after - before, `away indicator ${away?.amount}`);
+  assert(away.total >= away.amount && away.since === T0 + 1000, 'away totals and start time');
+  const cardHtml = UIWorld.worldScreen(state, now);
+  assert(cardHtml.includes('world-city-away') && cardHtml.includes('away'), 'city card exposes away earnings');
+
+  const again = accrueInactiveCities(state, now, { force: true });
+  assert(again.total === 0, 'same timestamp cannot pay twice');
+  assert(state.world.cities.copperfield.snapshot.wallets.copper.balance === after, 'wallet unchanged on repeat');
+});
+
+check('world: the online tick advances inactive cities', () => {
+  const { state } = inactiveCityGame();
+  const before = state.world.cities.copperfield.snapshot.wallets.copper.balance;
+  state.world.inactiveTickAt = 0;
+  const report = tick(state, 10_000, T0 + 1000 + 10_000);
+  assert(report.inactive && report.inactive.total > 0, 'tick reports inactive earnings');
+  assert(state.world.cities.copperfield.snapshot.wallets.copper.balance > before, 'inactive wallet advanced');
+});
+
+check('world: switching into an inactive city pays its idle catch-up', () => {
+  const { state, before } = inactiveCityGame();
+  const now = T0 + 1000 + GAME.inactiveCapMs * 2;
+  const result = World.switchCity(state, 'copperfield', now);
+  assert(result.ok, 'city entered');
+  assert(balanceOf(state, 'copper') > before, 'arriving wallet includes idle income');
+  assert(state.world.cities.copperfield.summary?.byCurrency?.copper > 0, 'arriving summary current');
+  assert(state.world.cities.copperfield.away === null, 'entering clears the away indicator');
+});
+
+check('world: inactive idle catch-up is persisted without double payment', () => {
+  const { state } = inactiveCityGame();
+  const now = T0 + 1000 + GAME.inactiveCapMs;
+  accrueInactiveCities(state, now, { force: true });
+  const before = state.world.cities.copperfield.snapshot.wallets.copper.balance;
+  const awayBefore = state.world.cities.copperfield.away?.amount;
+  saveState(state, now);
+  const loaded = loadState().state;
+  assert(loaded.world.cities.copperfield.snapshot.wallets.copper.balance === before, 'snapshot wallet persisted');
+  assert(loaded.world.cities.copperfield.away?.amount === awayBefore, 'away indicator persisted');
+  const again = accrueInactiveCities(loaded, now, { force: true });
+  assert(again.total === 0, 'reload cannot reclaim the same window');
+});
+
+check('world: every city has a specialization that boosts its own district only', () => {
+  const state = worldGame();
+  assert(CITIES.every((city) => city.specialization?.name && city.specialization.incomeBonus > 0), 'all 25 cities specialized');
+  const matching = state.businesses['area1-b1'];
+  const other = state.businesses['area2-b1'];
+  assert(Biz.cityIncomeFactor(state, matching) > 1, 'matching district gets a bonus');
+  assert(Biz.cityIncomeFactor(state, other) === 1, 'other districts do not');
+});
+
+check('world: trade routes connect cities, cost once and boost both ends', () => {
+  const state = worldGame();
+  addMoney(state, 'cash', 100_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  const business = state.businesses['area1-b1'];
+  const before = Trade.tradeMultiplier(state, 'copperfield');
+  setPrestige(state, 2);
+  assert(World.switchCity(state, 'copperfield', T0).ok, 'enter route city');
+  addMoney(state, 'copper', 100_000);
+  assert(Trade.canCreateTradeRoute(state, 'founders-row').ok, 'route is available');
+  const cost = Trade.tradeRouteCost(state, 'founders-row');
+  const cash = balanceOf(state, 'copper');
+  const route = Trade.createTradeRoute(state, 'founders-row', T0 + 500);
+  assert(route.ok && route.cost === cost, `route ${route.reason ?? ''}`);
+  assert(balanceOf(state, 'copper') === cash - cost, 'route costs are paid exactly once');
+  assert(Trade.tradeRoutes(state).length === 1, 'route is stored on world meta');
+  assert(Trade.tradeMultiplier(state, 'copperfield') > before, 'origin endpoint is boosted');
+  assert(World.switchCity(state, 'founders-row', T0 + 600).ok, 'return to origin');
+  assert(Trade.tradeMultiplier(state, 'founders-row') > 1, 'other endpoint is boosted');
+  assert(!Trade.createTradeRoute(state, 'copperfield', T0 + 700).ok, 'duplicate route is refused');
+});
+
+check('world: managers are city-local, improve idle policy and take upkeep', () => {
+  const state = worldGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  assert(Biz.buyStation(state, 'area1-b1', 0, T0).ok, 'station built');
+  const summary = Managers.managerSummary(state, 'founders-row');
+  assert(summary && summary.canHire && summary.nextTier === 1, 'caretaker is available');
+  const beforeCash = balanceOf(state, 'cash');
+  const hired = Managers.hireManager(state, 'founders-row', T0);
+  assert(hired.ok && hired.tier === 1, `hire ${hired.reason ?? ''}`);
+  assert(balanceOf(state, 'cash') === beforeCash - summary.cost, 'manager is paid for once');
+  assert(Managers.managerOf(state, 'founders-row').efficiencyBonus > 0, 'manager has idle bonus');
+  addMoney(state, 'cash', 100_000);
+  assert(Managers.hireManager(state, 'founders-row', T0 + 1).ok, 'upgrade to director');
+  assert(Managers.managerOf(state, 'founders-row').tier === 2, 'director on the map record');
+  assert(!Managers.hireManager(state, 'founders-row', T0 + 2).ok, 'max tier refuses another upgrade');
+
+  setPrestige(state, 2);
+  assert(World.switchCity(state, 'copperfield', T0 + 1000).ok, 'enter unmanaged city');
+  Biz.openBusiness(state, 'area1-b1', T0 + 1000);
+  addMoney(state, 'copper', 50_000);
+  for (let index = 0; index < 4; index += 1) assert(Biz.buyStation(state, 'area1-b1', index, T0 + 1000).ok, `station ${index + 1}`);
+  assert(World.switchCity(state, 'founders-row', T0 + 2000).ok, 'leave city');
+  const snapshotBefore = state.world.cities.copperfield.snapshot.wallets.copper.balance;
+  const now = T0 + 2000 + GAME.inactiveCapMs + 5 * 60 * 1000;
+  const report = accrueInactiveCities(state, now, { force: true });
+  const snapshotAfter = state.world.cities.copperfield.snapshot.wallets.copper.balance;
+  assert(report.total > 0 && snapshotAfter > snapshotBefore, 'managed idle city still earns');
+  const away = state.world.cities.copperfield.away;
+  assert(away.ledger.length === 1 && away.ledger[0].managerTier === 0, 'unmanaged ledger entry');
+  assert(away.ledger[0].upkeep === 0, 'no manager means no upkeep');
+
+  const foundersBefore = state.world.cities['founders-row'].snapshot.wallets.cash.balance;
+  const foundersNow = now + 5 * 60 * 1000;
+  assert(World.switchCity(state, 'copperfield', now).ok, 'back to copperfield');
+  const foundersReport = accrueInactiveCities(state, foundersNow, { force: true, cityId: 'founders-row' });
+  const foundersAfter = state.world.cities['founders-row'].snapshot.wallets.cash.balance;
+  assert(foundersReport.total > 0 && foundersAfter > foundersBefore, 'manager city earns while away');
+  const foundersAway = state.world.cities['founders-row'].away;
+  assert(foundersAway.ledger.at(-1).managerTier === 2, 'director is recorded');
+  assert(foundersAway.ledger.at(-1).upkeep > 0, 'manager upkeep is withheld');
+  assert(foundersAway.ledger.at(-1).gross > foundersAway.ledger.at(-1).total, 'net is below gross');
+});
+
+check('world: a director resolves affordable strikes while the city is inactive', () => {
+  const state = worldGame();
+  setPrestige(state, 2);
+  assert(World.switchCity(state, 'copperfield', T0).ok, 'enter city');
+  addMoney(state, 'copper', 100_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 5; index += 1) assert(Biz.buyStation(state, 'area1-b1', index, T0).ok, `station ${index + 1}`);
+  state.workers.w1 = { id: 'w1', name: 'Ava', rarity: 'common', role: 'Barista', level: 1, portrait: 'A', assignedTo: 'area1-b1', slot: 0 };
+  state.workerOrder = ['w1'];
+  state.businesses['area1-b1'].assignments[0] = 'w1';
+  assert(Managers.hireManager(state, 'copperfield', T0).ok, 'caretaker');
+  assert(Managers.hireManager(state, 'copperfield', T0 + 1).ok, 'director');
+  state.crisis.nextStrike = { at: T0 + 1000, businessId: 'area1-b1' };
+  state.crisis.processedAt = T0 + 1000;
+  Crisis.processCrises(state, T0 + 1000);
+  assert(state.businesses['area1-b1'].strike.status === 'active', 'strike starts before leaving');
+  assert(World.switchCity(state, 'founders-row', T0 + 2000).ok, 'leave struck city');
+  const report = accrueInactiveCities(state, T0 + 2000 + 2 * 60 * 1000, { force: true, cityId: 'copperfield' });
+  const away = state.world.cities.copperfield.away;
+  assert(report.total > 0, 'director restores idle production');
+  assert(away.ledger.at(-1).managerActions.some((action) => action.type === 'strike-settled'), 'manager action recorded');
+  assert(state.world.cities.copperfield.snapshot.businesses['area1-b1'].strike.status === 'settled', 'strike settled');
+});
+
+check('world: attention, filters and onboarding summarize inactive activity', () => {
+  const state = worldGame();
+  setPrestige(state, 2);
+  addMoney(state, 'cash', 100_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  assert(Managers.hireManager(state, 'founders-row', T0).ok, 'hire a manager');
+  assert(Managers.hireManager(state, 'founders-row', T0 + 1).ok, 'upgrade to director');
+  assert(World.switchCity(state, 'copperfield', T0 + 1000).ok, 'leave an earning city');
+  Biz.openBusiness(state, 'area1-b1', T0 + 1000);
+  Biz.buyStation(state, 'area1-b1', 0, T0 + 1000);
+  World.switchCity(state, 'founders-row', T0 + 2000);
+  const now = T0 + 2000 + 5 * 60 * 1000;
+  accrueInactiveCities(state, now, { force: true });
+  const attention = World.cityAttention(state, 'copperfield');
+  assert(attention.away > 0 && attention.label === 'Away', 'away attention row');
+  const summary = World.worldAttention(state);
+  assert(summary.awayCities >= 1 && summary.managed >= 1, 'summary aggregates attention');
+  const awayOnly = UIWorld.worldScreen(state, now, { filter: 'away' });
+  assert(awayOnly.includes('world-filter-chip') && awayOnly.includes('Copperfield') && !awayOnly.includes(">Founder's Row"), 'filter shows only away cities');
+  const managedOnly = UIWorld.worldScreen(state, now, { filter: 'managed' });
+  assert(managedOnly.includes('Founder') && managedOnly.includes('City Director'), 'manager filter and chip');
+  assert(UIWorld.worldScreen(state, now).includes('data-action="dismissIdleHint"'), 'one-time onboarding hint');
+  state.settings.idleHintSeen = true;
+  assert(!UIWorld.worldScreen(state, now).includes('dismissIdleHint'), 'dismissed hint stays quiet');
+  const report = UIWorld.modalIdleReport(state);
+  assert(report.includes('Empire Idle Report') && report.includes('Uncollected') && report.includes('upkeep'), 'idle report ledger');
+  const managerModal = UIWorld.modalCityManage(state, 'founders-row');
+  assert(managerModal.includes('City Director') && (managerModal.includes('data-action="hireManager"') || managerModal.includes('highest manager tier')), 'manager modal');
+  const tradeModal = UIWorld.modalTradeRoutes(state);
+  assert(tradeModal.includes('Trade Network') && tradeModal.includes('data-action="createTradeRoute"'), 'trade modal');
+});
+
+check('world: managers and trade routes survive save/load', () => {
+  const state = worldGame();
+  addMoney(state, 'cash', 100_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  assert(Managers.hireManager(state, 'founders-row', T0).ok, 'hire before save');
+  setPrestige(state, 2);
+  assert(World.switchCity(state, 'copperfield', T0 + 1000).ok, 'enter route city');
+  addMoney(state, 'copper', 100_000);
+  assert(Trade.createTradeRoute(state, 'founders-row', T0 + 2000).ok, 'route before save');
+  saveState(state, T0 + 3000);
+  const loaded = loadState();
+  assert(loaded, 'save loads');
+  assert(loaded.state.world.cities['founders-row'].manager.tier === 1, 'manager survives');
+  assert(Trade.tradeRoutes(loaded.state).length === 1, 'trade route survives');
+  assert(loaded.state.world.trade.routes[0].from === 'copperfield', 'route endpoints survive');
+});
+
+check('world: city unlocks are permanent across a prestige reset', () => {
+  const state = worldGame();
+  setPrestige(state, 2);
+  assert(state.world.cities.copperfield.unlocked, 'city 2 unlocked');
+  state.world.runEarned = prestigeRequirement(3);
+  const result = World.prestigeReset(state, T0);
+  assert(result.ok && result.level === 3, 'prestige succeeded');
+  assert(state.world.cities.copperfield.unlocked, 'city unlock survives reset');
+  assert(state.world.cities.riverton.unlocked, 'newly eligible city unlocked');
+  assert(state.world.cities.ironhaven.unlocked === false, 'future city still locked');
+});
+
+check('prestige: eligibility requires run earnings and is blocked otherwise', () => {
+  const state = worldGame();
+  state.world.runEarned = prestigeRequirement(1) - 1;
+  assert(!prestigeInfo(state).eligible, 'not eligible below requirement');
+  assert(!World.prestigeReset(state, T0).ok, 'reset refused');
+  assert(state.world.prestigeLevel === 0, 'level unchanged');
+  state.world.runEarned = prestigeRequirement(1);
+  assert(prestigeInfo(state).eligible, 'eligible at requirement');
+});
+
+check('prestige: reset wipes city gameplay but preserves meta, Gems and settings', () => {
+  const state = worldGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  state.settings.sound = false;
+  const gems = balanceOf(state, 'gems');
+  state.world.runEarned = prestigeRequirement(1);
+  const result = World.prestigeReset(state, T0);
+  assert(result.ok && result.level === 1, 'prestige applied');
+  assert(state.businesses['area1-b1'].unlocked === false, 'business progress reset');
+  assert(state.businesses['area1-b1'].stations[0].units === 0, 'stations reset');
+  assert(balanceOf(state, 'cash') === CITY_BY_ID['founders-row'].seed, 'city wallet reset to seed');
+  assert(balanceOf(state, 'gems') === gems, 'Gems preserved');
+  assert(state.settings.sound === false, 'settings preserved');
+  assert(state.world.prestigeHistory.length === 1, 'prestige history recorded');
+  assert(state.world.cities['founders-row'].unlocked, 'city unlock preserved');
+});
+
+check('prestige: exponential multiplier applies exactly once to income', () => {
+  const state = worldGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  const base = Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0);
+  setPrestige(state, 5);
+  const boosted = Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0);
+  assert(near(boosted / base, Math.pow(PRESTIGE.multiplierBase, 5), 1e-9), `multiplier ${boosted / base}`);
+  assert(near(boosted, base * prestigeMultiplier(5), 1e-9), 'single prestige factor');
+});
+
+check('prestige: high levels stay finite and formatted', () => {
+  const state = worldGame();
+  setPrestige(state, 25);
+  const info = prestigeInfo(state);
+  assert(Number.isFinite(info.multiplier) && info.multiplier > 1, 'finite multiplier');
+  assert(info.maxed && info.level === 25, 'max level');
+  assert(Number.isFinite(Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0)), 'finite income');
+});
+
+check('prestige: all 25 cities unlock at prestige 25 and stay unlocked', () => {
+  const state = worldGame();
+  setPrestige(state, 24);
+  state.world.runEarned = prestigeRequirement(25);
+  const result = World.prestigeReset(state, T0);
+  assert(result.ok && result.level === 25, 'max prestige');
+  assert(World.CITIES.every((city) => state.world.cities[city.id].unlocked), 'all cities unlocked');
+  assert(state.bunkers.alpha.unlocked && state.bunkers.omega.unlocked, 'both bunkers revealed');
+});
+
+/* ----------------------------------------------------------- bunkers */
+
+function bunkerGame(level = 15, now = T0) {
+  const state = worldGame(now);
+  setPrestige(state, level, now);
+  return state;
+}
+
+check('bunkers: hidden before prestige gates and revealed permanently', () => {
+  const hidden = bunkerGame(14);
+  assert(Bunkers.bunkerInfo(hidden, 'alpha', T0).hidden, 'alpha hidden below 15');
+  assert(Bunkers.bunkerInfo(hidden, 'omega', T0).hidden, 'omega hidden below 25');
+  const alpha = bunkerGame(15);
+  assert(!Bunkers.bunkerInfo(alpha, 'alpha', T0).hidden, 'alpha revealed at 15');
+  assert(Bunkers.bunkerInfo(alpha, 'omega', T0).hidden, 'omega still hidden');
+  state: {
+    const state = bunkerGame(25);
+    assert(!Bunkers.bunkerInfo(state, 'omega', T0).hidden, 'omega revealed at 25');
+    assert(Bunkers.bunkerInfo(state, 'alpha', T0).unlocked, 'alpha remains unlocked');
+  }
+});
+
+check('bunkers: entry starts a 15-building two-month challenge', () => {
+  const state = bunkerGame(15);
+  const result = Bunkers.startBunker(state, 'alpha', T0);
+  const info = Bunkers.bunkerInfo(state, 'alpha', T0);
+  assert(result.ok && result.started, 'challenge started');
+  assert(info.bunker.buildings.length === 15, '15 fixed buildings');
+  assert(info.remainingMs === BUNKER_CHALLENGE_MS, 'two-month timer');
+  assert(info.status === 'active', 'active status');
+  assert(info.balance > 0, 'starting challenge credits');
+});
+
+check('bunkers: purchases and max upgrades complete all 15 buildings and grant rewards', () => {
+  const state = bunkerGame(15);
+  Bunkers.startBunker(state, 'alpha', T0);
+  state.bunkers.alpha.balance = 1e12;
+  for (const building of BUNKERS.alpha.buildings) {
+    for (let level = 0; level < building.maxLevel; level += 1) {
+      const result = Bunkers.buyBunkerBuilding(state, 'alpha', building.id, T0);
+      assert(result.ok, `${building.id} level ${level + 1}`);
+    }
+  }
+  const info = Bunkers.bunkerInfo(state, 'alpha', T0);
+  assert(info.status === 'completed', 'completed after all max levels');
+  assert(info.progress.done === 15 && info.progress.allComplete, '15/15 complete');
+  assert(state.bunkers.alpha.reward.entitlement, 'recurring entitlement unlocked');
+  assert(balanceOf(state, 'gems') >= 1_250, 'completion Gems granted');
+  assert(state.bunkers.alpha.bannerSeen === false, 'success banner pending');
+});
+
+check('bunkers: Omega is a second fully playable 15-building challenge', () => {
+  const state = bunkerGame(25);
+  assert(BUNKERS.omega.buildings.length === 15, 'omega has exactly 15 fixed buildings');
+  assert(Bunkers.startBunker(state, 'omega', T0).ok, 'omega challenge starts');
+  state.bunkers.omega.balance = 1e12;
+  for (const building of BUNKERS.omega.buildings) {
+    for (let level = 0; level < building.maxLevel; level += 1) {
+      const result = Bunkers.buyBunkerBuilding(state, 'omega', building.id, T0);
+      assert(result.ok, `${building.id} level ${level + 1}`);
+    }
+  }
+  const info = Bunkers.bunkerInfo(state, 'omega', T0);
+  assert(info.status === 'completed', 'omega completes at 15/15');
+  assert(info.progress.done === 15, 'omega counts all 15 buildings');
+  assert(state.bunkers.omega.reward.gems === 400, 'omega grants its 400 Gem reward');
+});
+
+check('bunkers: recurring Gem claim has a single 24-hour cooldown', () => {
+  const state = bunkerGame(15);
+  Bunkers.startBunker(state, 'alpha', T0);
+  state.bunkers.alpha.balance = 1e12;
+  for (const building of BUNKERS.alpha.buildings) {
+    for (let level = 0; level < building.maxLevel; level += 1) Bunkers.buyBunkerBuilding(state, 'alpha', building.id, T0);
+  }
+  const before = balanceOf(state, 'gems');
+  assert(!Bunkers.claimBunkerGems(state, 'alpha', T0).ok, 'cannot claim twice immediately');
+  const claimed = Bunkers.claimBunkerGems(state, 'alpha', T0 + 24 * 60 * 60 * 1000);
+  assert(claimed.ok && claimed.gems === BUNKERS.alpha.rewardGems, 'day-later claim');
+  assert(balanceOf(state, 'gems') === before + BUNKERS.alpha.rewardGems, 'one Gem payout');
+  assert(!Bunkers.claimBunkerGems(state, 'alpha', T0 + 24 * 60 * 60 * 1000).ok, 'duplicate claim refused');
+});
+
+check('bunkers: failure at the deadline resets the challenge and starts a 24h cooldown', () => {
+  const state = bunkerGame(15);
+  Bunkers.startBunker(state, 'alpha', T0);
+  Bunkers.buyBunkerBuilding(state, 'alpha', 'alpha-b1', T0);
+  Bunkers.buyBunkerUpgrade(state, 'alpha', 'alpha-cash-flow', T0);
+  const shopLevel = state.bunkers.alpha.shop['alpha-cash-flow'];
+  const end = T0 + BUNKER_CHALLENGE_MS + 1;
+  const report = Bunkers.processBunkers(state, end);
+  assert(report.events.some((event) => event.type === 'bunker-failed'), 'failure event');
+  assert(state.bunkers.alpha.status === 'failed', 'failed status');
+  assert(state.bunkers.alpha.cooldownEndsAt - end === BUNKER_COOLDOWN_MS, '24h cooldown');
+  assert(state.bunkers.alpha.buildings.every((building) => !building.owned), 'buildings reset');
+  assert(state.bunkers.alpha.shop['alpha-cash-flow'] === shopLevel, 'shop upgrade preserved');
+  assert(state.bunkers.omega.status !== 'failed', 'other bunker unaffected');
+  assert(!Bunkers.startBunker(state, 'alpha', end).ok, 'retry blocked during cooldown');
+  assert(Bunkers.startBunker(state, 'alpha', end + BUNKER_COOLDOWN_MS + 1).ok, 'retry after cooldown');
+});
+
+check('bunkers: hidden shop upgrades are permanent and increase currency generation', () => {
+  const state = bunkerGame(15);
+  Bunkers.startBunker(state, 'alpha', T0);
+  state.bunkers.alpha.balance = 100_000;
+  const before = Bunkers.bunkerCurrencyMultiplier(state, 'cash');
+  const result = Bunkers.buyBunkerUpgrade(state, 'alpha', 'alpha-cash-flow', T0);
+  assert(result.ok, 'shop purchase');
+  assert(Bunkers.bunkerCurrencyMultiplier(state, 'cash') > before, 'cash boost applied');
+  const saved = state.bunkers.alpha.shop['alpha-cash-flow'];
+  state.world.runEarned = prestigeRequirement(state.world.prestigeLevel + 1);
+  assert(World.prestigeReset(state, T0).ok, 'prestige after shop purchase');
+  assert(state.bunkers.alpha.shop['alpha-cash-flow'] === saved, 'shop survives prestige');
+});
+
+check('bunkers: challenge timer persists city changes and save/load', () => {
+  const state = bunkerGame(15);
+  Bunkers.startBunker(state, 'alpha', T0);
+  const end = state.bunkers.alpha.challengeEndsAt;
+  setPrestige(state, 15);
+  state.world.cities.copperfield.unlocked = true;
+  World.switchCity(state, 'copperfield', T0 + 1000);
+  assert(state.bunkers.alpha.challengeEndsAt === end, 'timer survives city switch');
+  saveState(state, T0 + 2000);
+  const loaded = loadState();
+  assert(loaded && loaded.state.bunkers.alpha.challengeEndsAt === end, 'timer survives save/load');
+  assert(loaded.state.world.activeCityId === 'copperfield', 'active city survives save/load');
+  assert(loaded.state.world.cities['founders-row'].snapshot, 'other city snapshot survives');
+});
+
+check('world: prestige and bunker UI expose the required controls', () => {
+  const state = bunkerGame(25);
+  Bunkers.startBunker(state, 'alpha', T0);
+  const worldHtml = UIWorld.worldScreen(state, T0);
+  assert(worldHtml.includes('World Map') && worldHtml.includes('Emberfall') && worldHtml.includes('Crisis Bunkers'), 'world map content');
+  assert(worldHtml.includes('data-action="openPrestige"'), 'prestige control');
+  const bunkerHtml = UIWorld.bunkerScreen(state, 'alpha', T0);
+  assert(bunkerHtml.includes('15-Building') && bunkerHtml.includes('Stabilization Credits'), 'bunker challenge UI');
+  assert(bunkerHtml.includes('data-action="buyBunkerBuilding"') && bunkerHtml.includes('data-action="buyBunkerUpgrade"'), 'bunker shop controls');
+  assert(UIWorld.modalPrestige(state).includes('Confirm Prestige'), 'prestige confirmation');
+});
+
+/* ------------------------------------------------ incident support */
+
+check('events: repair bills scale with the city number', () => {
+  const original = Math.random;
+  Math.random = () => 0.5;
+  let early;
+  let late;
+  try {
+    const earlyState = incidentGame();
+    Crisis.scheduleWeather(earlyState, T0);
+    Crisis.processIdleEvents(earlyState, T0);
+    early = earlyState.businesses['area1-b1'].damage;
+
+    const lateState = incidentGame();
+    lateState.world.activeCityId = 'silvercrest';
+    Crisis.scheduleWeather(lateState, T0);
+    Crisis.processIdleEvents(lateState, T0);
+    late = lateState.businesses['area1-b1'].damage;
+  } finally {
+    Math.random = original;
+  }
+  assert(early.repairCost > 0 && late.repairCost > early.repairCost, `late ${late.repairCost} vs early ${early.repairCost}`);
+  assert(late.penalty > 0 && late.penalty <= 1, 'penalty stays a ratio');
+});
+
+check('events: busiest Kaiju target the top earners', () => {
+  const state = incidentGame();
+  const ids = ['area1-b1', 'area1-b2', 'area1-b3'];
+  for (const id of ids) {
+    Biz.openBusiness(state, id, T0);
+    for (let index = 0; index < 5; index += 1) Biz.buyStation(state, id, index, T0);
+  }
+  const income = Object.fromEntries(ids.map((id) => [id, Biz.grossIncomeOf(state, state.businesses[id], T0)]));
+  const ranked = [...ids].sort((a, b) => income[b] - income[a]);
+  const original = Math.random;
+  Math.random = () => 0.1;
+  try {
+    Crisis.scheduleKaiju(state, T0);
+    Crisis.processIdleEvents(state, T0);
+  } finally {
+    Math.random = original;
+  }
+  assert(state.crisis.idle.kaiju?.monsterId === 'titanoth', 'Titanoth led the attack');
+  const damaged = Object.values(state.businesses).filter((business) => business.damage?.status === 'damaged');
+  assert(damaged.length === 2, `two businesses hit, got ${damaged.length}`);
+  const topTwo = new Set(ranked.slice(0, 2));
+  assert(damaged.every((business) => topTwo.has(business.id)), 'only the busiest are hit');
+  const attack = state.crisis.history.find((event) => event.type === 'kaiju-attack');
+  assert(attack?.incidentId === state.crisis.idle.kaiju?.id, 'attack rows carry their incident id');
+  assert(!state.businesses[ranked[ranked.length - 1]].damage || state.businesses[ranked[ranked.length - 1]].damage.status === 'none', 'the weakest is spared');
+});
+
+check('sirens: subscription is gated, warns and shields a district', () => {
+  const state = incidentGame();
+  assert(!Support.buySirens(state, T0).ok, 'locked before prestige');
+  state.world.prestigeLevel = SIRENS.prestigeRequirement;
+  addMoney(state, 'gems', SIRENS.gems);
+  const gems = balanceOf(state, 'gems');
+  const bought = Support.buySirens(state, T0);
+  assert(bought.ok, bought.reason);
+  assert(balanceOf(state, 'gems') === gems - SIRENS.gems, 'charged once in Gems');
+  assert(Support.sirensQuote(state, T0).active, 'subscription active');
+
+  state.crisis.idle.nextWeatherAt = T0 + 0.5 * DAY;
+  const warning = Support.incomingIncident(state, T0);
+  assert(warning?.kind === 'weather', 'weather warning inside the lead window');
+
+  const quote = Support.reinforcementQuote(state, 'area1', T0);
+  assert(quote.canBuy, 'reinforcement affordable');
+  const cash = balanceOf(state, 'cash');
+  const shield = Support.buyReinforcement(state, 'area1', T0);
+  assert(shield.ok, shield.reason);
+  assert(balanceOf(state, 'cash') === cash - quote.cost, 'paid in the district currency');
+  assert(state.crisis.idle.shields.area1 === 1, 'shield stored');
+
+  Crisis.scheduleWeather(state, T0 + 0.5 * DAY);
+  const events = Crisis.processIdleEvents(state, T0 + 0.5 * DAY);
+  const business = state.businesses['area1-b1'];
+  assert(business.damage.status === 'none', 'the reinforcement absorbed the hit');
+  assert(events.some((event) => event.type === 'incident-sheltered'), 'shelter recorded');
+  assert(!state.crisis.idle.shields.area1, 'shield consumed');
+});
+
+check('insurance: a city policy lowers repair bills and expires', () => {
+  const state = incidentGame();
+  addMoney(state, 'cash', 100_000);
+  Crisis.scheduleWeather(state, T0);
+  Crisis.processIdleEvents(state, T0);
+  const business = state.businesses['area1-b1'];
+  const raw = business.damage.repairCost;
+
+  const cityId = state.world.activeCityId;
+  assert(
+    Support.insurancePremium(state, cityId, 'area2', 'short') === Support.insurancePremium(state, cityId, 'area1', 'short') * 9,
+    'premium scales with the district cost scale',
+  );
+  const quote = Support.insuranceQuote(state, cityId, 'area1', T0);
+  const option = quote.options.find((entry) => entry.tier.id === 'short');
+  assert(option.affordable, 'policy affordable');
+  const cash = balanceOf(state, 'cash');
+  const bought = Support.buyInsurance(state, cityId, 'area1', 'short', T0);
+  assert(bought.ok, bought.reason);
+  assert(balanceOf(state, 'cash') === cash - option.premium, 'premium paid once');
+  assert(Support.insuranceCoverage(state, cityId, 'area2', T0) === 0, 'a policy only covers its own district');
+  const other = Support.insuranceQuote(state, cityId, 'area2', T0);
+  assert(!other.active && other.otherDistrict?.id === 'area1', 'the covered district is named elsewhere');
+
+  const damageQuote = Crisis.damageQuote(state, 'area1-b1', T0);
+  assert(damageQuote.coverage === INSURANCE.tiers[0].coverage, 'coverage applied');
+  assert(damageQuote.payable < raw, 'bill reduced');
+  const before = balanceOf(state, 'cash');
+  const repaired = Crisis.repairDamage(state, 'area1-b1', T0);
+  assert(repaired.ok, repaired.reason);
+  assert(balanceOf(state, 'cash') === before - damageQuote.payable, 'only the covered price is charged');
+  assert(Support.insuranceCoverage(state, cityId, 'area1', T0 + 10 * DAY) === 0, 'policy expires');
+});
+
+check('events: one OS alert per incident, never per ledger row', () => {
+  const stormA = { type: 'weather-damage', incidentId: 'weather-9', id: 'evt-1', message: 'Storm damaged A.', notify: true };
+  const stormB = { type: 'weather-damage', incidentId: 'weather-9', id: 'evt-2', message: 'Storm damaged B.', notify: true };
+  const repair = { type: 'weather-repaired', incidentId: 'weather-9', id: 'evt-3', message: 'Director repaired A.', notify: true };
+  const alerts = incidentAlerts([stormA, stormB, repair]);
+  assert(alerts.length === 1, `one alert per storm, got ${alerts.length}`);
+  assert(alerts[0].events === 2, 'both damaged businesses in one alert');
+  assert(alerts[0].message.includes('2 businesses affected'), alerts[0].message);
+  assert(alerts[0].id === 'weather-9', 'the alert keeps the incident tag');
+  assert(incidentAlerts([repair]).length === 0, 'director repairs are not alerts');
+  assert(incidentAlerts([
+    { ...stormA, incidentId: null, id: 'evt-6' },
+    { ...stormA, incidentId: null, id: 'evt-7' },
+  ]).length === 2, 'old rows without an incident id stay separate');
+  const kaiju = { type: 'kaiju-attack', incidentId: 'kaiju-3', id: 'evt-5', message: 'Kaiju hit B.', notify: true };
+  assert(incidentAlerts([stormA, kaiju]).length === 2, 'two incidents alert separately');
+});
+
+check('events: the City Director repairs affordable damage', () => {
+  assert(managerProfile(2).autoRepairs === true, 'directors repair');
+  assert(managerProfile(1).autoRepairs === false, 'caretakers do not');
+  assert(Managers.managerSummary, 'manager core still loaded');
+  const state = incidentGame();
+  addMoney(state, 'cash', 100_000);
+  Crisis.scheduleWeather(state, T0);
+  Crisis.processIdleEvents(state, T0);
+  const business = state.businesses['area1-b1'];
+  const quote = Crisis.damageQuote(state, 'area1-b1', T0);
+  const cash = balanceOf(state, 'cash');
+  const events = Crisis.autoRepairDamage(state, T0, { limit: 1, markup: 0.15 });
+  assert(events.length === 1 && events[0].type === 'weather-repaired', 'director repair recorded');
+  assert(business.damage.status === 'none', 'business repaired');
+  assert(balanceOf(state, 'cash') === cash - Math.ceil(quote.payable * 1.15), 'markup paid');
+});
+
+check('world: inactive city damage can be repaired from the map', () => {
+  const state = incidentGame();
+  addMoney(state, 'cash', 50_000);
+  Crisis.scheduleWeather(state, T0);
+  Crisis.processIdleEvents(state, T0);
+  assert(state.businesses['area1-b1'].damage.status === 'damaged', 'damaged before leaving');
+
+  setPrestige(state, 2);
+  const switched = World.switchCity(state, 'copperfield', T0);
+  assert(switched.ok, switched.reason);
+  const report = World.cityDamageReport(state, 'founders-row', T0);
+  assert(report && report.rows.length === 1, 'the map lists the damage');
+  assert(report.rows[0].currency === 'cash', 'billed in its original currency');
+
+  const activeCash = balanceOf(state, 'cash');
+  const result = World.repairCityDamage(state, 'founders-row', 'area1-b1', T0);
+  assert(result.ok, result.reason);
+  assert(result.quote.currency === 'cash', 'quote keeps the stored currency');
+  const record = state.world.cities['founders-row'];
+  assert(record.snapshot.businesses['area1-b1'].damage.status === 'none', 'inactive snapshot repaired');
+  assert(balanceOf(state, 'cash') === activeCash, 'active city wallet untouched');
+  assert(World.cityDamageReport(state, 'founders-row', T0).rows.length === 0, 'report cleared');
+});
+
+check('save: Sirens, insurance and reinforcements survive save/load', () => {
+  const state = incidentGame();
+  state.world.prestigeLevel = SIRENS.prestigeRequirement;
+  addMoney(state, 'gems', SIRENS.gems);
+  assert(Support.buySirens(state, T0).ok, 'sirens bought');
+  addMoney(state, 'cash', 100_000);
+  assert(Support.buyInsurance(state, state.world.activeCityId, 'area1', 'short', T0).ok, 'insurance bought');
+  state.crisis.idle.nextWeatherAt = T0 + 0.5 * DAY;
+  assert(Support.buyReinforcement(state, 'area1', T0).ok, 'reinforcement bought');
+
+  saveState(state, T0);
+  const loaded = loadState().state;
+  assert(Support.sirensQuote(loaded, T0).active, 'Sirens persist');
+  assert(Support.insuranceQuote(loaded, loaded.world.activeCityId, 'area1', T0).active, 'insurance persists');
+  assert(loaded.world.cities[loaded.world.activeCityId].insurance.districtId === 'area1', 'insured district persists');
+  assert(loaded.crisis.idle.shields.area1 === 1, 'reinforcement persists');
+});
+
+check('ui: incident desk and storefront expose warnings, cover and repairs', () => {
+  const state = incidentGame();
+  addMoney(state, 'cash', 50_000);
+  Crisis.scheduleWeather(state, T0);
+  Crisis.processIdleEvents(state, T0);
+  const desk = UIWorld.modalIncidentDesk(state, state.world.activeCityId, T0 + 60_000);
+  assert(desk.includes('incident desk'), 'desk title');
+  assert(desk.includes('data-action="repairCityDamage"'), 'repair action');
+  assert(desk.includes('Incident insurance') && desk.includes('Sirens'), 'support sections');
+  assert(desk.includes('% output'), 'damage penalty shown');
+  assert(desk.includes('data-district="area1"') && desk.includes('Downtown'), 'policies are sold per district');
+  assert(['summary', 'damage', 'sirens', 'reinforce', 'insurance'].every((name) => desk.includes(`data-desk-block="${name}"`)), 'the open desk exposes its live blocks');
+  assert(desk.includes('data-desk-row="area1-b1"') && desk.includes('data-desk-id="area1-b1"'), 'damage rows are keyed');
+  assert(desk.includes('data-desk-row="area1"') && desk.includes('data-desk-text="insurance-state"'), 'insurance rows are keyed');
+  assert(UI.settingsScreen(state).includes('OS alerts') && UI.settingsScreen(state).includes('data-action="requestNotifications"'), 'OS alert opt-in is in Settings');
+  const settingsHtml = UI.settingsScreen(state);
+  assert(settingsHtml.includes('id="code-input"') && settingsHtml.includes('data-action="redeemCode"'), 'Codes field is in Settings');
+  assert(!/admin1/i.test(settingsHtml), 'codes are never rendered');
+
+  state.world.prestigeLevel = SIRENS.prestigeRequirement;
+  addMoney(state, 'gems', SIRENS.gems);
+  assert(Support.buySirens(state, T0 + 60_000).ok, 'sirens active');
+  // The Live UI prices against the wall clock; keep the policy in its future.
+  state.world.sirens.expiresAt = Date.now() + 5 * DAY;
+  addMoney(state, 'gems', SIRENS.gems);
+  const renewStore = UI.storeScreen(state, 'services');
+  assert(renewStore.includes('ACTIVE') && renewStore.includes('Extend subscription'), 'store re-renders an active subscription');
+  state.crisis.idle.nextWeatherAt = T0 + 60_000 + 0.5 * DAY;
+  const map = UIWorld.worldScreen(state, T0 + 60_000, {});
+  assert(map.includes('Storm front') && map.includes('data-action="openIncidentDesk"'), 'map shows the warning');
+  const armed = UIWorld.modalIncidentDesk(state, state.world.activeCityId, T0 + 60_000);
+  assert(armed.includes('data-action="buyReinforcement"'), 'reinforcement controls appear with a warning');
+  assert(armed.includes('data-desk-text="sirens-warning"') && armed.includes('data-desk-text="sirens-action"'), 'countdown and action are slot-addressable');
+  assert(armed.includes('data-desk-text="reinforce-state"') && armed.includes('data-desk-text="reinforce-action"'), 'reinforcement rows are keyed');
+
+  const fresh = createInitialState(T0);
+  const locked = UI.storeScreen(fresh, 'services');
+  assert(locked.includes('Sirens') && locked.includes(`Prestige ${SIRENS.prestigeRequirement}`), 'sirens gated in the store');
+  fresh.world.prestigeLevel = SIRENS.prestigeRequirement;
+  addMoney(fresh, 'gems', SIRENS.gems);
+  const unlocked = UI.storeScreen(fresh, 'services');
+  assert(unlocked.includes('data-action="buySirens"'), 'sirens purchasable');
+  assert(unlocked.includes('Incident insurance'), 'insurance pointer shown');
+});
+
+/* ------------------------------------------------------------------ done */
+
+console.log(`\n${passed} checks passed${failures.length ? `, ${failures.length} failed` : ''}.`);
+if (failures.length) {
+  for (const failure of failures) console.error(` - ${failure.name}: ${failure.message}`);
+  process.exit(1);
+}
