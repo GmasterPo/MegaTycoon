@@ -32,6 +32,20 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The runner image no longer serves the legacy `tools` package this
+          # action installs by default, so request only platform-tools here.
+          packages: platform-tools
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install Android platform 35 and build tools 35
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -maxdepth 2 -name sdkmanager -type f | sort -V | tail -1)"
+          fi
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Install wrapper dependencies
         run: npm ci
