@@ -48,6 +48,7 @@ const game = {
   businessId: null,
   speed: 1,
   panelOpen: window.innerWidth > 820,
+  objectiveOpen: false,
   lastFrame: performance.now(),
   lastTick: Date.now(),
   lastRefresh: 0,
@@ -353,7 +354,7 @@ function refresh(force = false) {
   }
 
   setHTML($('district-chips'), UI.districtChips(state));
-  setHTML($('objective-banner'), UI.objectiveHtml(state));
+  setHTML($('objective-banner'), UI.objectiveHtml(state, game.objectiveOpen));
 
   const panel = $('city-panel');
   if (panel) {
@@ -607,6 +608,10 @@ function showOffline(report) {
 /* --------------------------------------------------------------- actions */
 
 const actions = {
+  toggleObjective() {
+    game.objectiveOpen = !game.objectiveOpen;
+    refresh(true);
+  },
   nav(el) {
     if (el.dataset.screen === 'store') {
       openStore();

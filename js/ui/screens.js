@@ -122,8 +122,15 @@ export function districtLabel(state) {
 
 /* --------------------------------------------------------------- city UI */
 
-export function objectiveHtml(state) {
+export function objectiveHtml(state, open = false) {
   const objective = objectiveFor(state);
+  if (!open) {
+    // Collapsed: a slim tab hugging the left edge, flush under the HUD.
+    return `<button type="button" class="objective-inner is-collapsed" data-action="toggleObjective" aria-expanded="false" aria-label="Show next objective — ${esc(objective.title)}" title="Next objective: ${esc(objective.title)}">
+      <span class="objective-tab-icon" aria-hidden="true">🎯</span>
+      <span class="objective-tab-label">NEXT</span>
+    </button>`;
+  }
   let progress = '';
   if (objective.kind === 'district' && objective.info?.checks) {
     const met = objective.info.checks.filter((check) => check.met).length;
@@ -133,6 +140,7 @@ export function objectiveHtml(state) {
     <div class="objective-copy"><span class="eyebrow">NEXT OBJECTIVE</span><strong>${esc(objective.title)}</strong><small>${esc(objective.detail)}</small></div>
     ${progress}
     <button type="button" class="btn small ghost" data-action="nav" data-screen="city-management">View</button>
+    <button type="button" class="objective-close" data-action="toggleObjective" aria-expanded="true" aria-label="Collapse next objective" title="Collapse">‹</button>
   </div>`;
 }
 

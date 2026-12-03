@@ -503,12 +503,15 @@ button.ghost {
   place-items: center;
 }
 
+/* A left-edge tab, vertically centred so it clears the map toolbar and
+   leaves no stray gap under the HUD. It unfolds to the right when tapped. */
 .objective-banner {
   position: absolute;
-  top: calc(64px + var(--safe-top));
-  left: 8px;
+  top: 50%;
+  left: 0;
+  transform: translateY(-50%);
   max-width: 330px;
-  z-index: 5;
+  z-index: 6;
   pointer-events: auto;
 }
 
@@ -517,10 +520,59 @@ button.ghost {
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
-  border-radius: 12px;
-  background: rgba(12, 17, 24, 0.9);
+  border-radius: 0 14px 14px 0;
+  background: rgba(12, 17, 24, 0.94);
   border: 1px solid var(--line);
+  border-left: none;
   backdrop-filter: blur(8px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.38);
+}
+
+/* Collapsed objective tab: slim, flush with the HUD and the left edge. */
+.objective-inner.is-collapsed {
+  flex-direction: column;
+  justify-content: center;
+  gap: 7px;
+  padding: 11px 7px;
+  border-radius: 0 12px 12px 0;
+  color: var(--text);
+}
+
+.objective-inner.is-collapsed:active {
+  transform: scale(0.97);
+}
+
+.objective-tab-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.objective-tab-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  color: var(--gold);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.objective-close {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.objective-close:active {
+  color: var(--text);
 }
 
 .objective-copy {
@@ -2763,10 +2815,6 @@ button.ghost {
 
   .district-chip {
     min-width: 84px;
-  }
-
-  .objective-banner {
-    top: calc(58px + var(--safe-top));
   }
 
   .objective-copy small {
