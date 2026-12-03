@@ -1354,12 +1354,6 @@ export function settingsScreen(state) {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Install app</h3><span class="muted">Chrome PWA</span></div>
-      <div class="setting"><div><strong>Install on this device</strong><small>Standalone window and home-screen launch</small></div><button type="button" class="btn primary" data-action="installApp">Install</button></div>
-      <p class="muted small">On Android Chrome, Install app creates a WebAPK with its own launcher icon. Desktop Chrome creates a standalone app window. Installation requires HTTPS or localhost.</p>
-    </div>
-
-    <div class="card">
       <div class="card-head"><h3>How to play</h3></div>
       <ol class="howto">
         <li>Pick a founding business in Downtown, then build its stations.</li>

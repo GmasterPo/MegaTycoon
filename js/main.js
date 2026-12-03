@@ -39,8 +39,6 @@ import { InteriorView } from './render/interior.js';
 import * as UI from './ui/screens.js';
 import * as WorldUI from './ui/worldScreens.js';
 
-let installPrompt = null;
-
 const game = {
   state: null,
   screen: 'city',
@@ -1400,23 +1398,6 @@ const actions = {
   resetSave() {
     openModal(UI.modalReset());
   },
-  async installApp() {
-    const standalone = window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone;
-    if (standalone) {
-      toast('Mega City is already running as an installed app', 'good');
-      return;
-    }
-    if (!installPrompt) {
-      toast("Use Chrome's menu → Install app (Android: Add to Home screen)", 'warn');
-      return;
-    }
-    const prompt = installPrompt;
-    installPrompt = null;
-    await prompt.prompt();
-    const choice = await prompt.userChoice;
-    toast(choice?.outcome === 'accepted' ? 'Installing Mega City…' : 'Install dismissed', choice?.outcome === 'accepted' ? 'good' : '');
-    refresh(true);
-  },
   confirmReset() {
     eraseSave();
     game.storeSection = 'gems';
@@ -1573,16 +1554,6 @@ function registerPwa() {
   // The Capacitor shell already ships these assets inside the APK; a Service
   // Worker there would only risk serving a stale cache over the bundled files.
   if (isNativePlatform()) return;
-  window.addEventListener('beforeinstallprompt', (event) => {
-    // Keep Chrome's install event until the player chooses Install in Settings.
-    event.preventDefault();
-    installPrompt = event;
-    refresh(true);
-  });
-  window.addEventListener('appinstalled', () => {
-    installPrompt = null;
-    toast('Mega City installed', 'good');
-  });
   if (!('serviceWorker' in navigator)) return;
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {
