@@ -4,6 +4,32 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#11151d" />
+    <script>
+      // A new build drops the previously cached shell before the modules load.
+      // Without this a reload can pair the new HTML with stale JS modules.
+      (() => {
+        const BUILD = '2026-12-03-11';
+        const STORED = 'mct-build';
+        try {
+          const had = localStorage.getItem(STORED);
+          if (had === BUILD) return;
+          localStorage.setItem(STORED, BUILD);
+          if (!had && !navigator.serviceWorker?.controller) return;
+          const clear = async () => {
+            if (window.caches) {
+              const keys = await caches.keys();
+              await Promise.all(keys.map((key) => caches.delete(key)));
+            }
+            if (navigator.serviceWorker?.getRegistrations) {
+              const regs = await navigator.serviceWorker.getRegistrations();
+              await Promise.all(regs.map((reg) => reg.unregister()));
+            }
+            window.location.reload();
+          };
+          clear().catch(() => {});
+        } catch {}
+      })();
+    </script>
     <meta name="description" content="Mega City Tycoon — build a seven-district business empire." />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
