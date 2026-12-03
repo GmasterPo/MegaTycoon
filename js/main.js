@@ -70,6 +70,11 @@ const game = {
   serverInFlight: false,
   serverPending: false,
   pushTimer: null,
+  // Supabase backup used when no game server answers (APK, static host).
+  cloudInFlight: false,
+  cloudPending: false,
+  cloudTimer: null,
+  cloudConfig: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -302,7 +307,12 @@ function restoreFromServer(canonical) {
 
 /** Debounced sync: a burst of actions becomes one validated save. */
 function queueServerSave() {
-  if (!game.serverOnline || !game.state) return;
+  if (!game.state) return;
+  if (!game.serverOnline) {
+    // No game server here, so the cloud keeps the backup instead.
+    queueCloudSave();
+    return;
+  }
   if (game.serverInFlight) {
     game.serverPending = true;
     return;
@@ -342,6 +352,42 @@ async function pushServerSave() {
   if (game.serverPending) {
     game.serverPending = false;
     queueServerSave();
+  }
+  return true;
+}
+
+/**
+ * Cloud backup, used only while no game server answers. Debounced so a burst
+ * of actions becomes one upsert, and skipped entirely when Supabase is
+ * unreachable: localStorage is always the save of record offline.
+ */
+function queueCloudSave() {
+  if (!game.state || game.cloudTimer) return;
+  game.cloudTimer = globalThis.setTimeout(() => {
+    game.cloudTimer = null;
+    pushCloudSave();
+  }, 3000);
+}
+
+async function pushCloudSave() {
+  if (!game.state || game.serverOnline) return;
+  if (game.cloudInFlight) {
+    game.cloudPending = true;
+    return;
+  }
+  game.cloudInFlight = true;
+  let result = null;
+  try {
+    result = await Net.saveToCloud(game.state);
+  } catch {
+    result = null;
+  } finally {
+    game.cloudInFlight = false;
+  }
+  if (!result?.ok) return false;
+  if (game.cloudPending) {
+    game.cloudPending = false;
+    queueCloudSave();
   }
   return true;
 }
@@ -1714,6 +1760,16 @@ async function start() {
   // cache, which only exists for offline play and recovery.
   let server = null;
   let loaded = null;
+  let localAt = 0;
+  try {
+    loaded = loadState();
+    localAt = Number(loaded?.state?.lastSeenAt) || 0;
+  } catch {
+    loaded = null;
+  }
+  // Supabase is the fallback authority. Its save is fetched alongside the game
+  // server so a slow or missing network never costs a second wait.
+  const cloudLoad = Net.loadFromCloud({ localUpdatedAt: localAt }).catch(() => null);
   try {
     server = await Net.loadSave();
   } catch {
@@ -1725,14 +1781,7 @@ async function start() {
     try {
       loaded = { state: normalizeState(server.save), offlineMs: 0, migrated: false, warnings: [] };
     } catch {
-      loaded = null;
-    }
-  }
-  if (!loaded) {
-    try {
-      loaded = loadState();
-    } catch {
-      loaded = null;
+      /* an unreadable server save leaves the local one in place */
     }
   }
 
@@ -1747,6 +1796,20 @@ async function start() {
       }
     } catch {
       /* storage unavailable */
+    }
+  }
+
+  // A newer cloud save wins over the local one. A missing, failed or older
+  // cloud row changes nothing, so offline play is untouched.
+  let cloudAdopted = false;
+  const cloud = await cloudLoad;
+  if (!game.serverOnline && cloud?.newer && cloud.save) {
+    try {
+      loaded = { state: normalizeState(cloud.save), offlineMs: 0, migrated: false, warnings: [] };
+      recoveredBackup = false;
+      cloudAdopted = true;
+    } catch {
+      /* an unreadable cloud save never replaces a readable local one */
     }
   }
 
@@ -1794,11 +1857,17 @@ async function start() {
   });
 
   await initBilling();
+  // Live tuning data from Supabase; the built-in defaults stay in force when
+  // the table cannot be read, and boot never waits on it.
+  Net.fetchGameConfig()
+    .then((config) => { game.cloudConfig = config; })
+    .catch(() => { game.cloudConfig = {}; });
   bindEvents();
   if (window.innerWidth < 720) game.cityMap.focusDistrict(game.state.currentDistrictId);
   else game.cityMap.overview();
   showScreen('city');
   if (recoveredBackup) toast('The old save could not be read. A copy was kept and a new empire started.', 'bad');
+  if (cloudAdopted) toast('Progress restored from the cloud', 'good');
 
   const boot = $('boot');
   if (boot) {

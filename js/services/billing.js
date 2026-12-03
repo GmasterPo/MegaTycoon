@@ -8,7 +8,13 @@
  * `USE_LIVE_PLUGIN` stays false until RevenueCat
  * (`@revenuecat/purchases-capacitor`) is installed in the mobile wrapper;
  * until then every call runs in Mock Mode and nothing is charged.
+ *
+ * Every successful purchase and restore is also written to the Supabase
+ * `purchases` audit table. That write is fire-and-forget: a missing network
+ * never fails a purchase the player already completed.
  */
+
+import { recordPurchase } from '../net/server.js';
 
 export const CONFIG = {
   /** Flip to true once @revenuecat/purchases-capacitor is in the native shell. */
@@ -145,6 +151,7 @@ class BillingService {
       }
       const transactionId = `mock_${sku}_${Date.now()}`;
       this._fulfillOnce(transactionId, { sku, transactionId, mock: true });
+      this._audit(transactionId, sku);
       return { success: true, sku, transactionId, mock: true };
     }
 
@@ -162,6 +169,7 @@ class BillingService {
 
     const transactionId = liveTransactionId(result, sku);
     this._fulfillOnce(transactionId, { sku, transactionId, mock: false });
+    this._audit(transactionId, sku);
     return { success: true, sku, transactionId };
   }
 
@@ -173,7 +181,10 @@ class BillingService {
     try {
       const info = await this._purchases.restorePurchases();
       const active = info?.entitlements?.active ?? {};
-      return { success: true, activeEntitlements: Object.keys(active) };
+      const restored = Object.keys(active);
+      // Idempotent rows: one stable transaction id per restored entitlement.
+      for (const entitlement of restored) this._audit(`restore_${entitlement}`, entitlement);
+      return { success: true, activeEntitlements: restored };
     } catch (error) {
       console.warn('Billing: restorePurchases failed', errorMessage(error));
       return { success: false, activeEntitlements: [] };
@@ -183,6 +194,15 @@ class BillingService {
   /** True when this transaction id has already been fulfilled. */
   wasFulfilled(transactionId) {
     return this._fulfilled.has(String(transactionId ?? ''));
+  }
+
+  /** Write one audit row without ever blocking or failing the purchase. */
+  _audit(transactionId, productId) {
+    try {
+      Promise.resolve(recordPurchase(transactionId, productId)).catch(() => {});
+    } catch {
+      /* offline: the purchase still counts locally */
+    }
   }
 
   /**
