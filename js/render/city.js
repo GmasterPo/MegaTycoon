@@ -404,8 +404,10 @@ export class CityMap {
     ctx.translate(-this.camera.x, -this.camera.y);
 
     this.drawGround(ctx);
-    this.drawRoads(ctx);
+    // Parks first: a park can span a road, and the asphalt has to stay on top
+    // so the dark green blocks never cover the lanes.
     this.drawParks(ctx);
+    this.drawRoads(ctx);
     this.drawScenery(ctx);
 
     const view = this.viewBounds();
