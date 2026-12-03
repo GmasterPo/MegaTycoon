@@ -106,21 +106,24 @@ function seededRandom(seed) {
 
 const SCENERY = (() => {
   const rand = seededRandom(0x5eed1e);
-  const clear = (x, y, margin) => {
+  // Districts are drawn over the trees, so they only need a small margin.
+  // Roads are drawn under them, so every canopy has to stay off the asphalt —
+  // a canopy reaches about 2r above its trunk, and r is at most 17.
+  const clear = (x, y) => {
     for (const district of DISTRICTS) {
       const r = district.rect;
-      if (x > r.x - margin && x < r.x + r.w + margin && y > r.y - margin && y < r.y + r.h + margin) return false;
+      if (x > r.x - 20 && x < r.x + r.w + 20 && y > r.y - 20 && y < r.y + r.h + 20) return false;
     }
     for (const road of ROADS) {
-      if (x > road.x - margin && x < road.x + road.w + margin && y > road.y - margin && y < road.y + road.h + margin) return false;
+      if (x > road.x - 40 && x < road.x + road.w + 40 && y > road.y - 40 && y < road.y + road.h + 40) return false;
     }
     return true;
   };
   const items = [];
-  for (let guard = 0; items.length < 400 && guard < 12000; guard += 1) {
+  for (let guard = 0; items.length < 300 && guard < 10000; guard += 1) {
     const x = 24 + rand() * (WORLD.w - 48);
     const y = 24 + rand() * (WORLD.h - 48);
-    if (!clear(x, y, 22)) continue;
+    if (!clear(x, y)) continue;
     const tree = rand() < 0.64;
     items.push({
       x,
@@ -137,13 +140,13 @@ const SCENERY = (() => {
 /* Soft earth and grass patches that replace the old background grid lines. */
 const GROUND_PATCHES = (() => {
   const rand = seededRandom(0x1a2b3c);
-  return Array.from({ length: 16 }, () => ({
+  return Array.from({ length: 22 }, () => ({
     x: rand() * WORLD.w,
     y: rand() * WORLD.h,
-    rx: 220 + rand() * 420,
-    ry: 150 + rand() * 280,
-    light: rand() < 0.5,
-    alpha: 0.035 + rand() * 0.05,
+    rx: 260 + rand() * 460,
+    ry: 170 + rand() * 300,
+    light: rand() < 0.62,
+    alpha: 0.05 + rand() * 0.06,
   }));
 })();
 
@@ -433,11 +436,16 @@ export class CityMap {
       ctx.fillRect(0, 0, WORLD.w, WORLD.h);
       ctx.restore();
     }
-    // Soft earth and grass patches instead of a hard background grid.
+    // Green the open ground first, then add lighter and darker grass patches.
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    ctx.fillStyle = '#2f6b45';
+    ctx.fillRect(0, 0, WORLD.w, WORLD.h);
+    ctx.restore();
     for (const patch of GROUND_PATCHES) {
       ctx.save();
       ctx.globalAlpha = patch.alpha;
-      ctx.fillStyle = patch.light ? '#2c4034' : '#070b12';
+      ctx.fillStyle = patch.light ? '#3a6f4a' : '#0d1a13';
       ctx.beginPath();
       ctx.ellipse(patch.x, patch.y, patch.rx, patch.ry, 0, 0, Math.PI * 2);
       ctx.fill();
