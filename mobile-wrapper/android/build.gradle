@@ -22,6 +22,16 @@ allprojects {
         google()
         mavenCentral()
     }
+
+    // @capgo/capacitor-social-login pulls androidx.browser 1.9.0 for its Apple
+    // provider, which we do not use. 1.9.0 requires AGP 8.9.1 and compileSdk 36,
+    // while this project builds with AGP 8.7.2 and compileSdk 35. Its Custom
+    // Tabs API is unchanged since 1.8.0, so pin it and keep the toolchain.
+    configurations.all {
+        resolutionStrategy {
+            force 'androidx.browser:browser:1.8.0'
+        }
+    }
 }
 
 task clean(type: Delete) {
