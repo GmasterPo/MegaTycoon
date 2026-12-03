@@ -355,11 +355,17 @@ export async function saveToCloud(saveData) {
       }),
     });
     if (!response.ok) {
-      return { online: true, ok: false, reason: reasonOf(errorFrom('player_saves', response.status, body)) };
+      const error = new Error(body?.message ?? body?.msg ?? `player_saves-${response.status}`);
+      error.code = body?.code ?? `HTTP ${response.status}`;
+      error.details = body?.details ?? null;
+      error.hint = body?.hint ?? null;
+      console.error('Supabase player_saves error:', error, { status: response.status, body });
+      return { online: true, ok: false, reason: reasonOf(error) };
     }
     return { online: true, ok: true, updatedAt, userId: session.userId };
   } catch (error) {
-    return { online: true, ok: false, reason: reasonOf(cloudError('player_saves', error)) };
+    console.error('Supabase player_saves error:', error);
+    return { online: true, ok: false, reason: reasonOf(error) };
   }
 }
 
