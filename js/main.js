@@ -246,6 +246,48 @@ function adoptSave(save, message, revision) {
   refresh(true);
 }
 
+/**
+ * Redeem a code without a server, which is how the Android build works.
+ *
+ * The APK has no backend, so prepare-web gives it its own beta code table
+ * (`js/net/nativeCodes.js`, never part of the web package). The browser fails
+ * the native check and keeps the server-only codes. Resolves true when a code
+ * was accepted.
+ */
+async function redeemOnDevice(code) {
+  if (!isNativePlatform()) return false;
+  let table = null;
+  try {
+    table = await import('./net/nativeCodes.js');
+  } catch {
+    table = null;
+  }
+  if (typeof table?.redeemBetaCode !== 'function') return false;
+  let result = null;
+  try {
+    result = await table.redeemBetaCode(code, game.state);
+  } catch {
+    result = null;
+  }
+  if (!result?.ok) return false;
+
+  const input = $('code-input');
+  if (input) input.value = '';
+  const credited = Object.entries(result.applied ?? {});
+  if (credited.length === 0) {
+    toast('Code accepted — wallets are already at the granted balance', 'good');
+    return true;
+  }
+  safeSave();
+  const granted = credited
+    .map(([currency, amount]) => `+${formatNumber(amount)} ${CURRENCIES[currency]?.name ?? currency}`)
+    .join(' · ');
+  toast(`Code accepted · ${granted}`, 'gold');
+  sound('gold');
+  refresh(true);
+  return true;
+}
+
 /** A rejected save is replaced by the server's last trusted one. */
 function restoreFromServer(canonical) {
   if (!canonical?.save) {
@@ -1345,6 +1387,7 @@ const actions = {
     const code = input?.value?.trim();
     if (!code) return;
     if (!game.serverOnline) {
+      if (await redeemOnDevice(code)) return;
       toast('Codes need a connection', 'bad');
       return;
     }
@@ -1356,6 +1399,7 @@ const actions = {
     }
     if (!result.online) {
       game.serverOnline = false;
+      if (await redeemOnDevice(code)) return;
       toast('Codes need a connection', 'bad');
       return;
     }
@@ -1364,12 +1408,21 @@ const actions = {
       return;
     }
     if (!result.ok) {
+      if (result.reason === 'unknown-code' && (await redeemOnDevice(code))) return;
       toast(result.reason === 'rate-limited' ? 'Too many codes — try again in a minute' : 'Code not recognized', 'bad');
       input?.focus();
       return;
     }
+    if (!result.save) {
+      // A host that answers without a save (the Android asset server) has no
+      // code authority; the on-device table is the only one left.
+      if (await redeemOnDevice(code)) return;
+      toast('Code not recognized', 'bad');
+      input?.focus();
+      return;
+    }
     if (input) input.value = '';
-    if (result.save) adoptSave(result.save, 'Code accepted', result.revision);
+    adoptSave(result.save, 'Code accepted', result.revision);
     sound('gold');
   },
   toggleNotifications() {

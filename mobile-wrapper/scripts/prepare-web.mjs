@@ -18,6 +18,10 @@ const target = path.join(wrapperDir, 'www');
 const ENTRIES = ['index.html', 'css', 'js', 'icons', 'manifest.webmanifest', 'game-dev'];
 const EXCLUDED = new Set(['server', 'tests', 'freebuff-sites-build', 'mobile-wrapper', '.git', '.github']);
 
+// Native-only modules: never part of the web package, always part of the APK.
+// The offline beta codes live here so the browser keeps the server-only table.
+const NATIVE_MODULES = [{ from: 'native/nativeCodes.js', to: 'js/net/nativeCodes.js' }];
+
 await rm(target, { recursive: true, force: true });
 await mkdir(target, { recursive: true });
 
@@ -38,6 +42,20 @@ for (const entry of ENTRIES) {
     throw error;
   }
   console.log(`prepare-web: copied ${entry}`);
+}
+
+for (const module of NATIVE_MODULES) {
+  const from = path.join(wrapperDir, module.from);
+  const to = path.join(target, module.to);
+  try {
+    await mkdir(path.dirname(to), { recursive: true });
+    await cp(from, to);
+  } catch (error) {
+    throw new Error(
+      `prepare-web: cannot package ${module.from} (${error.code ?? error.message}); the APK would ship without its offline codes`,
+    );
+  }
+  console.log(`prepare-web: copied ${module.from} -> ${module.to}`);
 }
 
 // Fail loudly rather than silently shipping server or test code in the APK.
