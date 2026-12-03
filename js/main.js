@@ -369,6 +369,19 @@ function queueCloudSave() {
   }, 3000);
 }
 
+/**
+ * Push the cloud backup now instead of on the 3s debounce: a purchase and a
+ * pause/background are the moments where a frozen app would drop the timer.
+ */
+function flushCloudSave() {
+  if (!game.state || game.serverOnline) return;
+  if (game.cloudTimer) {
+    globalThis.clearTimeout(game.cloudTimer);
+    game.cloudTimer = null;
+  }
+  void pushCloudSave();
+}
+
 async function pushCloudSave() {
   if (!game.state || game.serverOnline) return;
   if (game.cloudInFlight) {
@@ -1626,6 +1639,7 @@ function bindEvents() {
       /* storage can be blocked */
     }
     if (game.serverOnline) Net.beaconSave(game.state, game.revision);
+    else flushCloudSave();
   });
   document.addEventListener('click', (event) => {
     const target = event.target.closest('[data-action]');
@@ -1657,6 +1671,9 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       safeSave();
+      // Android may freeze the page right after this event, so the pending
+      // debounced cloud write is flushed now instead of being lost.
+      flushCloudSave();
       return;
     }
     const now = Date.now();
@@ -1725,6 +1742,8 @@ function handlePurchaseSuccess({ sku, transactionId } = {}) {
   }
   const meta = CURRENCIES[result.currency] ?? CURRENCIES.gems;
   safeSave();
+  // A purchase is a milestone: sync it now rather than wait for the debounce.
+  flushCloudSave();
   toast(`+${result.total.toLocaleString('en-US')} ${meta.name} added · ${transactionId ?? sku}`, 'gold');
   refresh(true);
 }

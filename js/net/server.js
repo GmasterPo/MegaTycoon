@@ -167,6 +167,25 @@ const reasonOf = (error) => {
   return String(error.message ?? error);
 };
 
+/**
+ * Report a cloud failure where a developer can actually see it: a silent RLS
+ * refusal or a schema mismatch would otherwise look exactly like a save that
+ * synced while nothing reached the table.
+ */
+function cloudFailure(context, error, extra = {}) {
+  console.error(`Cloud: ${context} failed`, reasonOf(error), {
+    code: error?.code ?? null,
+    details: error?.details ?? null,
+    hint: error?.hint ?? null,
+  });
+  return { online: true, ok: false, reason: reasonOf(error), ...extra };
+}
+
+function noSession(context, extra = {}) {
+  console.error(`Cloud: ${context} skipped — no player session (enable anonymous sign-ins)`);
+  return { online: true, ok: false, reason: 'no-session', ...extra };
+}
+
 /** Parse a save timestamp (ms number or ISO string) into milliseconds. */
 function timestampOf(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -245,7 +264,7 @@ export async function saveToCloud(saveData) {
   if (!saveData || typeof saveData !== 'object') return { online: false, ok: false, reason: 'no-save' };
   const connected = await cloud();
   if (!connected) return { online: false, ok: false, reason: 'offline' };
-  if (!connected.userId) return { online: true, ok: false, reason: 'no-session' };
+  if (!connected.userId) return noSession('save');
 
   const updatedAt = new Date().toISOString();
   try {
@@ -253,10 +272,10 @@ export async function saveToCloud(saveData) {
       { user_id: connected.userId, save_data: saveData, updated_at: updatedAt },
       { onConflict: 'user_id' },
     );
-    if (error) return { online: true, ok: false, reason: reasonOf(error) };
+    if (error) return cloudFailure('save', error);
     return { online: true, ok: true, updatedAt };
   } catch (error) {
-    return { online: true, ok: false, reason: reasonOf(error) };
+    return cloudFailure('save', error);
   }
 }
 
@@ -269,7 +288,7 @@ export async function saveToCloud(saveData) {
 export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {}) {
   const connected = await cloud();
   if (!connected) return { online: false, ok: false, save: null, newer: false, reason: 'offline' };
-  if (!connected.userId) return { online: true, ok: false, save: null, newer: false, reason: 'no-session' };
+  if (!connected.userId) return noSession('load', { save: null, newer: false, updatedAt: 0 });
 
   try {
     const { data, error } = await connected.client
@@ -279,7 +298,7 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
       .order('updated_at', { ascending: false })
       .limit(1)
       .maybeSingle();
-    if (error) return { online: true, ok: false, save: null, newer: false, reason: reasonOf(error) };
+    if (error) return cloudFailure('load', error, { save: null, newer: false, updatedAt: 0 });
     if (!data?.save_data) return { online: true, ok: true, save: null, newer: false, updatedAt: 0 };
 
     const updatedAt = timestampOf(data.updated_at);
@@ -289,7 +308,7 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
     );
     return { online: true, ok: true, save: data.save_data, updatedAt, localUpdatedAt: localAt, newer: updatedAt > localAt };
   } catch (error) {
-    return { online: true, ok: false, save: null, newer: false, reason: reasonOf(error) };
+    return cloudFailure('load', error, { save: null, newer: false, updatedAt: 0 });
   }
 }
 
@@ -329,17 +348,17 @@ export async function recordPurchase(transactionId, productId) {
 
   const connected = await cloud();
   if (!connected) return { online: false, ok: false, reason: 'offline' };
-  if (!connected.userId) return { online: true, ok: false, reason: 'no-session' };
+  if (!connected.userId) return noSession('purchase audit');
 
   try {
     const { error } = await connected.client.from('purchases').upsert(
       { user_id: connected.userId, transaction_id: id, product_id: product },
       { onConflict: 'transaction_id', ignoreDuplicates: true },
     );
-    if (error) return { online: true, ok: false, reason: reasonOf(error) };
+    if (error) return cloudFailure('purchase audit', error);
     return { online: true, ok: true };
   } catch (error) {
-    return { online: true, ok: false, reason: reasonOf(error) };
+    return cloudFailure('purchase audit', error);
   }
 }
 
