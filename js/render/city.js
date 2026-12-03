@@ -69,6 +69,84 @@ function computeBuildingRects(district) {
 }
 
 const ROAD = 64;
+
+const ROADS = [
+  { x: 0, y: 560, w: WORLD.w, h: ROAD },
+  { x: 0, y: 1160, w: WORLD.w, h: ROAD },
+  { x: 780, y: 0, w: ROAD, h: WORLD.h },
+  { x: 1560, y: 0, w: ROAD, h: WORLD.h },
+  { x: 2340, y: 0, w: ROAD, h: WORLD.h },
+];
+
+const PARKS = [
+  { x: 40, y: 40, w: 300, h: 200 },
+  { x: 700, y: 1560, w: 1600, h: 180 },
+  { x: 2320, y: 1300, w: 520, h: 340 },
+  { x: 380, y: 420, w: 300, h: 120 },
+];
+
+/* Static scenery: built once from a fixed seed, so every reload shows the same
+   trees and shrubs and the map never shimmers as it redraws. */
+const TREE_TONES = [
+  { trunk: '#3b2d21', dark: '#1d3728', mid: '#264734', light: '#315840' },
+  { trunk: '#40301f', dark: '#22382a', mid: '#2c4a35', light: '#385b41' },
+  { trunk: '#352a22', dark: '#1b3227', mid: '#244432', light: '#2e533c' },
+];
+
+function seededRandom(seed) {
+  let value = seed >>> 0;
+  return () => {
+    value = (value + 0x6d2b79f5) >>> 0;
+    let t = value;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SCENERY = (() => {
+  const rand = seededRandom(0x5eed1e);
+  const clear = (x, y, margin) => {
+    for (const district of DISTRICTS) {
+      const r = district.rect;
+      if (x > r.x - margin && x < r.x + r.w + margin && y > r.y - margin && y < r.y + r.h + margin) return false;
+    }
+    for (const road of ROADS) {
+      if (x > road.x - margin && x < road.x + road.w + margin && y > road.y - margin && y < road.y + road.h + margin) return false;
+    }
+    return true;
+  };
+  const items = [];
+  for (let guard = 0; items.length < 240 && guard < 8000; guard += 1) {
+    const x = 24 + rand() * (WORLD.w - 48);
+    const y = 24 + rand() * (WORLD.h - 48);
+    if (!clear(x, y, 22)) continue;
+    const tree = rand() < 0.64;
+    items.push({
+      x,
+      y,
+      kind: tree ? 'tree' : 'shrub',
+      r: tree ? 10 + rand() * 7 : 5 + rand() * 4,
+      tone: Math.floor(rand() * TREE_TONES.length),
+      lean: rand() - 0.5,
+    });
+  }
+  return items;
+})();
+
+/* Soft earth and grass patches that replace the old background grid lines. */
+const GROUND_PATCHES = (() => {
+  const rand = seededRandom(0x1a2b3c);
+  return Array.from({ length: 16 }, () => ({
+    x: rand() * WORLD.w,
+    y: rand() * WORLD.h,
+    rx: 220 + rand() * 420,
+    ry: 150 + rand() * 280,
+    light: rand() < 0.5,
+    alpha: 0.035 + rand() * 0.05,
+  }));
+})();
+
 const CAR_COLORS = ['#e0574f', '#f5c451', '#6fd8f5', '#9fb0c9', '#62c98a', '#c58bf0'];
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -325,6 +403,7 @@ export class CityMap {
     this.drawGround(ctx);
     this.drawRoads(ctx);
     this.drawParks(ctx);
+    this.drawScenery(ctx);
 
     const view = this.viewBounds();
     const visible = (district) => {
@@ -354,31 +433,59 @@ export class CityMap {
       ctx.fillRect(0, 0, WORLD.w, WORLD.h);
       ctx.restore();
     }
-    ctx.strokeStyle = 'rgba(255,255,255,0.03)';
-    ctx.lineWidth = 1;
-    for (let x = 0; x < WORLD.w; x += 80) {
+    // Soft earth and grass patches instead of a hard background grid.
+    for (const patch of GROUND_PATCHES) {
+      ctx.save();
+      ctx.globalAlpha = patch.alpha;
+      ctx.fillStyle = patch.light ? '#2c4034' : '#070b12';
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, WORLD.h);
-      ctx.stroke();
+      ctx.ellipse(patch.x, patch.y, patch.rx, patch.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     }
-    for (let y = 0; y < WORLD.h; y += 80) {
+  }
+
+  /** Static trees and shrubs in the open blocks between districts and roads. */
+  drawScenery(ctx) {
+    for (const item of SCENERY) {
+      const palette = TREE_TONES[item.tone];
+      if (item.kind === 'shrub') {
+        ctx.fillStyle = palette.dark;
+        ctx.beginPath();
+        ctx.ellipse(item.x, item.y + item.r * 0.35, item.r * 1.5, item.r * 0.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = palette.mid;
+        ctx.beginPath();
+        ctx.arc(item.x - item.r * 0.45, item.y - item.r * 0.1, item.r * 0.9, 0, Math.PI * 2);
+        ctx.arc(item.x + item.r * 0.4, item.y, item.r * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+      const lean = item.lean * item.r * 0.4;
+      ctx.fillStyle = 'rgba(3, 6, 9, 0.38)';
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(WORLD.w, y);
-      ctx.stroke();
+      ctx.ellipse(item.x + item.r * 0.3, item.y + item.r * 0.55, item.r, item.r * 0.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = palette.trunk;
+      ctx.fillRect(item.x - 1.6, item.y - item.r * 0.1, 3.2, item.r * 1.05);
+      ctx.fillStyle = palette.dark;
+      ctx.beginPath();
+      ctx.arc(item.x + lean, item.y - item.r * 0.7, item.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = palette.mid;
+      ctx.beginPath();
+      ctx.arc(item.x - item.r * 0.4 + lean, item.y - item.r * 1.15, item.r * 0.72, 0, Math.PI * 2);
+      ctx.arc(item.x + item.r * 0.45 + lean, item.y - item.r * 1.0, item.r * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = palette.light;
+      ctx.beginPath();
+      ctx.arc(item.x + item.r * 0.1 + lean, item.y - item.r * 1.5, item.r * 0.4, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
   drawRoads(ctx) {
-    const roads = [
-      { x: 0, y: 560, w: WORLD.w, h: ROAD },
-      { x: 0, y: 1160, w: WORLD.w, h: ROAD },
-      { x: 780, y: 0, w: ROAD, h: WORLD.h },
-      { x: 1560, y: 0, w: ROAD, h: WORLD.h },
-      { x: 2340, y: 0, w: ROAD, h: WORLD.h },
-    ];
-    for (const road of roads) {
+    for (const road of ROADS) {
       ctx.fillStyle = '#1c222c';
       ctx.fillRect(road.x, road.y, road.w, road.h);
       ctx.fillStyle = 'rgba(244, 185, 66, 0.35)';
@@ -394,13 +501,7 @@ export class CityMap {
   }
 
   drawParks(ctx) {
-    const parks = [
-      { x: 40, y: 40, w: 300, h: 200 },
-      { x: 700, y: 1560, w: 1600, h: 180 },
-      { x: 2320, y: 1300, w: 520, h: 340 },
-      { x: 380, y: 420, w: 300, h: 120 },
-    ];
-    for (const park of parks) {
+    for (const park of PARKS) {
       ctx.fillStyle = '#1d3527';
       roundRect(ctx, park.x, park.y, park.w, park.h, 16);
       ctx.fill();
