@@ -96,7 +96,7 @@ const REASONS = {
   'not-assigned': 'Worker is not assigned',
   'already-unlocked': 'District already unlocked',
   'requirements-not-met': 'District requirements not met',
-  'premium-locked': 'Rubies are required for premium draws',
+  'premium-locked': 'Gems are required for premium draws',
   'max-tier': 'Already at the highest manager tier',
   'city-not-visited': 'Visit this city before hiring a manager',
   'route-limit': 'All trade route slots are in use',
@@ -1634,7 +1634,7 @@ const actions = {
     game.actionLock = {};
     game.state = createInitialState();
     addMoney(game.state, 'cash', 1500);
-    addMoney(game.state, 'rubies', GAME.premiumDrawCost);
+    addMoney(game.state, 'gems', GAME.premiumDrawCost);
     game.speed = 1;
     game.selection = null;
     game.businessId = null;
@@ -1971,7 +1971,7 @@ async function start() {
   } else {
     game.state = createInitialState();
     addMoney(game.state, 'cash', 1500);
-    addMoney(game.state, 'rubies', GAME.premiumDrawCost);
+    addMoney(game.state, 'gems', GAME.premiumDrawCost);
     safeSave();
   }
 

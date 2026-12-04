@@ -48,6 +48,7 @@ const BASE_GAME = {
   businessLevelMultiplier: 1.15,
   ownershipBonus: 0.05,
   drawCostPerScale: 300,
+  /** Premium 5× draw price, paid in Gems. */
   premiumDrawCost: 25,
   workerLevelBase: 4,
   workerLevelGrowth: 1.09,
@@ -459,7 +460,7 @@ export const CHARACTER_BY_ID = Object.freeze(
   Object.fromEntries(Object.values(CHARACTER_GROUPS).flat().map((character) => [character.id, character])),
 );
 
-/** Draw pools: standard uses the district currency, premium uses Rubies. */
+/** Draw pools: standard uses the district currency, premium uses Gems. */
 export const STANDARD_ODDS = RARITIES.map((r) => ({ id: r.id, weight: r.weight }));
 export const PREMIUM_ODDS = RARITIES.map((r) => ({ id: r.id, weight: r.premiumWeight }));
 

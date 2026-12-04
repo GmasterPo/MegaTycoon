@@ -709,7 +709,7 @@ export function workersScreen(state) {
       const label = mode === 'single' ? 'Single Draw' : mode === 'ten' ? '10× Draw' : 'Premium 5× Draw';
       return `<article class="draw-card ${premium ? 'is-premium' : ''}">
         <div class="draw-head"><strong>${label}</strong>${premium ? tag('BEST ODDS', 'gold') : mode === 'ten' ? tag('RARE GUARANTEED', 'good') : ''}</div>
-        <p class="muted small">${premium ? '5 workers · Epic guaranteed · Rubies only' : `${offer.draws} worker${offer.draws > 1 ? 's' : ''}${mode === 'ten' ? ' · at least one Rare' : ''}`}</p>
+        <p class="muted small">${premium ? '5 workers · Epic guaranteed · Gems only' : `${offer.draws} worker${offer.draws > 1 ? 's' : ''}${mode === 'ten' ? ' · at least one Rare' : ''}`}</p>
         <div class="draw-cost">${currencyPill(offer.currency, offer.cost)}</div>
         <button type="button" class="btn ${premium ? 'gold' : 'primary'}" data-action="draw" data-mode="${mode}" ${disabled ? 'disabled' : ''}>Recruit</button>
       </article>`;
@@ -1031,14 +1031,6 @@ export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId
       </article>`;
     }).join('')}
   </div>
-
-  <section class="store-uses">
-    <div class="card-head"><h3>Gem uses</h3><span class="muted">Framework · not active</span></div>
-    <div class="store-use-grid">
-      ${['Premium worker recruitment', 'Premium recruitment packs', 'Time acceleration', 'Business progression boosts', 'Special upgrades'].map((label) => `<span class="store-use">${esc(label)}<em>Planned</em></span>`).join('')}
-    </div>
-    <p class="muted small">Premium worker draws still spend Rubies. These Gem sinks are placeholders for future systems and do not consume anything yet.</p>
-  </section>
 
   <div class="panel-actions store-restore">
     <button type="button" class="btn ghost tiny" data-action="restorePurchases">Restore purchases</button>

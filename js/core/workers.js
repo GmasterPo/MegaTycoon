@@ -51,17 +51,20 @@ function poolFor(currency, cost, odds, key) {
   return POOL_CACHE.get(key);
 }
 
-/** Cost and currency of a draw mode in the current district. */
+/**
+ * Cost and currency of a draw mode in the current district. Standard draws
+ * spend the district currency; the premium 5× draw spends Gems.
+ */
 export function drawOffer(state, mode) {
   const district = DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICT_BY_ID.area1;
   if (mode === 'premium') {
     return {
       mode,
-      currency: 'rubies',
+      currency: 'gems',
       cost: GAME.premiumDrawCost,
       draws: 5,
-      pool: poolFor('rubies', GAME.premiumDrawCost / 5, PREMIUM_ODDS, `premium-${GAME.premiumDrawCost}`),
-      available: state.districts.area3?.unlocked || (state.wallets.rubies?.balance ?? 0) > 0,
+      pool: poolFor('gems', GAME.premiumDrawCost / 5, PREMIUM_ODDS, `premium-${GAME.premiumDrawCost}`),
+      available: true,
     };
   }
   const count = mode === 'ten' ? 10 : 1;

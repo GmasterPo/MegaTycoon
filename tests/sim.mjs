@@ -284,13 +284,14 @@ check('ownership: 75% stations, buyout ends rent and persists', () => {
 
 /* ----------------------------------------------------------------- draws */
 
-check('draws: premium 5x spends rubies and returns 5 real results', () => {
+check('draws: premium 5x spends gems and returns 5 real results', () => {
   const state = freshGame();
-  const before = balanceOf(state, 'rubies');
+  addMoney(state, 'gems', GAME.premiumDrawCost);
+  const before = balanceOf(state, 'gems');
   const result = Workers.drawWorkers(state, 'premium', T0);
   assert(result.ok, `draw failed: ${result.reason}`);
   assert(result.results.length === 5, `got ${result.results.length} results`);
-  assert(balanceOf(state, 'rubies') === before - GAME.premiumDrawCost, 'rubies spent once');
+  assert(balanceOf(state, 'gems') === before - GAME.premiumDrawCost, 'gems spent once');
   for (const entry of result.results) {
     assert(['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic'].includes(entry.rarity), `bad rarity ${entry.rarity}`);
     assert(state.workers[entry.worker.id], 'worker stored');
@@ -362,6 +363,7 @@ check('workers: assignment changes income and moves between businesses', () => {
   for (let index = 0; index < 2; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
   Biz.buyStation(state, 'area1-b2', 0, T0);
 
+  addMoney(state, 'gems', GAME.premiumDrawCost);
   const draw = Workers.drawWorkers(state, 'premium', T0);
   const worker = draw.results[0].worker;
   const first = state.businesses['area1-b1'];
@@ -386,6 +388,7 @@ check('workers: assignment changes income and moves between businesses', () => {
 
 check('workers: levelling spends fragments and respects max level', () => {
   const state = freshGame();
+  addMoney(state, 'gems', GAME.premiumDrawCost);
   const draw = Workers.drawWorkers(state, 'premium', T0);
   const worker = draw.results[0].worker;
   state.fragments = 100_000;
@@ -476,6 +479,7 @@ check('save: round-trips progress without duplicating income or rent', () => {
   for (let index = 0; index < 5; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
   Biz.buyStation(state, 'area1-b1', 5, T0);
   Biz.buyBuilding(state, 'area1-b1', T0);
+  addMoney(state, 'gems', GAME.premiumDrawCost);
   const draw = Workers.drawWorkers(state, 'premium', T0);
   Workers.assignWorker(state, draw.results[0].worker.id, 'area1-b1', 0);
   tick(state, 30_000, T0);
@@ -632,7 +636,7 @@ check('offline: a grace-period business still earns its gross offline', () => {
 
 check('draws: a refused draw cannot advance pity or the epic counter', () => {
   const state = createInitialState(T0);
-  addMoney(state, 'rubies', 1);
+  addMoney(state, 'gems', 1);
   const epicBefore = state.drawCounters.premium.sinceEpic;
   const pityBefore = state.pity.premium.totalDraws;
 
@@ -769,7 +773,7 @@ check('store: rendering the storefront and dialogs mutates nothing', () => {
   assert(html.includes('Sovereign Credits'), 'all categories are offered');
   assert(html.includes('data-action="buyStorePackage"'), 'purchase buttons exist');
   assert(html.includes('placeholder'), 'prices labelled as placeholders');
-  assert(html.includes('Gem uses') && html.includes('Planned'), 'future Gem sinks are presented without controls');
+  assert(!html.includes('Gem uses') && !html.includes('store-uses'), 'no inert Gem sinks card');
   assert(!html.includes('http://') && !html.includes('https://'), 'no external endpoints in store markup');
   assert(stateSnapshot(state) === before, 'render is read-only');
 });
