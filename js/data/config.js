@@ -48,8 +48,12 @@ const BASE_GAME = {
   businessLevelMultiplier: 1.15,
   ownershipBonus: 0.05,
   drawCostPerScale: 300,
-  /** Premium 5× draw price, paid in Gems. */
-  premiumDrawCost: 25,
+  /**
+   * Premium 5× draw price, paid in Gems. Gems are the premium currency, so
+   * the draw sits between the 4h time skip (200) and the Platinum boost (300)
+   * instead of reusing the old 25-Rubies number.
+   */
+  premiumDrawCost: 250,
   workerLevelBase: 4,
   workerLevelGrowth: 1.09,
   workerLevelMultiplierCap: 8,
