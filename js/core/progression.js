@@ -16,7 +16,8 @@ import {
   TOOLKIT_CONFIG,
 } from '../data/config.js';
 import { addMoney, balanceOf, money, normalizeWallets, spendMoney } from './economy.js';
-import { pruneBoosts } from './vip.js';
+import { hasLifetimeVip, pruneBoosts } from './vip.js';
+import { founderOfflineBonus } from './perks.js';
 import { processCrises, processIdleEvents, settleStrike } from './crisis.js';
 import { AUTO_REPAIR, managerProfile } from '../data/managers.js';
 import { autoRepairDamage } from './idleEvents.js';
@@ -242,6 +243,12 @@ export function applyOfflineIncome(state, offlineMs, now = Date.now()) {
     leasesPaused += 1;
   }
 
+  // Lifetime founders get the extended 24h bank from `game_config`; everyone
+  // else keeps the standard cap. The founder's monument adds +25% offline on
+  // top of the bunker multiplier, so both stack cleanly.
+  const lifetimeBank = hasLifetimeVip(state);
+  const capMs = lifetimeBank ? GAME.lifetimeOfflineCapMs : GAME.offlineCapMs;
+  const founderBonus = 1 + founderOfflineBonus(state);
   const rates = grossIncomeForAllCurrencies(state);
   const amounts = {};
   let total = 0;
@@ -252,10 +259,10 @@ export function applyOfflineIncome(state, offlineMs, now = Date.now()) {
       perSecond: rate,
       lastSeenAt: now - elapsed,
       now,
-      config: TOOLKIT_CONFIG,
+      config: { ...TOOLKIT_CONFIG, offline: { ...TOOLKIT_CONFIG.offline, capMs } },
     });
     if (report.amount <= 0) continue;
-    const credited = creditWithCarry(state, currency, report.amount * offlineBonus);
+    const credited = creditWithCarry(state, currency, report.amount * offlineBonus * founderBonus);
     if (credited > 0) {
       amounts[currency] = credited;
       total += credited;
@@ -280,11 +287,13 @@ export function applyOfflineIncome(state, offlineMs, now = Date.now()) {
   state.stats.totalOffline += total;
   state.lastTickAt = now;
   state.lastSeenAt = now;
-  state.lastOfflineReport = { at: now, elapsedMs: elapsed, cappedMs: Math.min(elapsed, GAME.offlineCapMs), amounts, total };
+  state.lastOfflineReport = { at: now, elapsedMs: elapsed, cappedMs: Math.min(elapsed, capMs), capMs, lifetimeBank, amounts, total };
 
   return {
     elapsedMs: elapsed,
-    cappedMs: Math.min(elapsed, GAME.offlineCapMs),
+    cappedMs: Math.min(elapsed, capMs),
+    capMs,
+    lifetimeBank,
     efficiency: GAME.offlineEfficiency,
     amounts,
     total,
@@ -312,7 +321,8 @@ export function accrueInactiveCity(state, city, record, now = Date.now()) {
     Number(record.lastPlayedAt) || 0,
   );
   const manager = managerProfile(record?.manager?.tier);
-  const capMs = GAME.inactiveCapMs + manager.capBonusMs;
+  // Lifetime founders bank inactive cities for the same extended window.
+  const capMs = hasLifetimeVip(state) ? GAME.lifetimeOfflineCapMs : GAME.inactiveCapMs + manager.capBonusMs;
   const efficiency = Math.min(0.75, GAME.inactiveEfficiency + manager.efficiencyBonus);
   const rawElapsed = Math.max(0, now - last);
   const elapsed = Math.min(rawElapsed, capMs);
@@ -377,7 +387,7 @@ export function accrueInactiveCity(state, city, record, now = Date.now()) {
     leases = settleLeases(working, now, { maxPeriods: GAME.leaseCatchUpPeriods });
 
     const rates = grossIncomeForAllCurrencies(working);
-    const offlineBonus = bunkerOfflineMultiplier(working);
+    const offlineBonus = bunkerOfflineMultiplier(working) * (1 + founderOfflineBonus(state));
     for (const [currency, rate] of Object.entries(rates)) {
       if (!(rate > 0)) continue;
       const report = computeOfflineIncome({

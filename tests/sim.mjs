@@ -22,6 +22,7 @@ import * as Workers from '../js/core/workers.js';
 import * as Store from '../js/core/store.js';
 import * as Exchange from '../js/core/exchange.js';
 import * as Vip from '../js/core/vip.js';
+import * as Perks from '../js/core/perks.js';
 import { applyTimeSkip, timeSkipQuote } from '../js/core/timeSkip.js';
 import { BOOST_TIERS, TIME_SKIPS, VIP, VP } from '../js/data/vip.js';
 import * as Crisis from '../js/core/crisis.js';
@@ -2377,6 +2378,79 @@ check('ui: incident desk and storefront expose warnings, cover and repairs', () 
   const unlocked = UI.storeScreen(fresh, 'services');
   assert(unlocked.includes('data-action="buySirens"'), 'sirens purchasable');
   assert(unlocked.includes('Incident insurance'), 'insurance pointer shown');
+});
+
+/* --------------------------------------------------- lifetime VIP perks */
+
+check('lifetime vip: the offline bank extends to 24h and the monument boosts it', () => {
+  const standard = freshGame();
+  Biz.openBusiness(standard, 'area1-b1', T0);
+  Biz.buyStation(standard, 'area1-b1', 0, T0);
+  const standardReport = applyOfflineIncome(standard, 2 * 60 * 60 * 1000, T0 + 2 * 60 * 60 * 1000);
+  assert(standardReport.capMs === GAME.offlineCapMs, `standard cap ${standardReport.capMs}`);
+  assert(!standardReport.lifetimeBank, 'standard is not a lifetime bank');
+
+  const founder = freshGame();
+  Biz.openBusiness(founder, 'area1-b1', T0);
+  Biz.buyStation(founder, 'area1-b1', 0, T0);
+  assert(Vip.grantVipLifetime(founder, { now: T0 }).ok, 'lifetime grant');
+  assert(Vip.hasLifetimeVip(founder), 'lifetime entitlement');
+  const founderReport = applyOfflineIncome(founder, 2 * 60 * 60 * 1000, T0 + 2 * 60 * 60 * 1000);
+  assert(founderReport.lifetimeBank, 'lifetime bank flag');
+  assert(founderReport.capMs === GAME.lifetimeOfflineCapMs, `lifetime cap ${founderReport.capMs}`);
+  assert(founderReport.total > standardReport.total, 'the longer window pays more');
+  assert(UI.modalOffline(founderReport).includes('24h Lifetime Bank Active'), 'welcome-back badge');
+});
+
+check("lifetime vip: the founder's monument adds its multiplier to city income", () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  const business = state.businesses['area1-b1'];
+  const before = Biz.grossIncomeOf(state, business, T0);
+  assert(Vip.grantVipLifetime(state, { now: T0 }).ok, 'lifetime grant');
+  const after = Biz.grossIncomeOf(state, business, T0);
+  assert(Math.abs(after - before * GAME.founderMonumentMultiplier) < 1e-9, `expected ×${GAME.founderMonumentMultiplier}, got ${after} from ${before}`);
+  assert(GAME.founderMonumentMultiplier > 1, 'monument multiplier configured');
+});
+
+check('lifetime vip: max-all buys upgrades until the wallet runs dry', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  const before = balanceOf(state, 'cash');
+  const result = Biz.maxAllUpgrades(state, T0);
+  assert(result.purchases > 0, 'bought at least one upgrade');
+  assert(balanceOf(state, 'cash') < before, 'the wallet paid');
+  assert(balanceOf(state, 'cash') >= 0, 'the wallet never goes negative');
+  assert(Biz.maxAllUpgrades(state, T0).purchases === 0, 'a second press stops when nothing is affordable');
+});
+
+check('lifetime vip: environment, theme and custom names stay gated and persist', () => {
+  const state = freshGame();
+  assert(Perks.setEnvironment(state, 'snow').reason === 'lifetime-required', 'environment gated');
+  assert(Perks.setCityTheme(state, 'founder').reason === 'lifetime-required', 'theme gated');
+  assert(Perks.setBuildingLabel(state, 'area1-b1', { name: 'Nope' }).reason === 'lifetime-required', 'name gated');
+  assert(Vip.toggleVipTesting(state).ok, 'the dev test toggle still works as the fallback');
+
+  assert(Perks.setEnvironment(state, 'snow').ok, 'environment unlock');
+  assert(Perks.setCityTheme(state, 'founder').ok, 'theme unlock');
+  const named = Perks.setBuildingLabel(state, 'area1-b1', {
+    name: '  The \u0007Big   One  ',
+    plaque: 'x'.repeat(90),
+  });
+  assert(named.ok, 'label saved');
+  assert(state.businesses['area1-b1'].customName === 'The Big One', 'name sanitized');
+  assert(state.businesses['area1-b1'].plaque.length === Perks.PLAQUE_MAX, 'plaque clamped');
+
+  const saved = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(saved.perks.environment === 'snow' && saved.perks.theme === 'founder', 'perks persisted');
+  assert(saved.businesses['area1-b1'].customName === 'The Big One', 'name persisted');
+  const repaired = normalizeState({ perks: { environment: 'hack', theme: 'hack' } });
+  assert(repaired.perks.environment === 'auto' && repaired.perks.theme === 'standard', 'invalid perks repaired');
+  const panel = UI.storeVipScreen(saved);
+  assert(panel.includes("Mayor's Environment Control") && panel.includes("Founder's Monolith"), 'perk controls render');
+  assert(UI.modalBuildingLabel(saved, 'area1-b1').includes('The Big One'), 'rename modal prefilled');
 });
 
 /* ------------------------------------------------------------------ done */

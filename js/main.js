@@ -25,6 +25,7 @@ import * as Store from './core/store.js';
 import { billing } from './services/billing.js';
 import * as Vip from './core/vip.js';
 import { applyTimeSkip } from './core/timeSkip.js';
+import * as Perks from './core/perks.js';
 import * as Crisis from './core/crisis.js';
 import * as World from './core/world.js';
 import * as Managers from './core/managers.js';
@@ -107,6 +108,10 @@ const REASONS = {
   'lease-inactive': 'Lease is inactive',
   'nothing-due': 'Nothing is due',
   'vip-locked': 'A Velocity Pass is required to upgrade VP',
+  'lifetime-required': 'The Lifetime Founder unlock is required for that perk',
+  'unknown-environment': 'Unknown environment preset',
+  'unknown-theme': 'Unknown city theme',
+  'unknown-business': 'That business no longer exists',
   'insufficient-gems': 'Not enough Gems',
   'duplicate-skip': 'That time skip was already processed',
   'no-income': 'No eligible business income right now',
@@ -1054,6 +1059,65 @@ const actions = {
       return;
     }
     toast(`Worker slot ${result.slots} unlocked`, 'good');
+    safeSave();
+    refresh(true);
+  },
+  maxAll() {
+    if (!Vip.hasLifetimeVip(game.state)) {
+      toast('MAX ALL is a Lifetime VIP perk', 'bad');
+      return;
+    }
+    // Core buys the whole batch without rendering; one save, one repaint and
+    // one confirmation chime for the lot.
+    const result = Biz.maxAllUpgrades(game.state);
+    if (!result.purchases) {
+      toast('No affordable upgrades — earn a little more first', 'warn');
+      return;
+    }
+    sound('gold');
+    const spent = Object.entries(result.spent).map(([currency, amount]) => money(currency, amount)).join(' · ');
+    toast(`+${result.purchases} Upgrades Purchased!${spent ? ` · ${spent}` : ''}`, 'gold');
+    safeSave();
+    refresh(true);
+  },
+  setEnvironment(el) {
+    const result = Perks.setEnvironment(game.state, el.dataset.mode);
+    if (!result.ok) {
+      toast(explain(result, 'gems'), 'bad');
+      return;
+    }
+    const label = Perks.ENVIRONMENT_BY_ID.get(result.environment)?.label ?? result.environment;
+    sound('click');
+    toast(`Environment locked: ${label}`, 'good');
+    safeSave();
+    refresh(true);
+  },
+  setCityTheme(el) {
+    const result = Perks.setCityTheme(game.state, el.dataset.theme);
+    if (!result.ok) {
+      toast(explain(result, 'gems'), 'bad');
+      return;
+    }
+    sound('gold');
+    toast(result.theme === 'founder' ? "Founder's gold trim applied" : 'Standard city theme restored', 'good');
+    safeSave();
+    refresh(true);
+  },
+  editBuildingName(el) {
+    openModal(UI.modalBuildingLabel(game.state, el.dataset.id));
+  },
+  saveBuildingName(el) {
+    const result = Perks.setBuildingLabel(game.state, el.dataset.id, {
+      name: $('building-name')?.value ?? '',
+      plaque: $('building-plaque')?.value ?? '',
+    });
+    if (!result.ok) {
+      toast(explain(result, 'gems'), 'bad');
+      return;
+    }
+    closeModal();
+    sound('gold');
+    toast(result.customName ? `Building renamed to ${result.customName}` : 'Building name cleared', 'good');
     safeSave();
     refresh(true);
   },

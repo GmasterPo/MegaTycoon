@@ -31,6 +31,10 @@ const BASE_GAME = {
   /** Returning-player window: capped and taxed so it cannot skip the game. */
   offlineCapMs: 15 * 60 * 1000,
   offlineEfficiency: 0.25,
+  /** Lifetime-founder perks: a 24h offline bank and the city monument. */
+  lifetimeOfflineCapMs: 24 * 60 * 60 * 1000,
+  founderMonumentMultiplier: 1.5,
+  founderMonumentOfflineBonus: 0.25,
   /** Inactive-city idle catch-up: periodic, taxed and capped per pass. */
   inactiveTickMs: 10 * 1000,
   inactiveMinMs: 1000,
@@ -69,6 +73,8 @@ const BASE_GAME = {
  */
 const LIVE_ECONOMY = {
   offlineCapMs: BASE_GAME.offlineCapMs,
+  lifetimeOfflineCapMs: BASE_GAME.lifetimeOfflineCapMs,
+  founderMonumentMultiplier: BASE_GAME.founderMonumentMultiplier,
   incomeMultiplier: 1,
 };
 
@@ -80,6 +86,8 @@ const LIVE_ECONOMY = {
 export const GAME = Object.freeze(
   Object.defineProperties({ ...BASE_GAME }, {
     offlineCapMs: { enumerable: true, get: () => LIVE_ECONOMY.offlineCapMs },
+    lifetimeOfflineCapMs: { enumerable: true, get: () => LIVE_ECONOMY.lifetimeOfflineCapMs },
+    founderMonumentMultiplier: { enumerable: true, get: () => LIVE_ECONOMY.founderMonumentMultiplier },
     ratePerProductivity: {
       enumerable: true,
       get: () => BASE_GAME.ratePerProductivity * LIVE_ECONOMY.incomeMultiplier,
@@ -94,6 +102,8 @@ export const GAME = Object.freeze(
 export const GAME_CONFIG_DEFAULTS = Object.freeze({
   economy: Object.freeze({
     offlineCapHours: BASE_GAME.offlineCapMs / 3_600_000,
+    lifetimeOfflineCapHours: BASE_GAME.lifetimeOfflineCapMs / 3_600_000,
+    founderMonumentMultiplier: BASE_GAME.founderMonumentMultiplier,
     incomeMultiplier: 1,
   }),
 });
@@ -104,9 +114,20 @@ export function normalizeEconomyConfig(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return economy;
   // A week is the sane ceiling for an offline cap; a negative, NaN or huge row
   // is clamped rather than silently paying nothing or everything.
-  const hours = Number(value.offlineCapHours);
+  const hours = Number(value.offlineCapHours ?? value.offline_cap_hours);
   if (Number.isFinite(hours) && hours >= 0) economy.offlineCapHours = Math.min(hours, 168);
-  const multiplier = Number(value.incomeMultiplier);
+  // Lifetime founders get their own, longer bank: `lifetime_offline_cap_hours`
+  // (or camelCase) tunes it, and it is clamped to a week like the standard one.
+  const lifetimeHours = Number(value.lifetimeOfflineCapHours ?? value.lifetime_offline_cap_hours);
+  if (Number.isFinite(lifetimeHours) && lifetimeHours >= 0) {
+    economy.lifetimeOfflineCapHours = Math.min(lifetimeHours, 168);
+  }
+  // Founder's Monolith: total city income multiplier for Lifetime VIPs only.
+  const monument = Number(value.founderMonumentMultiplier ?? value.founder_monument_multiplier);
+  if (Number.isFinite(monument) && monument >= 1) {
+    economy.founderMonumentMultiplier = Math.min(monument, 10);
+  }
+  const multiplier = Number(value.incomeMultiplier ?? value.income_multiplier);
   if (Number.isFinite(multiplier) && multiplier > 0) {
     economy.incomeMultiplier = Math.min(multiplier, 100);
   }
@@ -122,6 +143,12 @@ export function applyEconomyConfig(economy) {
   const values = normalizeEconomyConfig(economy);
   if (values.offlineCapHours !== undefined) {
     LIVE_ECONOMY.offlineCapMs = Math.round(values.offlineCapHours * 3_600_000);
+  }
+  if (values.lifetimeOfflineCapHours !== undefined) {
+    LIVE_ECONOMY.lifetimeOfflineCapMs = Math.round(values.lifetimeOfflineCapHours * 3_600_000);
+  }
+  if (values.founderMonumentMultiplier !== undefined) {
+    LIVE_ECONOMY.founderMonumentMultiplier = values.founderMonumentMultiplier;
   }
   if (values.incomeMultiplier !== undefined) {
     LIVE_ECONOMY.incomeMultiplier = values.incomeMultiplier;

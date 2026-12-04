@@ -46,7 +46,8 @@ import { accountStatus } from '../net/server.js';
 import { CITY_BY_ID } from '../data/world.js';
 import { STORE_CATEGORIES } from '../data/store.js';
 import { BOOST_TIERS, STACKING_NOTE, TIME_SKIPS, VIP, VP } from '../data/vip.js';
-import { boostTier, isVipTesting, isVipUnlocked, vipEntitlement } from '../core/vip.js';
+import { boostTier, hasLifetimeVip, isVipTesting, isVipUnlocked, vipEntitlement } from '../core/vip.js';
+import { CITY_THEMES, ENVIRONMENTS } from '../core/perks.js';
 import { timeSkipQuote } from '../core/timeSkip.js';
 import { sirensQuote } from '../core/incidentSupport.js';
 import {
@@ -94,6 +95,14 @@ function currencyPill(currency, amount, extra = '') {
 
 function stat(label, value, hint = '') {
   return `<div class="stat"><span>${esc(label)}</span><strong>${value}</strong>${hint ? `<small>${hint}</small>` : ''}</div>`;
+}
+
+/** Bulk "MAX ALL" upgrade button, locked for non-Lifetime players. */
+function maxAllButton(state) {
+  const lifetime = hasLifetimeVip(state);
+  return `<button type="button" class="btn ${lifetime ? 'gold' : 'ghost'} small" data-action="maxAll" ${lifetime ? '' : 'disabled title="Lifetime VIP"'}>
+    ${lifetime ? '⏫ MAX ALL' : '🔒 MAX ALL — Lifetime VIP'}
+  </button>`;
 }
 
 /* ------------------------------------------------------------------ HUD */
@@ -172,9 +181,18 @@ function businessPanel(state, businessId) {
   const founded = Boolean(state.districtFounded?.[district.id]);
   const nextLease = snapshot.nextLeaseAt;
 
+  const customName = typeof business.customName === 'string' ? business.customName : '';
+  const plaque = typeof business.plaque === 'string' ? business.plaque : '';
+  const lifetime = hasLifetimeVip(state);
   const header = `<div class="panel-head">
-    <div class="panel-title"><span class="panel-icon" style="--c:${def.color}">${def.icon}</span><div><strong>${esc(def.name)}</strong><small>${esc(district.name)} · Level ${snapshot.level}</small></div></div>
+    <div class="panel-title"><span class="panel-icon" style="--c:${def.color}">${def.icon}</span><div><strong>${esc(customName || def.name)}</strong><small>${esc(district.name)} · Level ${snapshot.level}${customName ? ' · Founder landmark' : ''}</small></div></div>
     <button type="button" class="icon-btn" data-action="closePanel" aria-label="Close">✕</button>
+  </div>`;
+  const labelCard = `<div class="panel-actions">
+    ${plaque ? `<p class="muted small">🏷 ${esc(plaque)}</p>` : ''}
+    <button type="button" class="btn ghost small" data-action="editBuildingName" data-id="${businessId}" ${lifetime ? '' : 'disabled title="Lifetime VIP"'}>
+      ${lifetime ? '✎ Edit Name & Plaque' : '🔒 Edit Name & Plaque — Lifetime VIP'}
+    </button>
   </div>`;
 
   if (!districtUnlocked) {
@@ -210,6 +228,7 @@ function businessPanel(state, businessId) {
       ${snapshot.operational ? tag('OPERATIONAL', 'good') : tag('NOT OPERATIONAL', '')}
       ${leaseTone && crisis === 'normal' ? tag(snapshot.leaseStatus.toUpperCase(), leaseTone) : ''}
     </div>
+    ${labelCard}
     <div class="stat-row">
       ${stat('Income', `${currencyPill(snapshot.currency, snapshot.income)}<small>/s</small>`)}
       ${stat('Weekly net', currencyPill(snapshot.currency, snapshot.netWeekly))}
@@ -222,6 +241,7 @@ function businessPanel(state, businessId) {
       <span>Invested</span><strong>${money(snapshot.currency, snapshot.investment)}</strong>
     </div>
     <div class="panel-actions">
+      ${maxAllButton(state)}
       ${crisis === 'destroyed'
         ? `<button type="button" class="btn danger" data-action="openRebuild" data-id="${businessId}">Rebuild — ${money(snapshot.currency, business.destruction?.rebuildCost ?? 0)}</button>`
         : crisis === 'foreclosed'
@@ -281,6 +301,7 @@ function districtPanel(state, districtId) {
       ${stat('Income', `${currencyPill(district.currency, summary.income)}<small>/s</small>`)}
       ${stat('Rent / week', currencyPill(district.currency, summary.rent))}
     </div>
+    <div class="panel-actions">${maxAllButton(state)}</div>
     <div class="list scroll">
       ${businesses
         .map((business) => {
@@ -641,6 +662,7 @@ export function businessScreen(state, businessId) {
 
   <div class="card">
     <div class="card-head"><h3>Stations</h3><span class="muted">Buy, then upgrade forever</span></div>
+    <div class="panel-actions">${maxAllButton(state)}</div>
     <div class="station-table">
       ${stationRows(state, businessId)
         .map((row) => `<div class="station-line ${row.built ? '' : 'is-locked'}">
@@ -1085,6 +1107,8 @@ export function storeVipScreen(state) {
   const testing = entitlement.testing;
   const gems = balanceOf(state, 'gems');
   const exact = (value) => Math.round(value).toLocaleString('en-US');
+  const environment = state?.perks?.environment ?? 'auto';
+  const cityTheme = state?.perks?.theme ?? 'standard';
 
   const hero = `<section class="vip-hero ${unlocked ? 'is-unlocked' : ''}">
     <div class="vip-emblem">👑</div>
@@ -1140,6 +1164,32 @@ export function storeVipScreen(state) {
     </div>
   </section>`;
 
+  const lifetimePanel = `<section class="vip-section">
+    <div class="vip-section-head">
+      <div><h3>Founder's Lifetime Perks</h3><small>Only the ${esc(VIP.lifetimePrice)} Founder lifetime unlock includes these.</small></div>
+      ${entitlement.lifetime ? tag('ACTIVE', 'gold') : tag('LOCKED', 'warn')}
+    </div>
+    <div class="vip-environment">
+      <strong>Mayor's Environment Control</strong>
+      <small>Lock the sky over the city. Auto follows the natural day/night cycle.</small>
+      <div class="skip-grid">
+        ${ENVIRONMENTS.map((option) => `<button type="button" class="btn small ${environment === option.id ? 'gold' : 'ghost'}" data-action="setEnvironment" data-mode="${option.id}" ${entitlement.lifetime ? '' : 'disabled'}>${option.icon} ${esc(option.label)}</button>`).join('')}
+      </div>
+      ${entitlement.lifetime ? '' : '<p class="muted small">🔒 Lifetime VIP unlocks the manual weather and lighting locks.</p>'}
+    </div>
+    <div class="vip-environment">
+      <strong>City visual theme</strong>
+      <small>Standard concrete, or the Founder's gold trim on every building.</small>
+      <div class="panel-actions">
+        ${CITY_THEMES.map((theme) => `<button type="button" class="btn small ${cityTheme === theme.id ? 'gold' : 'ghost'}" data-action="setCityTheme" data-theme="${theme.id}" ${entitlement.lifetime ? '' : 'disabled'}>${esc(theme.label)}</button>`).join('')}
+      </div>
+    </div>
+    <div class="kv">
+      <span>Founder's Monolith</span><strong>${entitlement.lifetime ? `+${Math.round((GAME.founderMonumentMultiplier - 1) * 100)}% city income` : 'Locked'}</strong>
+      <span>Offline bank</span><strong>${entitlement.lifetime ? `${Math.round(GAME.lifetimeOfflineCapMs / 3_600_000)}h · +${Math.round(GAME.founderMonumentOfflineBonus * 100)}% efficiency` : `${Math.round(GAME.offlineCapMs / 60_000)} min`}</strong>
+    </div>
+  </section>`;
+
   const testingCard = `<section class="vip-testing">
     <div>
       <strong>Testing controls</strong>
@@ -1151,7 +1201,7 @@ export function storeVipScreen(state) {
     </div>
   </section>`;
 
-  return `${hero}${features}${skips}${testingCard}
+  return `${hero}${features}${lifetimePanel}${skips}${testingCard}
     <p class="store-legal">VIP purchases are a storefront preview: the unlock button never contacts a payment provider or grants VIP. Use the local testing controls to review the gameplay systems.</p>`;
 }
 
@@ -1194,6 +1244,25 @@ export function modalVipUnlock(kind = 'pass') {
     <ul class="vip-benefits">${VIP.benefits.map((benefit) => `<li>${esc(benefit)}</li>`).join('')}</ul>
     <p class="notice">This is a storefront preview. Confirming does not contact a payment provider, charge money or grant VIP.</p>
     <div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Cancel</button><button type="button" class="btn gold" data-action="confirmVipPurchase">Continue</button></div></div>`;
+}
+
+export function modalBuildingLabel(state, businessId) {
+  const business = state?.businesses?.[businessId];
+  const def = BUSINESS_BY_ID[businessId];
+  if (!business || !def) return '';
+  const lifetime = hasLifetimeVip(state);
+  if (!lifetime) {
+    return `<div class="modal-card"><div class="modal-head"><h2>Edit name & plaque</h2><span class="vip-badge">VIP</span></div><p class="notice">Lifetime VIP unlocks custom building names and landmark plaques.</p><div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Close</button></div></div>`;
+  }
+  return `<div class="modal-card"><div class="modal-head"><h2>Edit name & plaque</h2><span class="vip-badge">FOUNDER</span></div>
+    <p class="muted small">${esc(def.name)} · ${esc(DISTRICT_BY_ID[def.districtId].name)}</p>
+    <label class="field"><span>Building name (24 characters)</span><input id="building-name" maxlength="24" value="${esc(business.customName ?? '')}" placeholder="${esc(def.name)}" /></label>
+    <label class="field"><span>Landmark plaque (60 characters, optional)</span><input id="building-plaque" maxlength="60" value="${esc(business.plaque ?? '')}" placeholder="A short landmark note" /></label>
+    <div class="modal-actions">
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+      <button type="button" class="btn gold" data-action="saveBuildingName" data-id="${businessId}">Save name & plaque</button>
+    </div>
+  </div>`;
 }
 
 export function modalVipUnavailable() {
@@ -1440,8 +1509,11 @@ export function modalDraw(result) {
 export function modalOffline(report) {
   const amounts = Object.entries(report.amounts ?? {});
   const crisisEvents = (report.crisisEvents ?? []).filter((event) => event.notify).slice(-5);
+  const lifetimeBank = Boolean(report.lifetimeBank);
+  const capMs = Number(report.capMs) > 0 ? Number(report.capMs) : GAME.offlineCapMs;
+  const capLabel = capMs >= 3_600_000 ? `${Math.round(capMs / 3_600_000)}h` : `${Math.round(capMs / 60_000)} min`;
   return `<div class="modal-card">
-    <div class="card-head"><h3>Welcome back</h3></div>
+    <div class="card-head"><h3>Welcome back</h3>${lifetimeBank ? tag('24h Lifetime Bank Active', 'gold') : ''}</div>
     <p class="muted">Your businesses kept working while you were away.</p>
     ${crisisEvents.length ? `<div class="offline-crisis"><strong>While you were away</strong>${crisisEvents.map((event) => `<div class="offline-row"><span>${esc(CRISIS_LABELS[event.type] ?? event.type)} · ${esc(event.businessName ?? 'Citywide')}</span><strong>${event.amount ? money(event.currency ?? 'cash', Math.abs(event.amount)) : ''}</strong></div>`).join('')}</div>` : ''}
     <div class="offline-summary">
@@ -1450,7 +1522,7 @@ export function modalOffline(report) {
         ? amounts.map(([currency, amount]) => `<div class="offline-row"><span>${CURRENCIES[currency].name}</span><strong>${currencyPill(currency, amount)}</strong></div>`).join('')
         : '<p class="muted small">No income was generated — open a business and build some stations.</p>'}
     </div>
-    <p class="muted small">Offline earnings are capped at ${Math.round(GAME.offlineCapMs / 60000)} minutes and paid at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency. Leases are paused while you are away, so you never return to a rent avalanche.</p>
+    <p class="muted small">Offline earnings are capped at ${capLabel} and paid at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency${lifetimeBank ? `, plus the Founder's Monolith's +${Math.round(GAME.founderMonumentOfflineBonus * 100)}%` : ''}. Leases are paused while you are away, so you never return to a rent avalanche.</p>
     <button type="button" class="btn primary" data-action="collectOffline">Collect</button>
   </div>`;
 }

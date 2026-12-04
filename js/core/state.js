@@ -20,6 +20,7 @@ import { createPityState } from '../../game-dev/tycoon-toolkit/src/workers/pity.
 import { GAME, DISTRICTS, RARITY_BY_ID, allBusinesses, CURRENCIES } from '../data/config.js';
 import { addMoney, createWalletSet, normalizeWallets } from './economy.js';
 import { boostTier, createVipState, createVpState, vpMilestoneList } from './vip.js';
+import { createPerksState, normalizePerks, sanitizeName, sanitizePlaque } from './perks.js';
 import { VP } from '../data/vip.js';
 import { createBusinessCrisis, createCrisisState } from '../data/crisis.js';
 import { createDamageState, normalizeIdleEventState } from '../data/idleEvents.js';
@@ -37,6 +38,9 @@ export function createBusinessState(def) {
     id: def.id,
     districtId: def.districtId,
     index: def.index,
+    /** Lifetime VIP: custom name (max 24) and landmark plaque (max 60). */
+    customName: '',
+    plaque: '',
     unlocked: false,
     owned: false,
     purchasedAt: null,
@@ -93,6 +97,7 @@ export function createInitialState(now = Date.now()) {
     fragments: 0,
     wallets: createWalletSet(),
     vip: createVipState(),
+    perks: createPerksState(),
     boosts: {},
     crisis: createCrisisState(now),
     pity: {
@@ -263,6 +268,8 @@ export function normalizeState(raw = {}) {
       slots,
       assignments: Array.from({ length: slots }, (_, index) => saved.assignments?.[index] ?? null),
       history: { ...fresh.history, ...(saved.history ?? {}) },
+      customName: sanitizeName(saved.customName),
+      plaque: sanitizePlaque(saved.plaque),
       lease,
       leaseCrisis: {
         ...defaultCrisis.lease,
@@ -373,6 +380,7 @@ export function normalizeState(raw = {}) {
         }))
       : [],
   };
+  state.perks = normalizePerks(raw.perks);
   const savedCrisis = raw.crisis && typeof raw.crisis === 'object' ? raw.crisis : {};
   state.crisis = {
     ...createCrisisState(now),

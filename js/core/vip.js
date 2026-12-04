@@ -110,6 +110,17 @@ export function isVipTesting(state) {
 }
 
 /**
+ * The Lifetime Founder entitlement, and the only gate for the founder perks.
+ *
+ * The local testing VIP is the dev/mock fallback: QA activates it from the VIP
+ * tab, and every perk behaves as if the lifetime SKU had been bought. A real
+ * purchase writes `vip.lifetime`, so production never falls back to anything.
+ */
+export function hasLifetimeVip(state, now = Date.now()) {
+  return vipEntitlement(state, now).lifetime || isVipTesting(state);
+}
+
+/**
  * Local development toggle, kept away from the production unlock button.
  * Testing activation is reversible; a future permanent grant is not.
  */

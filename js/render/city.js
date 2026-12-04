@@ -6,6 +6,8 @@
 
 import { DISTRICTS, DISTRICT_BY_ID, BUSINESS_BY_ID } from '../data/config.js';
 import { CITY_BY_ID } from '../data/world.js';
+import { hasLifetimeVip } from '../core/vip.js';
+import { ENVIRONMENT_BY_ID, FOUNDER_MONUMENT } from '../core/perks.js';
 
 export const WORLD = { w: 2900, h: 1800 };
 
@@ -185,6 +187,7 @@ export class CityMap {
     this.hover = null;
     this.cars = this.makeCars();
     this.people = this.makePeople();
+    this.weather = this.makeWeather();
     this.time = 0;
     this.resize();
     this.bind();
@@ -209,6 +212,173 @@ export class CityMap {
       vy: ((index % 7) - 3) * 4,
       color: ['#cbd5e1', '#f5c451', '#62c98a', '#e0574f'][index % 4],
     }));
+  }
+
+  /** Deterministic screen-space particles for the locked rain/snow presets. */
+  makeWeather() {
+    let seed = 1337;
+    const next = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    return Array.from({ length: 110 }, () => ({
+      x: next(),
+      y: next(),
+      speed: 0.55 + next() * 0.9,
+      drift: (next() - 0.5) * 0.3,
+      size: 0.6 + next() * 1.4,
+    }));
+  }
+
+  /** The locked Lifetime-VIP sky, or the natural cycle for everyone else. */
+  environment() {
+    return ENVIRONMENT_BY_ID.get(this.state?.perks?.environment) ?? ENVIRONMENT_BY_ID.get('auto');
+  }
+
+  /** Founder's gold trim is a Lifetime-VIP-only city visual theme. */
+  goldTrim() {
+    return this.state?.perks?.theme === 'founder' && hasLifetimeVip(this.state);
+  }
+
+  /** Warm/cool screen tint for a locked environment (Auto paints nothing). */
+  drawEnvironmentOverlay(ctx) {
+    const environment = this.environment();
+    if (!environment?.tint) return;
+    const [r, g, b, a] = environment.tint;
+    ctx.save();
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a})`;
+    ctx.fillRect(0, 0, this.width, this.height);
+    if (environment.id === 'golden') {
+      const sun = ctx.createLinearGradient(0, this.height * 0.12, 0, this.height);
+      sun.addColorStop(0, 'rgba(255, 205, 120, 0.2)');
+      sun.addColorStop(1, 'rgba(255, 150, 60, 0.03)');
+      ctx.fillStyle = sun;
+      ctx.fillRect(0, 0, this.width, this.height);
+    }
+    if (environment.id === 'cyber' || environment.id === 'rain') {
+      const neon = ctx.createLinearGradient(0, 0, this.width, this.height);
+      neon.addColorStop(0, 'rgba(80, 40, 160, 0.14)');
+      neon.addColorStop(1, 'rgba(20, 120, 160, 0.1)');
+      ctx.fillStyle = neon;
+      ctx.fillRect(0, 0, this.width, this.height);
+    }
+    ctx.restore();
+  }
+
+  /** Ambient particles: rain streaks or drifting snowflakes. */
+  drawWeather(ctx, dtMs) {
+    const kind = this.environment()?.particles;
+    if (!kind) return;
+    const dt = Math.max(0, Math.min(80, dtMs)) / 1000;
+    ctx.save();
+    if (kind === 'rain') {
+      ctx.strokeStyle = 'rgba(150, 200, 255, 0.5)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (const drop of this.weather) {
+        drop.y += drop.speed * dt * 0.95;
+        drop.x += drop.drift * dt * 0.1;
+        if (drop.y > 1.05) {
+          drop.y = -0.05;
+          drop.x = (drop.x + 0.37) % 1;
+        }
+        const x = drop.x * this.width;
+        const y = drop.y * this.height;
+        ctx.moveTo(x, y);
+        ctx.lineTo(x - 4, y + 16 + drop.speed * 6);
+      }
+      ctx.stroke();
+    } else if (kind === 'snow') {
+      ctx.fillStyle = 'rgba(240, 248, 255, 0.72)';
+      for (const flake of this.weather) {
+        flake.y += flake.speed * dt * 0.12;
+        if (flake.y > 1.02) {
+          flake.y = -0.02;
+          flake.x = (flake.x + 0.53) % 1;
+        }
+        const x = flake.x * this.width + Math.sin(this.time * 0.5 + flake.size * 6) * 8;
+        ctx.beginPath();
+        ctx.arc(x, flake.y * this.height, flake.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  /**
+   * The Founder's Monolith: an animated golden sky-spire on the central
+   * avenue. Lifetime VIPs see the tower; everyone else sees its locked pedestal.
+   */
+  drawMonument(ctx) {
+    const lifetime = hasLifetimeVip(this.state);
+    const { x, y } = FOUNDER_MONUMENT;
+    const t = this.time;
+    ctx.save();
+    ctx.fillStyle = 'rgba(8, 10, 16, 0.6)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 30, 62, 20, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (!lifetime) {
+      ctx.fillStyle = 'rgba(120, 130, 148, 0.35)';
+      ctx.fillRect(x - 22, y + 2, 44, 26);
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x - 22, y + 2, 44, 26);
+      ctx.fillStyle = 'rgba(230, 236, 246, 0.7)';
+      ctx.font = '700 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🔒 FOUNDER', x, y - 12);
+      ctx.textAlign = 'start';
+      ctx.restore();
+      return;
+    }
+
+    const glow = ctx.createRadialGradient(x, y - 40, 4, x, y - 40, 78);
+    glow.addColorStop(0, 'rgba(255, 214, 110, 0.42)');
+    glow.addColorStop(1, 'rgba(255, 214, 110, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(x - 84, y - 124, 168, 168);
+
+    ctx.fillStyle = '#f5c451';
+    ctx.beginPath();
+    ctx.moveTo(x - 12, y + 28);
+    ctx.lineTo(x, y - 54);
+    ctx.lineTo(x + 12, y + 28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 244, 208, 0.55)';
+    ctx.beginPath();
+    ctx.moveTo(x - 4, y + 28);
+    ctx.lineTo(x, y - 50);
+    ctx.lineTo(x + 3, y + 28);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 226, 150, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.save();
+    ctx.translate(x, y - 10);
+    ctx.rotate((t * 0.6) % (Math.PI * 2));
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 34, 12, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.rotate(Math.PI / 2);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 26, 9, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(255, 240, 190, 0.95)';
+    ctx.beginPath();
+    ctx.arc(x, y - 56, 4 + Math.sin(t * 2) * 1.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f5c451';
+    ctx.font = '700 10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText("FOUNDER'S MONOLITH", x, y + 48);
+    ctx.textAlign = 'start';
+    ctx.restore();
   }
 
   setState(state) {
@@ -424,8 +594,13 @@ export class CityMap {
       if (!this.state.districts[district.id]?.unlocked && visible(district)) this.drawDistrict(ctx, district, false);
     }
     this.drawPeople(ctx, dtMs);
+    this.drawMonument(ctx);
 
     ctx.restore();
+    // Locked environment tint and particles live in screen space so they cover
+    // the city without changing the camera or a single gameplay timer.
+    this.drawEnvironmentOverlay(ctx);
+    this.drawWeather(ctx, dtMs);
   }
 
   drawGround(ctx) {
@@ -661,6 +836,31 @@ export class CityMap {
       roundRect(ctx, buildingRect.x + 4, bodyY, buildingRect.w - 8, bodyH, 8);
       ctx.fill();
 
+      // Founder's Gold Trim: a subtle gold edge on every open building.
+      if (this.goldTrim()) {
+        ctx.strokeStyle = 'rgba(245, 196, 81, 0.6)';
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, buildingRect.x + 4, bodyY, buildingRect.w - 8, bodyH, 8);
+        ctx.stroke();
+      }
+
+      // Neon window/streetlight glow for the locked night presets.
+      const environment = this.state?.perks?.environment;
+      if (environment === 'cyber' || environment === 'rain') {
+        const cx = buildingRect.x + buildingRect.w / 2;
+        const halo = ctx.createRadialGradient(cx, bodyY + bodyH * 0.6, 2, cx, bodyY + bodyH * 0.6, buildingRect.w * 0.62);
+        halo.addColorStop(0, 'rgba(140, 220, 255, 0.22)');
+        halo.addColorStop(1, 'rgba(140, 220, 255, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.ellipse(cx, bodyY + bodyH * 0.6, buildingRect.w * 0.6, bodyH * 0.55, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(245, 196, 81, 0.2)';
+        ctx.beginPath();
+        ctx.ellipse(cx, bodyY + bodyH + 4, buildingRect.w * 0.55, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
       // Roof highlight + windows
       ctx.fillStyle = 'rgba(255,255,255,0.18)';
       roundRect(ctx, buildingRect.x + 8, bodyY + 6, buildingRect.w - 16, Math.max(6, bodyH * 0.16), 4);
@@ -776,14 +976,39 @@ export class CityMap {
         ctx.fill();
       }
 
-      // Nameplate
-      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      // Nameplate: a custom Lifetime-VIP name is always shown; hovering or
+      // selecting it draws the gold landmark plate, and a selected building
+      // also shows its optional plaque note above it.
+      const customName = typeof business?.customName === 'string' ? business.customName : '';
+      const plaque = typeof business?.plaque === 'string' ? business.plaque : '';
+      const landmark = Boolean(customName) && (selected || hovered);
+      const plateCenter = buildingRect.x + buildingRect.w / 2;
+      if (plaque && selected) {
+        const note = truncate(plaque, Math.max(10, Math.floor((buildingRect.w - 20) / 4.6)));
+        ctx.font = 'italic 600 8px system-ui, sans-serif';
+        const noteW = Math.min(buildingRect.w - 8, ctx.measureText(note).width + 12);
+        ctx.fillStyle = 'rgba(26, 20, 8, 0.92)';
+        roundRect(ctx, plateCenter - noteW / 2, bodyY + bodyH - 34, noteW, 13, 4);
+        ctx.fill();
+        ctx.fillStyle = '#f5dc9c';
+        ctx.textAlign = 'center';
+        ctx.fillText(note, plateCenter, bodyY + bodyH - 24.5);
+        ctx.textAlign = 'start';
+      }
+      ctx.fillStyle = landmark ? 'rgba(36, 27, 8, 0.92)' : 'rgba(0,0,0,0.55)';
       roundRect(ctx, buildingRect.x + 6, bodyY + bodyH - 19, buildingRect.w - 12, 15, 4);
       ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      if (landmark) {
+        ctx.strokeStyle = 'rgba(245, 196, 81, 0.85)';
+        ctx.lineWidth = 1;
+        roundRect(ctx, buildingRect.x + 6, bodyY + bodyH - 19, buildingRect.w - 12, 15, 4);
+        ctx.stroke();
+      }
+      const plate = customName || BUSINESS_BY_ID[id]?.name || '';
+      ctx.fillStyle = landmark ? '#f5c451' : 'rgba(255,255,255,0.9)';
       ctx.font = '700 9px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(truncate(BUSINESS_BY_ID[id]?.name ?? '', Math.max(6, Math.floor(buildingRect.w / 6.4))), buildingRect.x + buildingRect.w / 2, bodyY + bodyH - 11.5);
+      ctx.fillText(truncate(landmark ? `★ ${plate}` : plate, Math.max(6, Math.floor(buildingRect.w / 6.4))), plateCenter, bodyY + bodyH - 11.5);
       ctx.textAlign = 'start';
 
       // Owned badge (crisis badges take this corner when the building is in trouble)

@@ -36,7 +36,8 @@ import {
   stationSpec,
 } from '../data/config.js';
 import { cityById } from '../data/world.js';
-import { spendMoney } from './economy.js';
+import { balanceOf, spendMoney } from './economy.js';
+import { founderMonumentMultiplier } from './perks.js';
 import { prestigeIncomeFactor } from './meta.js';
 import { bunkerCurrencyMultiplier } from './bunkers.js';
 import { tradeMultiplier } from './trade.js';
@@ -160,7 +161,7 @@ export function grossIncomeOf(state, business, now = Date.now()) {
   const prestige = prestigeIncomeFactor(state);
   const currency = currencyOfBusiness(business.id);
   const bunkerShop = bunkerCurrencyMultiplier(state, currency);
-  return productivityOf(state, business) * GAME.ratePerProductivity * vp * boost * prestige * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business);
+  return productivityOf(state, business) * GAME.ratePerProductivity * vp * boost * prestige * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business) * founderMonumentMultiplier(state);
 }
 
 /** Effective income per second in the district's currency. */
@@ -410,6 +411,47 @@ export function upgradeBusinessLevel(state, businessId, now = Date.now()) {
   business.history.invested += cost;
   business.lastUpgradeAt = now;
   return { ok: true, cost, currency, level: business.level };
+}
+
+/**
+ * "MAX ALL": buy the cheapest affordable upgrade (a built station or a
+ * business level) across every open business, and repeat until the wallet can
+ * no longer cover the cheapest one. Nothing renders and nothing saves inside
+ * the loop, so the caller applies the whole batch with one save and one
+ * re-render. Only Lifetime VIPs reach this from the UI.
+ */
+export function maxAllUpgrades(state, now = Date.now()) {
+  const spent = {};
+  let purchases = 0;
+  for (let guard = 0; guard < 500; guard += 1) {
+    let best = null;
+    for (const business of Object.values(state.businesses)) {
+      if (!business.unlocked) continue;
+      if (['destroyed', 'foreclosed', 'strike', 'delinquent'].includes(crisisStatusOf(business))) continue;
+      const currency = currencyOfBusiness(business.id);
+      const available = balanceOf(state, currency);
+      const types = stationTypes(business.id);
+      for (let index = 0; index < business.stations.length; index += 1) {
+        // Upgrades only: building the next station is a separate decision.
+        if (!(business.stations[index].units > 0)) continue;
+        const cost = stationUpgradeCost(business.stations, types, types[index].id, TOOLKIT_CONFIG);
+        if (!(cost > 0) || cost > available) continue;
+        if (!best || cost < best.cost) best = { kind: 'station', businessId: business.id, index, cost };
+      }
+      const levelCost = businessUpgradeCost(state, business.id);
+      if (levelCost > 0 && levelCost <= available && (!best || levelCost < best.cost)) {
+        best = { kind: 'level', businessId: business.id, cost: levelCost };
+      }
+    }
+    if (!best) break;
+    const result = best.kind === 'level'
+      ? upgradeBusinessLevel(state, best.businessId, now)
+      : upgradeStationAt(state, best.businessId, best.index, now);
+    if (!result.ok) break;
+    spent[result.currency] = (spent[result.currency] ?? 0) + result.cost;
+    purchases += 1;
+  }
+  return { ok: true, purchases, spent };
 }
 
 /** Cost of the next worker slot. */
