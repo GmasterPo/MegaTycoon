@@ -21,6 +21,11 @@ import { GAME, DISTRICTS, RARITY_BY_ID, allBusinesses, CURRENCIES } from '../dat
 import { addMoney, createWalletSet, normalizeWallets } from './economy.js';
 import { boostTier, createVipState, createVpState, vpMilestoneList } from './vip.js';
 import { createPerksState, normalizePerks, sanitizeName, sanitizePlaque } from './perks.js';
+import {
+  createRewardedAdsState,
+  normalizeRewardedAds,
+  normalizeRewardedBoost,
+} from './rewardedAds.js';
 import { VP } from '../data/vip.js';
 import { createBusinessCrisis, createCrisisState } from '../data/crisis.js';
 import { createDamageState, normalizeIdleEventState } from '../data/idleEvents.js';
@@ -98,6 +103,9 @@ export function createInitialState(now = Date.now()) {
     wallets: createWalletSet(),
     vip: createVipState(),
     perks: createPerksState(),
+    // Rewarded ads: today's counter and the temporary 2× income boost.
+    rewardedAds: createRewardedAdsState(now),
+    rewardedBoost: null,
     boosts: {},
     crisis: createCrisisState(now),
     pity: {
@@ -381,6 +389,8 @@ export function normalizeState(raw = {}) {
       : [],
   };
   state.perks = normalizePerks(raw.perks);
+  state.rewardedAds = normalizeRewardedAds(raw.rewardedAds);
+  state.rewardedBoost = normalizeRewardedBoost(raw.rewardedBoost);
   const savedCrisis = raw.crisis && typeof raw.crisis === 'object' ? raw.crisis : {};
   state.crisis = {
     ...createCrisisState(now),

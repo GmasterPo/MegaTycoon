@@ -17,10 +17,12 @@
 export const AD_PLACEMENTS = Object.freeze({
   /** Double the offline earnings shown in the Welcome Back dialog. */
   OFFLINE_DOUBLE: 'offline_double',
-  /** A free temporary income boost on one business. */
+  /** A free, temporary city-wide 2× income boost. */
   TEMP_INCOME_BOOST: 'temp_income_boost',
-  /** Free Gems or Cash. */
-  FREE_GEMS_OR_CASH: 'free_gems_or_cash',
+  /** A scaled Cash crate. */
+  FREE_CASH_CRATE: 'free_cash_crate',
+  /** A small Gem payout (`game_config.rewarded_ad_gem_payout`). */
+  FREE_GEMS: 'free_gems',
 });
 
 /**
@@ -30,14 +32,16 @@ export const AD_PLACEMENTS = Object.freeze({
 const AD_UNITS = Object.freeze({
   [AD_PLACEMENTS.OFFLINE_DOUBLE]: '',
   [AD_PLACEMENTS.TEMP_INCOME_BOOST]: '',
-  [AD_PLACEMENTS.FREE_GEMS_OR_CASH]: '',
+  [AD_PLACEMENTS.FREE_CASH_CRATE]: '',
+  [AD_PLACEMENTS.FREE_GEMS]: '',
 });
 
 /** Short, human labels for the mock dialog. */
 const PLACEMENT_LABELS = Object.freeze({
   [AD_PLACEMENTS.OFFLINE_DOUBLE]: 'Double offline earnings',
-  [AD_PLACEMENTS.TEMP_INCOME_BOOST]: 'Free temporary income boost',
-  [AD_PLACEMENTS.FREE_GEMS_OR_CASH]: 'Free Gems or Cash',
+  [AD_PLACEMENTS.TEMP_INCOME_BOOST]: 'Free temporary 2× income boost',
+  [AD_PLACEMENTS.FREE_CASH_CRATE]: 'Free Cash crate',
+  [AD_PLACEMENTS.FREE_GEMS]: 'Free Gems',
 });
 
 /** The test ad counts down this long before the reward can be claimed. */

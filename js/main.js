@@ -24,6 +24,7 @@ import * as Workers from './core/workers.js';
 import * as Store from './core/store.js';
 import { billing } from './services/billing.js';
 import { AD_PLACEMENTS, initAds, showRewardedAd } from './services/ads.js';
+import * as Reward from './core/rewardedAds.js';
 import * as Vip from './core/vip.js';
 import { applyTimeSkip } from './core/timeSkip.js';
 import * as Perks from './core/perks.js';
@@ -713,6 +714,51 @@ function closeModal() {
   }, 180);
 }
 
+/** A short duration such as `45 min`, `1h 30m`, for reward toasts. */
+function durationLabel(ms) {
+  const totalMinutes = Math.max(1, Math.round(Number(ms) / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
+}
+
+/** "Daily Limit Reached (5/5)", read from the live daily cap. */
+function dailyLimitLabel() {
+  const limit = Reward.dailyAdLimit();
+  return `Daily Limit Reached (${limit}/${limit})`;
+}
+
+/**
+ * One rewarded-ad flow shared by every reward button: check the daily cap,
+ * show the ad (VIP skips it), then count only a completed view. A cancelled
+ * ad changes nothing and uses no view.
+ */
+async function claimRewardedAd(placement, cancelledMessage) {
+  if (!Reward.canWatchRewardedAd(game.state)) {
+    toast(dailyLimitLabel(), 'warn');
+    return null;
+  }
+  let result;
+  try {
+    result = await showRewardedAd(placement);
+  } catch (error) {
+    console.warn('Rewarded ad failed:', error?.message ?? error);
+    toast('The ad could not be shown', 'bad');
+    return null;
+  }
+  if (!result?.rewarded) {
+    toast(cancelledMessage, 'warn');
+    return null;
+  }
+  const recorded = Reward.recordRewardedAd(game.state);
+  if (!recorded.ok) {
+    toast(dailyLimitLabel(), 'warn');
+    return null;
+  }
+  return result;
+}
+
 function showOffline(report) {
   const container = $('offline');
   if (!container) return;
@@ -720,7 +766,10 @@ function showOffline(report) {
   // once more; a fresh report always resets the doubled flag.
   game.offlineReport = report;
   game.offlineDoubled = Boolean(report.doubled);
-  container.innerHTML = UI.modalOffline(report, { vip: Vip.isVipUnlocked(game.state) });
+  container.innerHTML = UI.modalOffline(report, {
+    vip: Vip.isVipUnlocked(game.state),
+    remaining: Reward.adsRemaining(game.state),
+  });
   container.hidden = false;
   requestAnimationFrame(() => container.classList.add('is-open'));
 }
@@ -1746,18 +1795,11 @@ const actions = {
       toast('This payout was already doubled', 'gold');
       return;
     }
-    let result;
-    try {
-      result = await showRewardedAd(AD_PLACEMENTS.OFFLINE_DOUBLE);
-    } catch (error) {
-      console.warn('Rewarded ad failed:', error?.message ?? error);
-      toast('The ad could not be shown', 'bad');
-      return;
-    }
-    if (!result?.rewarded) {
-      toast('Ad cancelled — offline earnings were not doubled', 'warn');
-      return;
-    }
+    const result = await claimRewardedAd(
+      AD_PLACEMENTS.OFFLINE_DOUBLE,
+      'Ad cancelled — offline earnings were not doubled',
+    );
+    if (!result) return;
     game.offlineDoubled = true;
     // The payout was already credited once; this grants the same amounts a
     // second time, never a different or a computed number.
@@ -1772,31 +1814,46 @@ const actions = {
       'good',
     );
   },
-  async adBoost(el) {
-    const businessId = el.dataset.id;
-    const tierId = el.dataset.tier;
-    if (!businessId || !tierId) return;
-    let result;
-    try {
-      result = await showRewardedAd(AD_PLACEMENTS.TEMP_INCOME_BOOST);
-    } catch (error) {
-      console.warn('Rewarded ad failed:', error?.message ?? error);
-      toast('The ad could not be shown', 'bad');
-      return;
-    }
-    if (!result?.rewarded) {
-      toast('Ad cancelled — no boost applied', 'warn');
-      return;
-    }
-    const granted = Vip.grantAdBoost(game.state, businessId, tierId);
+  async rewardBoost() {
+    const result = await claimRewardedAd(
+      AD_PLACEMENTS.TEMP_INCOME_BOOST,
+      'Ad cancelled — no income boost applied',
+    );
+    if (!result) return;
+    const granted = Reward.grantIncomeBoost(game.state);
     if (!granted.ok) {
-      toast(REASONS[granted.reason] ?? 'Boost failed', 'bad');
+      toast('The income boost could not be applied', 'bad');
       return;
     }
     safeSave();
-    openModal(UI.modalBoost(game.state, businessId));
     refresh(true);
-    toast(`${granted.tier.name} active — no Gems spent`, 'good');
+    toast(
+      granted.extended
+        ? `2× income boost extended — ${durationLabel(granted.remainingMs)} left`
+        : `2× income boost active — ${durationLabel(granted.remainingMs)}`,
+      'good',
+    );
+  },
+  async rewardCashCrate() {
+    const result = await claimRewardedAd(
+      AD_PLACEMENTS.FREE_CASH_CRATE,
+      'Ad cancelled — no Cash crate granted',
+    );
+    if (!result) return;
+    const amount = Biz.cashCrateValue(game.state);
+    addMoney(game.state, 'cash', amount);
+    safeSave();
+    refresh(true);
+    toast(`Cash crate: +${money('cash', amount)}`, 'good');
+  },
+  async rewardGems() {
+    const result = await claimRewardedAd(AD_PLACEMENTS.FREE_GEMS, 'Ad cancelled — no Gems granted');
+    if (!result) return;
+    const amount = Math.max(1, Math.floor(Number(GAME.rewardedAdGemPayout) || 0));
+    addMoney(game.state, 'gems', amount);
+    safeSave();
+    refresh(true);
+    toast(`Free Gems: +${amount}`, 'good');
   },
 };
 

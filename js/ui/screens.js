@@ -27,6 +27,7 @@ import {
   leaseStateOf,
   slotUpgradeCost,
   stationRows,
+  cashCrateValue,
 } from '../core/business.js';
 import { districtUnlockInfo, objectiveFor } from '../core/progression.js';
 import * as Crisis from '../core/crisis.js';
@@ -49,6 +50,7 @@ import { BOOST_TIERS, STACKING_NOTE, TIME_SKIPS, VIP, VP } from '../data/vip.js'
 import { boostTier, hasLifetimeVip, isVipTesting, isVipUnlocked, vipEntitlement } from '../core/vip.js';
 import { CITY_THEMES, ENVIRONMENTS } from '../core/perks.js';
 import { timeSkipQuote } from '../core/timeSkip.js';
+import { adsRemaining, dailyAdLimit } from '../core/rewardedAds.js';
 import { sirensQuote } from '../core/incidentSupport.js';
 import {
   STORE_NOTICE,
@@ -1159,6 +1161,22 @@ export function storeVipScreen(state) {
     }).join('')}
   </div>`;
 
+  const rewardLimit = dailyAdLimit();
+  const rewardLeft = adsRemaining(state);
+  const dailyAdLabel = (text) => adRewardLabel({ vip: unlocked, remaining: rewardLeft, limit: rewardLimit }, text);
+  const dailyRewards = `<section class="vip-section">
+    <div class="vip-section-head">
+      <div><h3>Daily Rewards</h3><small>${rewardLeft > 0 ? `${rewardLeft} of ${rewardLimit} rewarded ads left today` : 'Daily limit reached — resets tomorrow'}</small></div>
+      ${tag(rewardLeft > 0 ? `${rewardLeft}/${rewardLimit}` : 'LIMIT', rewardLeft > 0 ? 'gold' : 'warn')}
+    </div>
+    <div class="reward-grid">
+      <button type="button" class="btn ${rewardLeft > 0 ? 'gold' : 'ghost'} small" data-action="rewardBoost" ${rewardLeft > 0 ? '' : 'disabled'}>${dailyAdLabel('2× Income Boost')}</button>
+      <button type="button" class="btn ${rewardLeft > 0 ? 'primary' : 'ghost'} small" data-action="rewardCashCrate" ${rewardLeft > 0 ? '' : 'disabled'}>${dailyAdLabel(`Free Cash Crate +${money('cash', cashCrateValue(state))}`)}</button>
+      <button type="button" class="btn ${rewardLeft > 0 ? 'primary' : 'ghost'} small" data-action="rewardGems" ${rewardLeft > 0 ? '' : 'disabled'}>${dailyAdLabel(`Free Gems +${Math.max(1, Math.floor(Number(GAME.rewardedAdGemPayout) || 0))}`)}</button>
+    </div>
+    <p class="muted small">Rewards come from a short test ad in this debug build; an active VIP claims instantly and uses the same daily count.</p>
+  </section>`;
+
   const skips = `<section class="vip-section">
     <div class="vip-section-head"><div><h3>Income Time Skips</h3><small>Simulate current production instantly. Rent reserve is deducted; leases are not advanced.</small></div><span class="vip-gem-pill">${CURRENCIES.gems.symbol} ${exact(gems)}</span></div>
     <div class="skip-grid">
@@ -1217,8 +1235,18 @@ export function storeVipScreen(state) {
     </div>
   </section>`;
 
-  return `${hero}${offlineAd}${features}${lifetimePanel}${skips}${testingCard}
+  return `${hero}${offlineAd}${dailyRewards}${features}${lifetimePanel}${skips}${testingCard}
     <p class="store-legal">VIP purchases are a storefront preview: the unlock button never contacts a payment provider or grants VIP. Use the local testing controls to review the gameplay systems.</p>`;
+}
+
+/**
+ * A rewarded-ad button label: the remaining daily ads and the VIP shortcut,
+ * or "Daily Limit Reached (5/5)" once the day's ads are used up.
+ */
+function adRewardLabel({ vip = false, remaining = null, limit = dailyAdLimit() }, text) {
+  if (Number.isFinite(remaining) && remaining <= 0) return `Daily Limit Reached (${limit}/${limit})`;
+  const counter = Number.isFinite(remaining) ? ` (${remaining}/${limit} left)` : '';
+  return `${text} · ${vip ? 'Instant Claim' : 'Watch Ad'}${counter}`;
 }
 
 function vipPct(value) {
@@ -1332,10 +1360,6 @@ export function modalBoost(state, businessId) {
   if (!snapshot) return '';
   const gems = balanceOf(state, 'gems');
   const boost = snapshot.boost;
-  const vip = isVipUnlocked(state);
-  // One free ad boost per visit, on the entry tier, so the reward is
-  // predictable and never blocks a Gem purchase.
-  const adTier = BOOST_TIERS[0];
   return `<div class="modal-card"><div class="modal-head"><h2>${esc(snapshot.def.name)} boost</h2>${tag('GEMS', 'gold')}</div>
     <div class="kv">
       <span>Productivity</span><strong>${snapshot.productivity.toFixed(2)} → ${snapshot.effectiveProductivity.toFixed(2)}</strong>
@@ -1352,12 +1376,6 @@ export function modalBoost(state, businessId) {
           Activate · ${CURRENCIES.gems.symbol}${tier.gems}
         </button>
       </article>`).join('')}
-    </div>
-    <div class="ad-reward">
-      <div><strong>Free ${esc(adTier.name)}</strong><small>+${Math.round(adTier.bonus * 100)}% output for ${fmtTime(adTier.durationMs)} · no Gems</small></div>
-      <button type="button" class="btn ${vip ? 'gold' : 'primary'} small" data-action="adBoost" data-id="${businessId}" data-tier="${adTier.id}">
-        ${vip ? 'Instant Claim (VIP)' : 'Watch Ad'}
-      </button>
     </div>
     <p class="muted small">Only this business is affected. A new boost replaces any remaining boost; boosts never stack with each other. Expiry is enforced while online and offline.</p>
     <div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Close</button></div></div>`;
@@ -1536,9 +1554,10 @@ export function modalDraw(result) {
   </div>`;
 }
 
-export function modalOffline(report, { vip = false } = {}) {
+export function modalOffline(report, { vip = false, remaining = null, limit = dailyAdLimit() } = {}) {
   const amounts = Object.entries(report.amounts ?? {});
   const doubled = Boolean(report.doubled);
+  const adSpent = doubled || (Number.isFinite(remaining) && remaining <= 0);
   const crisisEvents = (report.crisisEvents ?? []).filter((event) => event.notify).slice(-5);
   const lifetimeBank = Boolean(report.lifetimeBank);
   const capMs = Number(report.capMs) > 0 ? Number(report.capMs) : GAME.offlineCapMs;
@@ -1559,7 +1578,7 @@ export function modalOffline(report, { vip = false } = {}) {
     <div class="modal-actions">
       <button type="button" class="btn primary" data-action="collectOffline">Collect</button>
       ${amounts.length
-        ? `<button type="button" class="btn gold" data-action="doubleOffline" ${doubled ? 'disabled' : ''}>${doubled ? 'Doubled ✓' : vip ? 'Instant Claim (VIP) · Double' : 'Watch Ad · Double'}</button>`
+        ? `<button type="button" class="btn gold" data-action="doubleOffline" ${adSpent ? 'disabled' : ''}>${doubled ? 'Doubled ✓' : adRewardLabel({ vip, remaining, limit }, '2× Earnings')}</button>`
         : ''}
     </div>
   </div>`;

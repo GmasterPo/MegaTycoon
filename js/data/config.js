@@ -35,6 +35,11 @@ const BASE_GAME = {
   lifetimeOfflineCapMs: 24 * 60 * 60 * 1000,
   founderMonumentMultiplier: 1.5,
   founderMonumentOfflineBonus: 0.25,
+  /** Rewarded ads: a daily cap, a small Gem payout and a temporary 2× boost. */
+  rewardedAdDailyLimit: 5,
+  rewardedAdGemPayout: 5,
+  rewardedAdBoostMultiplier: 2,
+  rewardedAdBoostMinutes: 30,
   /** Inactive-city idle catch-up: periodic, taxed and capped per pass. */
   inactiveTickMs: 10 * 1000,
   inactiveMinMs: 1000,
@@ -76,6 +81,10 @@ const LIVE_ECONOMY = {
   lifetimeOfflineCapMs: BASE_GAME.lifetimeOfflineCapMs,
   founderMonumentMultiplier: BASE_GAME.founderMonumentMultiplier,
   founderMonumentOfflineBonus: BASE_GAME.founderMonumentOfflineBonus,
+  rewardedAdDailyLimit: BASE_GAME.rewardedAdDailyLimit,
+  rewardedAdGemPayout: BASE_GAME.rewardedAdGemPayout,
+  rewardedAdBoostMultiplier: BASE_GAME.rewardedAdBoostMultiplier,
+  rewardedAdBoostMinutes: BASE_GAME.rewardedAdBoostMinutes,
   incomeMultiplier: 1,
 };
 
@@ -93,6 +102,13 @@ export const GAME = Object.freeze(
       enumerable: true,
       get: () => LIVE_ECONOMY.founderMonumentOfflineBonus,
     },
+    rewardedAdDailyLimit: { enumerable: true, get: () => LIVE_ECONOMY.rewardedAdDailyLimit },
+    rewardedAdGemPayout: { enumerable: true, get: () => LIVE_ECONOMY.rewardedAdGemPayout },
+    rewardedAdBoostMultiplier: {
+      enumerable: true,
+      get: () => LIVE_ECONOMY.rewardedAdBoostMultiplier,
+    },
+    rewardedAdBoostMinutes: { enumerable: true, get: () => LIVE_ECONOMY.rewardedAdBoostMinutes },
     ratePerProductivity: {
       enumerable: true,
       get: () => BASE_GAME.ratePerProductivity * LIVE_ECONOMY.incomeMultiplier,
@@ -109,6 +125,11 @@ export const GAME_CONFIG_DEFAULTS = Object.freeze({
     offlineCapHours: BASE_GAME.offlineCapMs / 3_600_000,
     lifetimeOfflineCapHours: BASE_GAME.lifetimeOfflineCapMs / 3_600_000,
     founderMonumentMultiplier: BASE_GAME.founderMonumentMultiplier,
+    founderMonumentOfflineBonus: BASE_GAME.founderMonumentOfflineBonus,
+    rewardedAdDailyLimit: BASE_GAME.rewardedAdDailyLimit,
+    rewardedAdGemPayout: BASE_GAME.rewardedAdGemPayout,
+    rewardedAdBoostMultiplier: BASE_GAME.rewardedAdBoostMultiplier,
+    rewardedAdBoostMinutes: BASE_GAME.rewardedAdBoostMinutes,
     incomeMultiplier: 1,
   }),
 });
@@ -175,6 +196,26 @@ export function normalizeEconomyConfig(value) {
   if (monumentOffline !== undefined && monumentOffline >= 0) {
     economy.founderMonumentOfflineBonus = Math.min(monumentOffline, 5);
   }
+  // Rewarded ads: the daily cap, the Gem payout and the temporary boost
+  // are all tunable from the same `game_config` row.
+  const adLimit = configNumber(source.rewardedAdDailyLimit ?? source.rewarded_ad_daily_limit);
+  if (adLimit !== undefined && adLimit >= 0) {
+    economy.rewardedAdDailyLimit = Math.min(Math.floor(adLimit), 50);
+  }
+  const gemPayout = configNumber(source.rewardedAdGemPayout ?? source.rewarded_ad_gem_payout);
+  if (gemPayout !== undefined && gemPayout >= 0) {
+    economy.rewardedAdGemPayout = Math.min(Math.floor(gemPayout), 1000);
+  }
+  const boostMultiplier = configNumber(
+    source.rewardedAdBoostMultiplier ?? source.rewarded_ad_boost_multiplier,
+  );
+  if (boostMultiplier !== undefined && boostMultiplier >= 1) {
+    economy.rewardedAdBoostMultiplier = Math.min(boostMultiplier, 10);
+  }
+  const boostMinutes = configNumber(source.rewardedAdBoostMinutes ?? source.rewarded_ad_boost_minutes);
+  if (boostMinutes !== undefined && boostMinutes >= 1) {
+    economy.rewardedAdBoostMinutes = Math.min(boostMinutes, 1440);
+  }
   const multiplier = configNumber(source.incomeMultiplier ?? source.income_multiplier);
   if (multiplier !== undefined && multiplier > 0) {
     economy.incomeMultiplier = Math.min(multiplier, 100);
@@ -217,6 +258,18 @@ export function applyEconomyConfig(economy) {
   }
   if (values.founderMonumentOfflineBonus !== undefined) {
     LIVE_ECONOMY.founderMonumentOfflineBonus = values.founderMonumentOfflineBonus;
+  }
+  if (values.rewardedAdDailyLimit !== undefined) {
+    LIVE_ECONOMY.rewardedAdDailyLimit = values.rewardedAdDailyLimit;
+  }
+  if (values.rewardedAdGemPayout !== undefined) {
+    LIVE_ECONOMY.rewardedAdGemPayout = values.rewardedAdGemPayout;
+  }
+  if (values.rewardedAdBoostMultiplier !== undefined) {
+    LIVE_ECONOMY.rewardedAdBoostMultiplier = values.rewardedAdBoostMultiplier;
+  }
+  if (values.rewardedAdBoostMinutes !== undefined) {
+    LIVE_ECONOMY.rewardedAdBoostMinutes = values.rewardedAdBoostMinutes;
   }
   if (values.incomeMultiplier !== undefined) {
     LIVE_ECONOMY.incomeMultiplier = values.incomeMultiplier;

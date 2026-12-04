@@ -26,6 +26,7 @@ import {
 } from '../../game-dev/tycoon-toolkit/src/business/leases.js';
 import { evaluateBuyout, purchaseBuilding, stationProgress } from '../../game-dev/tycoon-toolkit/src/business/ownership.js';
 import { activeBoost, boostMultiplier, vpCostFor, vpMultiplierForBusiness, vpSummary } from './vip.js';
+import { rewardedIncomeMultiplier } from './rewardedAds.js';
 import { exponentialCost } from '../../game-dev/tycoon-toolkit/src/economy/scaling.js';
 import { workerBonus } from '../../game-dev/tycoon-toolkit/src/workers/worker-progression.js';
 import {
@@ -161,7 +162,19 @@ export function grossIncomeOf(state, business, now = Date.now()) {
   const prestige = prestigeIncomeFactor(state);
   const currency = currencyOfBusiness(business.id);
   const bunkerShop = bunkerCurrencyMultiplier(state, currency);
-  return productivityOf(state, business) * GAME.ratePerProductivity * vp * boost * prestige * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business) * founderMonumentMultiplier(state);
+  return productivityOf(state, business) * GAME.ratePerProductivity * vp * boost * prestige * rewardedIncomeMultiplier(state, now) * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business) * founderMonumentMultiplier(state);
+}
+
+/**
+ * A rewarded Cash crate: five minutes of the city's current Cash income,
+ * rounded down to the nearest 100 and never below 500. The rate already
+ * scales with districts, tiers, prestige and boosts, so the crate does too.
+ */
+export function cashCrateValue(state, now = Date.now()) {
+  const rate = Object.values(state.businesses ?? {})
+    .filter((business) => business.unlocked && currencyOfBusiness(business.id) === 'cash')
+    .reduce((sum, business) => sum + grossIncomeOf(state, business, now), 0);
+  return Math.max(500, Math.round((rate * 300) / 100) * 100);
 }
 
 /** Effective income per second in the district's currency. */

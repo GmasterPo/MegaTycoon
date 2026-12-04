@@ -305,18 +305,6 @@ export function activateBoost(state, businessId, tierId, now = Date.now()) {
   return { ok: true, boost: applyBoost(state, businessId, tier, now), tier, cost: tier.gems };
 }
 
-/**
- * A rewarded-ad boost: the same timed boost without spending Gems. The ad
- * itself is gated by `js/services/ads.js`, not here, so this function stays
- * a plain state change that a test can call.
- */
-export function grantAdBoost(state, businessId, tierId, now = Date.now()) {
-  const business = state.businesses?.[businessId];
-  if (!business?.unlocked) return { ok: false, reason: 'unknown-business' };
-  const tier = boostTier(tierId);
-  if (!tier) return { ok: false, reason: 'unknown-boost' };
-  return { ok: true, boost: applyBoost(state, businessId, tier, now), tier, cost: 0 };
-}
 
 export function pruneBoosts(state, now = Date.now()) {
   if (!state?.boosts) return 0;

@@ -32,6 +32,7 @@ import * as Support from '../js/core/incidentSupport.js';
 import { gameDayOf } from '../js/core/events.js';
 import * as UI from '../js/ui/screens.js';
 import { AD_PLACEMENTS, initAds, isRewardedAdReady, showRewardedAd } from '../js/services/ads.js';
+import * as Reward from '../js/core/rewardedAds.js';
 import * as UIWorld from '../js/ui/worldScreens.js';
 import { STORE_CATEGORIES, STORE_PACKAGES } from '../js/data/store.js';
 import {
@@ -2531,36 +2532,77 @@ check('lifetime vip: the offline bank and monument follow the live game_config r
   assert(GAME.founderMonumentMultiplier === 1.5, 'multiplier restored');
 });
 
-check('ads: a rewarded boost applies without spending Gems', () => {
+check('ads: the 2× income boost doubles income, caps at 2× and extends on a second claim', () => {
   const state = vipGame();
   state.boosts = {};
-  const before = balanceOf(state, 'gems');
-  const result = Vip.grantAdBoost(state, 'area1-b1', 'bronze', T0);
-  assert(result.ok, result.reason);
-  assert(balanceOf(state, 'gems') === before, 'Gems untouched');
-  assert(Vip.activeBoost(state, 'area1-b1', T0).tier.id === 'bronze', 'boost active');
-  assert(Vip.grantAdBoost(state, 'missing-business', 'bronze', T0).ok === false, 'unknown business rejected');
-  assert(Vip.grantAdBoost(state, 'area1-b1', 'none', T0).ok === false, 'unknown tier rejected');
+  state.rewardedBoost = null;
+  const business = state.businesses['area1-b1'];
+  const before = Biz.grossIncomeOf(state, business, T0);
+  const granted = Reward.grantIncomeBoost(state, T0);
+  assert(granted.ok && granted.multiplier === 2, '2× granted');
+  assert(Math.abs(Biz.grossIncomeOf(state, business, T0) - before * 2) < 1e-9, 'income doubled');
+  assert(Math.round(Reward.activeRewardedBoost(state, T0).remainingMs / 60_000) === 30, '30 minutes');
+  const extended = Reward.grantIncomeBoost(state, T0);
+  assert(extended.extended === true, 'second claim extends');
+  assert(Math.abs(Biz.grossIncomeOf(state, business, T0) - before * 2) < 1e-9, 'still 2×, never 4×');
+  assert(Math.round(Reward.activeRewardedBoost(state, T0).remainingMs / 60_000) === 60, 'extended to 60 minutes');
+  assert(Reward.rewardedIncomeMultiplier(state, T0 + 61 * 60_000) === 1, 'boost expires');
+  state.rewardedBoost = null;
 });
 
-check('ads: the reward buttons read Watch Ad for free players and Instant Claim for VIP', () => {
+check('ads: five rewarded ads a day, blocked on the sixth, fresh the next day', () => {
+  const state = freshGame();
+  const dayMs = 24 * 60 * 60 * 1000;
+  for (let index = 0; index < 5; index += 1) {
+    assert(Reward.canWatchRewardedAd(state, T0), `ad ${index + 1} allowed`);
+    const recorded = Reward.recordRewardedAd(state, T0);
+    assert(recorded.ok, recorded.reason);
+    assert(recorded.remaining === 4 - index, `remaining ${recorded.remaining}`);
+  }
+  assert(Reward.adsRemaining(state, T0) === 0, 'none left');
+  assert(!Reward.canWatchRewardedAd(state, T0), 'limit reached');
+  const blocked = Reward.recordRewardedAd(state, T0);
+  assert(blocked.ok === false && blocked.reason === 'daily-limit', 'sixth ad blocked');
+  assert(Reward.adsRemaining(state, T0 + dayMs) === 5, 'counter resets the next day');
+  const stale = Reward.normalizeRewardedAds({ day: '2000-01-01', count: 4 }, T0);
+  assert(stale.count === 0 && stale.day === Reward.rewardedAdDay(T0), 'a new day resets a saved count');
+});
+
+check('ads: the Cash crate is at least 500 and scales with city income', () => {
+  assert(Biz.cashCrateValue(freshGame(), T0) === 500, 'minimum crate');
+  assert(Biz.cashCrateValue(vipGame(), T0) > 500, 'scales with income');
+});
+
+check('ads: the reward buttons show the daily count, the VIP shortcut and the limit', () => {
   const free = freshGame();
-  Biz.openBusiness(free, 'area1-b1', T0);
-  const freeOffline = UI.modalOffline({ amounts: { cash: 100 }, elapsedMs: 3_600_000, cappedMs: 900_000 });
-  assert(freeOffline.includes('Watch Ad · Double'), 'free offline label');
-  assert(UI.modalBoost(free, 'area1-b1').includes('Watch Ad'), 'free boost label');
+  const shop = UI.storeVipScreen(free);
+  assert(shop.includes('Daily Rewards'), 'daily rewards card');
+  assert(shop.includes('2× Income Boost · Watch Ad (5/5 left)'), 'boost label');
+  assert(shop.includes('Free Cash Crate +$500 · Watch Ad (5/5 left)'), 'cash crate label');
+  assert(shop.includes('Free Gems +5 · Watch Ad (5/5 left)'), 'gems label');
   const vip = vipGame();
-  const vipOffline = UI.modalOffline({ amounts: { cash: 100 }, elapsedMs: 3_600_000, cappedMs: 900_000 }, { vip: true });
-  assert(vipOffline.includes('Instant Claim (VIP) · Double'), 'vip offline label');
-  assert(UI.modalBoost(vip, 'area1-b1').includes('Instant Claim (VIP)'), 'vip boost label');
-  const doubled = UI.modalOffline({ amounts: { cash: 100 }, doubled: true }, { vip: true });
-  assert(doubled.includes('Doubled ✓') && /data-action="doubleOffline"[^>]*disabled/.test(doubled), 'doubled payout cannot be claimed twice');
+  assert(UI.storeVipScreen(vip).includes('2× Income Boost · Instant Claim (5/5 left)'), 'vip label');
+  const offline = UI.modalOffline({ amounts: { cash: 100 } }, { remaining: 3, limit: 5 });
+  assert(offline.includes('2× Earnings · Watch Ad (3/5 left)'), 'offline counter');
+  const vipOffline = UI.modalOffline({ amounts: { cash: 100 } }, { vip: true, remaining: 3, limit: 5 });
+  assert(vipOffline.includes('2× Earnings · Instant Claim (3/5 left)'), 'vip offline counter');
+  const reached = UI.modalOffline({ amounts: { cash: 100 } }, { remaining: 0, limit: 5 });
+  assert(reached.includes('Daily Limit Reached (5/5)'), 'offline limit label');
+  assert(/data-action="doubleOffline"[^>]*disabled/.test(reached), 'offline limit disables the button');
+  const doubled = UI.modalOffline({ amounts: { cash: 100 }, doubled: true });
+  assert(doubled.includes('Doubled ✓'), 'doubled label');
+  const exhausted = freshGame();
+  for (let index = 0; index < 5; index += 1) Reward.recordRewardedAd(exhausted);
+  const limited = UI.storeVipScreen(exhausted);
+  assert(limited.includes('Daily Limit Reached (5/5)'), 'shop limit label');
+  assert(/data-action="rewardBoost"[^>]*disabled/.test(limited), 'shop ad button disabled');
 });
 
 await checkAsync('ads: VIP skips the ad and the mock cancels honestly without a DOM', async () => {
   assert(AD_PLACEMENTS.OFFLINE_DOUBLE === 'offline_double', 'offline placement key');
   assert(AD_PLACEMENTS.TEMP_INCOME_BOOST === 'temp_income_boost', 'boost placement key');
-  assert(AD_PLACEMENTS.FREE_GEMS_OR_CASH === 'free_gems_or_cash', 'currency placement key');
+  assert(AD_PLACEMENTS.FREE_CASH_CRATE === 'free_cash_crate', 'cash crate placement key');
+  assert(AD_PLACEMENTS.FREE_GEMS === 'free_gems', 'gems placement key');
   initAds({ isVip: () => true });
   assert(isRewardedAdReady(AD_PLACEMENTS.OFFLINE_DOUBLE), 'VIP is always ready');
   const skipped = await showRewardedAd(AD_PLACEMENTS.OFFLINE_DOUBLE);
