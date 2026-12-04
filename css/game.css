@@ -148,39 +148,6 @@ small {
   overflow: hidden;
 }
 
-.hud-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
-.hud-logo {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: linear-gradient(145deg, #f7d27a, #d79b2c);
-  color: #241a05;
-  font-weight: 800;
-  font-size: 17px;
-  box-shadow: 0 4px 14px rgba(245, 196, 81, 0.28);
-}
-
-.hud-brand strong {
-  display: block;
-  font-size: 13px;
-  line-height: 1.1;
-}
-
-.hud-brand small {
-  color: var(--muted);
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-}
-
 .hud-currencies {
   display: flex;
   gap: 6px;
@@ -2807,14 +2774,6 @@ button.ghost {
 }
 
 @media (max-width: 520px) {
-  .hud-brand strong {
-    font-size: 12px;
-  }
-
-  .hud-brand small {
-    font-size: 9px;
-  }
-
   .district-chip {
     min-width: 84px;
   }

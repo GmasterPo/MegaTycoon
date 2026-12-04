@@ -420,7 +420,6 @@ function renderHud() {
   const state = game.state;
   setHTML($('hud-currencies'), UI.hudCurrencies(state));
   setHTML($('hud-rate'), UI.hudRate(state));
-  setHTML($('hud-district'), UI.districtLabel(state));
 }
 
 function refresh(force = false) {
