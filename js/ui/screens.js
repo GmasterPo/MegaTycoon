@@ -1528,7 +1528,7 @@ export function modalOffline(report) {
   const capLabel = capMs >= 3_600_000 ? `${Math.round(capMs / 3_600_000)}h` : `${Math.round(capMs / 60_000)} min`;
   const lifetimeLabel = `${Math.max(1, Math.round(GAME.lifetimeOfflineCapMs / 3_600_000))}h`;
   return `<div class="modal-card">
-    <div class="card-head"><h3>Welcome back</h3>${lifetimeBank ? tag('24h Lifetime Bank Active', 'gold') : ''}</div>
+    <div class="card-head"><h3>Welcome back</h3>${lifetimeBank ? tag(`${lifetimeLabel} Lifetime Bank Active`, 'gold') : ''}</div>
     <p class="muted">Your businesses kept working while you were away.</p>
     ${crisisEvents.length ? `<div class="offline-crisis"><strong>While you were away</strong>${crisisEvents.map((event) => `<div class="offline-row"><span>${esc(CRISIS_LABELS[event.type] ?? event.type)} · ${esc(event.businessName ?? 'Citywide')}</span><strong>${event.amount ? money(event.currency ?? 'cash', Math.abs(event.amount)) : ''}</strong></div>`).join('')}</div>` : ''}
     <div class="offline-summary">

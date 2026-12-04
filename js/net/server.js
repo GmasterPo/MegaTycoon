@@ -662,6 +662,9 @@ export async function fetchGameConfig() {
   // stale cache must not be applied over a table that was just read.
   if (!row) return { economy: { ...defaults }, source: 'defaults' };
 
+  // Log the value exactly as the row delivers it (object, JSON text or
+  // stringified number) so Logcat/DevTools shows what reached the parser.
+  console.log('[game_config] row economy:', JSON.stringify(row.value));
   const remote = normalizeEconomyConfig(row.value);
   const config = { economy: { ...defaults, ...remote }, source: 'remote' };
   writeConfigCache(config);

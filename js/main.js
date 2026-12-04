@@ -1938,10 +1938,10 @@ function refreshGameConfig() {
     .then((config) => {
       game.cloudConfig = config;
       const economy = applyEconomyConfig(config?.economy);
-      console.info('Remote game_config:', config?.source ?? 'defaults', {
-        economy: config?.economy ?? null,
-        applied: economy,
-      });
+      console.log(
+        `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000}`,
+        { economy: config?.economy ?? null, applied: economy },
+      );
       return config;
     })
     .catch((error) => {

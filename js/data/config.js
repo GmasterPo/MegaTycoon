@@ -108,27 +108,62 @@ export const GAME_CONFIG_DEFAULTS = Object.freeze({
   }),
 });
 
+/**
+ * The `game_config.value` column is `jsonb` in the schema but can also be a
+ * `text` column, a dashboard edit can arrive as a JSON text, and an older cache
+ * copy may still hold that text. Parse it here (at most two encodings deep) so
+ * every shape reaches the same object.
+ */
+function configObject(value) {
+  let current = value;
+  for (let depth = 0; depth < 2 && typeof current === 'string'; depth += 1) {
+    try {
+      current = JSON.parse(current);
+    } catch {
+      return null;
+    }
+  }
+  return current && typeof current === 'object' && !Array.isArray(current) ? current : null;
+}
+
+/**
+ * A raw JSON number (`99`), a numeric string (`'99'`) or a units string
+ * (`'99h'`) is the same setting; a blank, null or non-numeric value is absent
+ * so it cannot overwrite the default with zero.
+ */
+function configNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  if (!text) return undefined;
+  const number = Number(text);
+  if (Number.isFinite(number)) return number;
+  const parsed = Number.parseFloat(text);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 /** Keep only the `economy` fields this build applies, as usable numbers. */
 export function normalizeEconomyConfig(value) {
   const economy = {};
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return economy;
+  const source = configObject(value);
+  if (!source) return economy;
   // A week is the sane ceiling for an offline cap; a negative, NaN or huge row
   // is clamped rather than silently paying nothing or everything.
-  const hours = Number(value.offlineCapHours ?? value.offline_cap_hours);
-  if (Number.isFinite(hours) && hours >= 0) economy.offlineCapHours = Math.min(hours, 168);
+  const hours = configNumber(source.offlineCapHours ?? source.offline_cap_hours);
+  if (hours !== undefined && hours >= 0) economy.offlineCapHours = Math.min(hours, 168);
   // Lifetime founders get their own, longer bank: `lifetime_offline_cap_hours`
   // (or camelCase) tunes it, and it is clamped to a week like the standard one.
-  const lifetimeHours = Number(value.lifetimeOfflineCapHours ?? value.lifetime_offline_cap_hours);
-  if (Number.isFinite(lifetimeHours) && lifetimeHours >= 0) {
+  const lifetimeHours = configNumber(source.lifetimeOfflineCapHours ?? source.lifetime_offline_cap_hours);
+  if (lifetimeHours !== undefined && lifetimeHours >= 0) {
     economy.lifetimeOfflineCapHours = Math.min(lifetimeHours, 168);
   }
   // Founder's Monolith: total city income multiplier for Lifetime VIPs only.
-  const monument = Number(value.founderMonumentMultiplier ?? value.founder_monument_multiplier);
-  if (Number.isFinite(monument) && monument >= 1) {
+  const monument = configNumber(source.founderMonumentMultiplier ?? source.founder_monument_multiplier);
+  if (monument !== undefined && monument >= 1) {
     economy.founderMonumentMultiplier = Math.min(monument, 10);
   }
-  const multiplier = Number(value.incomeMultiplier ?? value.income_multiplier);
-  if (Number.isFinite(multiplier) && multiplier > 0) {
+  const multiplier = configNumber(source.incomeMultiplier ?? source.income_multiplier);
+  if (multiplier !== undefined && multiplier > 0) {
     economy.incomeMultiplier = Math.min(multiplier, 100);
   }
   return economy;

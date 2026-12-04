@@ -49,6 +49,7 @@ import {
   STANDARD_ODDS,
   TOOLKIT_CONFIG,
   applyEconomyConfig,
+  normalizeEconomyConfig,
 } from '../js/data/config.js';
 import * as World from '../js/core/world.js';
 import * as Managers from '../js/core/managers.js';
@@ -2470,6 +2471,18 @@ check('lifetime vip: the Founder test toggle unlocks every perk and the store ad
   assert(Perks.setBuildingLabel(state, 'area1-b1', { name: 'Test Tower' }).ok, 'names can be set in test mode');
   const settings = UI.settingsScreen(state);
   assert(settings.includes(`${Math.round(GAME.lifetimeOfflineCapMs / 3_600_000)} hours`), 'settings advertises the lifetime bank');
+});
+
+check('lifetime vip: game_config parses numbers, numeric strings and JSON text', () => {
+  assert(normalizeEconomyConfig({ lifetime_offline_cap_hours: 99 }).lifetimeOfflineCapHours === 99, 'raw number');
+  assert(normalizeEconomyConfig({ lifetime_offline_cap_hours: '99' }).lifetimeOfflineCapHours === 99, 'numeric string');
+  assert(normalizeEconomyConfig({ lifetimeOfflineCapHours: '48' }).lifetimeOfflineCapHours === 48, 'camelCase string');
+  assert(normalizeEconomyConfig('{"lifetime_offline_cap_hours":"99"}').lifetimeOfflineCapHours === 99, 'JSON text');
+  assert(normalizeEconomyConfig({ lifetime_offline_cap_hours: '99h' }).lifetimeOfflineCapHours === 99, 'units string');
+  assert(normalizeEconomyConfig({ lifetime_offline_cap_hours: '' }).lifetimeOfflineCapHours === undefined, 'blank is absent');
+  assert(normalizeEconomyConfig({ lifetime_offline_cap_hours: 'soon' }).lifetimeOfflineCapHours === undefined, 'garbage is absent');
+  applyEconomyConfig({ lifetime_offline_cap_hours: '' });
+  assert(GAME.lifetimeOfflineCapMs === 24 * 3_600_000, 'blank row keeps the default bank');
 });
 
 check('lifetime vip: the offline bank and monument follow the live game_config row', () => {
