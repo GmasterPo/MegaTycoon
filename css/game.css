@@ -3012,7 +3012,7 @@ button.ghost {
   .vip-buybox { grid-column: 1 / -1; grid-template-columns: 1fr auto; align-items: center; text-align: left; }
   .vip-buybox .vip-price { font-size: 20px; }
   .vip-buybox small { grid-column: 1; }
-  .vip-buybox .btn { width: auto; margin: 0; }
+  .vip-buybox .btn { grid-column: 1 / -1; width: 100%; margin: 0; }
   .vip-features { grid-template-columns: 1fr; }
   .vip-section { padding: 12px; }
   .vip-section-head { flex-direction: column; }

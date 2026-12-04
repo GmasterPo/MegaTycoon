@@ -46,7 +46,7 @@ import { accountStatus } from '../net/server.js';
 import { CITY_BY_ID } from '../data/world.js';
 import { STORE_CATEGORIES } from '../data/store.js';
 import { BOOST_TIERS, STACKING_NOTE, TIME_SKIPS, VIP, VP } from '../data/vip.js';
-import { boostTier, isVipTesting, isVipUnlocked } from '../core/vip.js';
+import { boostTier, isVipTesting, isVipUnlocked, vipEntitlement } from '../core/vip.js';
 import { timeSkipQuote } from '../core/timeSkip.js';
 import { sirensQuote } from '../core/incidentSupport.js';
 import {
@@ -1080,8 +1080,9 @@ export function storeServicesScreen(state) {
 /* -------------------------------------------------------------- VIP */
 
 export function storeVipScreen(state) {
-  const unlocked = isVipUnlocked(state);
-  const testing = isVipTesting(state);
+  const entitlement = vipEntitlement(state);
+  const unlocked = entitlement.active;
+  const testing = entitlement.testing;
   const gems = balanceOf(state, 'gems');
   const exact = (value) => Math.round(value).toLocaleString('en-US');
 
@@ -1093,25 +1094,29 @@ export function storeVipScreen(state) {
       <p>${esc(VIP.pitch)}</p>
       <div class="vip-badges">
         ${unlocked ? tag('ACTIVE', 'gold') : tag('LOCKED', 'warn')}
+        ${entitlement.lifetime ? tag('FOUNDER LIFETIME', '') : entitlement.pass ? tag(`${fmtTime(entitlement.remainingMs)} LEFT`, 'gold') : ''}
         ${testing ? tag('TEST MODE', 'warn') : ''}
-        ${tag('PERMANENT', '')}
       </div>
       <ul class="vip-benefits">${VIP.benefits.map((benefit) => `<li>${esc(benefit)}</li>`).join('')}</ul>
     </div>
     <div class="vip-buybox">
       <span class="vip-price">${esc(VIP.price)}</span>
-      <small>placeholder price</small>
-      <button type="button" class="btn ${unlocked ? 'ghost' : 'gold'}" data-action="buyVip" ${unlocked ? 'disabled' : ''}>${unlocked ? 'VIP active' : 'Unlock VIP'}</button>
+      <small>${VIP.passDays}-day pass</small>
+      <button type="button" class="btn ${entitlement.lifetime ? 'ghost' : 'gold'}" data-action="buyVip" ${entitlement.lifetime ? 'disabled' : ''}>${entitlement.lifetime ? 'Lifetime active' : entitlement.pass ? 'Renew pass' : 'Buy pass'}</button>
+      <button type="button" class="btn ghost tiny" data-action="buyVipLifetime" ${entitlement.lifetime ? 'disabled' : ''}>Lifetime Founder · ${esc(VIP.lifetimePrice)}</button>
       <button type="button" class="btn ghost tiny" data-action="toggleVipTesting">${testing ? 'Deactivate test VIP' : 'Activate VIP (test)'}</button>
     </div>
   </section>`;
 
   const features = `<div class="vip-features">
-    ${VIP.features.map((feature) => `<article class="vip-feature ${unlocked ? 'is-active' : 'is-locked'}">
-      <span class="vip-feature-icon">${feature.icon}</span>
-      <div><strong>${esc(feature.title)}</strong><small>${esc(feature.text)}</small></div>
-      ${unlocked ? tag('UNLOCKED', 'good') : tag('VIP REQUIRED', 'warn')}
-    </article>`).join('')}
+    ${VIP.features.map((feature) => {
+      const core = Boolean(feature.core);
+      return `<article class="vip-feature ${core || unlocked ? 'is-active' : 'is-locked'}">
+        <span class="vip-feature-icon">${feature.icon}</span>
+        <div><strong>${esc(feature.title)}</strong><small>${esc(feature.text)}</small></div>
+        ${core ? tag('OPEN TO ALL', 'good') : unlocked ? tag('PASS ACTIVE', 'gold') : tag('VIP REQUIRED', 'warn')}
+      </article>`;
+    }).join('')}
   </div>`;
 
   const skips = `<section class="vip-section">
@@ -1122,13 +1127,13 @@ export function storeVipScreen(state) {
         const lines = quote.ok ? quote.rows.slice(0, 2).map((row) => `+${money(row.currency, row.net)}`).join(' · ') : '';
         const extra = quote.ok && quote.rows.length > 2 ? ` +${quote.rows.length - 2} more` : '';
         const net = quote.ok ? quote.totalNet : 0;
-        const canRun = unlocked && net >= 1;
-        return `<article class="skip-card ${unlocked ? '' : 'is-locked'}">
+        const canRun = net >= 1;
+        return `<article class="skip-card">
           <div class="skip-head"><strong>${esc(option.label)}</strong><span class="skip-cost">${CURRENCIES.gems.symbol}${option.gems}</span></div>
           <div class="skip-estimate">${lines ? `${lines}${extra}` : 'No eligible income'}</div>
           <small class="muted">${quote.ok && quote.totalRent > 0 ? `Lease reserve ${quote.rows.map((row) => money(row.currency, row.rent)).join(' · ')}` : 'No lease reserve'}</small>
-          <button type="button" class="btn small ${unlocked ? 'primary' : 'ghost'}" data-action="openTimeSkip" data-ms="${option.durationMs}" ${canRun ? '' : 'disabled'}>
-            ${unlocked ? `Skip ${esc(option.label)}` : 'VIP required'}
+          <button type="button" class="btn small primary" data-action="openTimeSkip" data-ms="${option.durationMs}" ${canRun ? '' : 'disabled'}>
+            Skip ${esc(option.label)}
           </button>
         </article>`;
       }).join('')}
@@ -1178,12 +1183,13 @@ export function vipBusinessCard(state, businessId) {
 
 /* -------------------------------------------------------------- modals */
 
-export function modalVipUnlock() {
+export function modalVipUnlock(kind = 'pass') {
+  const lifetime = kind === 'lifetime';
   return `<div class="modal-card"><div class="modal-head"><h2>Unlock ${esc(VIP.title)}</h2><span class="vip-badge">VIP</span></div>
     <div class="vip-modal-hero">
       <span class="vip-emblem">👑</span>
-      <div><strong>${esc(VIP.subtitle)}</strong><small>${esc(VIP.pitch)}</small></div>
-      <span class="vip-price">${esc(VIP.price)}</span>
+      <div><strong>${esc(VIP.subtitle)}${lifetime ? ' · Founder' : ''}</strong><small>${lifetime ? 'One-time unlock. Never lapses.' : `${VIP.passDays} days. Renew when it lapses.`}</small></div>
+      <span class="vip-price">${esc(lifetime ? VIP.lifetimePrice : VIP.price)}</span>
     </div>
     <ul class="vip-benefits">${VIP.benefits.map((benefit) => `<li>${esc(benefit)}</li>`).join('')}</ul>
     <p class="notice">This is a storefront preview. Confirming does not contact a payment provider, charge money or grant VIP.</p>
@@ -1193,18 +1199,17 @@ export function modalVipUnlock() {
 export function modalVipUnavailable() {
   return `<div class="modal-card"><div class="modal-head"><h2>VIP purchases unavailable</h2></div>
     <p class="notice strong">VIP purchases are currently unavailable. This feature is a storefront preview.</p>
-    <p class="muted small">VIP was not granted. Use the clearly labelled local testing controls in the VIP tab to review time skips, boosts and VP.</p>
+    <p class="muted small">VIP was not granted. Use the clearly labelled local testing controls in the VIP tab to review the Velocity Program.</p>
     <div class="modal-actions"><button type="button" class="btn primary" data-action="closeModal">Close</button></div></div>`;
 }
 
 export function modalTimeSkip(state, durationMs, requestId) {
   const quote = timeSkipQuote(state, durationMs);
   if (!quote.ok) return `<div class="modal-card"><div class="modal-head"><h2>Time skip</h2></div><p class="notice">That duration is not available.</p><div class="modal-actions"><button type="button" class="btn primary" data-action="closeModal">Close</button></div></div>`;
-  const vip = isVipUnlocked(state);
   const gems = balanceOf(state, 'gems');
   const short = Math.max(0, quote.gems - gems);
-  const canConfirm = vip && short === 0 && quote.totalNet >= 1;
-  return `<div class="modal-card"><div class="modal-head"><h2>Skip ${esc(quote.option.label)}</h2>${tag('VIP', 'gold')}</div>
+  const canConfirm = short === 0 && quote.totalNet >= 1;
+  return `<div class="modal-card"><div class="modal-head"><h2>Skip ${esc(quote.option.label)}</h2>${tag(`${CURRENCIES.gems.symbol}${quote.gems}`, 'gold')}</div>
     <div class="kv">
       <span>Duration</span><strong>${esc(quote.option.label)}</strong>
       <span>Gem cost</span><strong>${CURRENCIES.gems.symbol}${quote.gems} · you have ${gems}</strong>
@@ -1217,7 +1222,6 @@ export function modalTimeSkip(state, durationMs, requestId) {
       }).join('') || '<p class="muted small">No eligible business income right now.</p>'}
     </div>
     ${quote.totalRent > 0 ? `<p class="muted small">A simulated rent reserve of ${quote.rows.map((row) => money(row.currency, row.rent)).join(' · ')} is retained. Lease timers and paid periods are not advanced.</p>` : ''}
-    ${!vip ? '<p class="notice">VIP is required to run a time skip.</p>' : ''}
     ${short > 0 ? `<p class="notice">Not enough Gems — you need ${short} more.</p>` : ''}
     <p class="muted small">The payout uses the live income pipeline once per request. No real time is skipped and no earnings are double-awarded.</p>
     <div class="modal-actions">
@@ -1228,7 +1232,7 @@ export function modalTimeSkip(state, durationMs, requestId) {
 
 export function modalTimeSkipResult(result) {
   if (!result?.ok) return '';
-  return `<div class="modal-card"><div class="modal-head"><h2>Time skip complete</h2><span class="vip-badge">VIP</span></div>
+  return `<div class="modal-card"><div class="modal-head"><h2>Time skip complete</h2>${tag('SKIP', 'gold')}</div>
     <p class="muted small">Simulated ${esc(result.option.label)} of production and charged ${CURRENCIES.gems.symbol}${result.gems}.</p>
     <div class="skip-lines">
       ${Object.entries(result.earned ?? {}).map(([currency, amount]) => `<div><span>${esc(CURRENCIES[currency]?.name ?? currency)}</span><strong>+${money(currency, amount)}</strong></div>`).join('') || '<p class="muted small">The simulated payout was below one unit and carried forward.</p>'}
@@ -1241,10 +1245,9 @@ export function modalTimeSkipResult(result) {
 export function modalBoost(state, businessId) {
   const snapshot = businessSnapshot(state, businessId);
   if (!snapshot) return '';
-  const vip = isVipUnlocked(state);
   const gems = balanceOf(state, 'gems');
   const boost = snapshot.boost;
-  return `<div class="modal-card"><div class="modal-head"><h2>${esc(snapshot.def.name)} boost</h2>${vip ? tag('VIP', 'gold') : tag('VIP LOCKED', 'warn')}</div>
+  return `<div class="modal-card"><div class="modal-head"><h2>${esc(snapshot.def.name)} boost</h2>${tag('GEMS', 'gold')}</div>
     <div class="kv">
       <span>Productivity</span><strong>${snapshot.productivity.toFixed(2)} → ${snapshot.effectiveProductivity.toFixed(2)}</strong>
       <span>Income</span><strong>${money(snapshot.currency, snapshot.income)}/s</strong>
@@ -1256,12 +1259,11 @@ export function modalBoost(state, businessId) {
       ${BOOST_TIERS.map((tier) => `<article class="boost-card" style="--c:${tier.color}">
         <div class="boost-head"><strong>${esc(tier.name)}</strong><span>+${Math.round(tier.bonus * 100)}%</span></div>
         <small>${fmtTime(tier.durationMs)} · one business</small>
-        <button type="button" class="btn small ${tier.id === 'gold' ? 'gold' : 'primary'}" data-action="activateBoost" data-id="${businessId}" data-tier="${tier.id}" ${vip && gems >= tier.gems ? '' : 'disabled'}>
+        <button type="button" class="btn small ${tier.id === 'gold' ? 'gold' : 'primary'}" data-action="activateBoost" data-id="${businessId}" data-tier="${tier.id}" ${gems >= tier.gems ? '' : 'disabled'}>
           Activate · ${CURRENCIES.gems.symbol}${tier.gems}
         </button>
       </article>`).join('')}
     </div>
-    ${!vip ? '<p class="notice">VIP is required to activate boosts.</p>' : ''}
     <p class="muted small">Only this business is affected. A new boost replaces any remaining boost; boosts never stack with each other. Expiry is enforced while online and offline.</p>
     <div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Close</button></div></div>`;
 }

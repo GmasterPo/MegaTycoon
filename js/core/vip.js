@@ -13,10 +13,15 @@ import { addMoney, balanceOf, spendMoney } from './economy.js';
 
 const BOOST_BY_ID = new Map(BOOST_TIERS.map((tier) => [tier.id, tier]));
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export function createVipState() {
   return {
     unlocked: false,
     unlockedAt: null,
+    /** End of the current pass term; null for lifetime and testing grants. */
+    expiresAt: null,
+    lifetime: false,
     source: null,
     testing: false,
     history: [],
@@ -28,8 +33,32 @@ export function createVpState() {
   return { level: 0, invested: 0, history: [], milestones: [] };
 }
 
-export function isVipUnlocked(state) {
-  return Boolean(state?.vip?.unlocked);
+/**
+ * Current VIP entitlement. A Velocity Pass lapses when its term ends; the
+ * founder lifetime unlock and the local testing grant never do.
+ */
+export function vipEntitlement(state, now = Date.now()) {
+  const vip = state?.vip ?? {};
+  const lifetime = Boolean(vip.lifetime) || vip.source === 'lifetime';
+  const rawExpiry = Number(vip.expiresAt);
+  const expiresAt = Number.isFinite(rawExpiry) && rawExpiry > 0 ? rawExpiry : null;
+  const pass = Boolean(expiresAt && expiresAt > now);
+  const testing = Boolean(vip.testing);
+  // A plain grant without a term (older saves, testing) counts as permanent.
+  const permanent = Boolean(vip.unlocked) && !expiresAt && !lifetime;
+  return {
+    active: lifetime || pass || testing || permanent,
+    lifetime,
+    pass,
+    testing,
+    permanent,
+    expiresAt,
+    remainingMs: pass ? expiresAt - now : 0,
+  };
+}
+
+export function isVipUnlocked(state, now = Date.now()) {
+  return vipEntitlement(state, now).active;
 }
 
 /**
@@ -37,9 +66,43 @@ export function isVipUnlocked(state) {
  * `unlock-available` is only reachable if a future build enables a real unlock
  * path; this prototype intentionally reports locked while purchases are off.
  */
-export function vipStatus(state) {
-  if (!isVipUnlocked(state)) return VIP.unlockEnabled ? 'unlock-available' : 'locked';
+export function vipStatus(state, now = Date.now()) {
+  if (!isVipUnlocked(state, now)) return VIP.unlockEnabled ? 'unlock-available' : 'locked';
   return isVipTesting(state) ? 'active' : 'unlocked';
+}
+
+/**
+ * Start or renew the paid pass. A renewal adds its term to the remaining one
+ * so buying early never throws days away.
+ */
+export function grantVipPass(state, { days = VIP.passDays, source = 'pass', now = Date.now() } = {}) {
+  const term = Math.max(1, Math.floor(Number(days) || VIP.passDays));
+  state.vip = { ...createVipState(), ...(state.vip ?? {}) };
+  const current = vipEntitlement(state, now);
+  if (current.lifetime) return { ok: false, reason: 'lifetime-active' };
+  const from = current.pass ? current.expiresAt : now;
+  const expiresAt = from + term * DAY_MS;
+  state.vip.unlocked = true;
+  state.vip.unlockedAt = now;
+  state.vip.expiresAt = expiresAt;
+  state.vip.source = source;
+  state.vip.testing = false;
+  state.vip.history = [...(state.vip.history ?? []), { at: now, action: 'pass', days: term, expiresAt }].slice(-20);
+  return { ok: true, expiresAt, days: term, source, renewed: current.pass };
+}
+
+/** One-time founder unlock: never lapses, so the pass is no longer needed. */
+export function grantVipLifetime(state, { source = 'lifetime', now = Date.now() } = {}) {
+  state.vip = { ...createVipState(), ...(state.vip ?? {}) };
+  if (vipEntitlement(state, now).lifetime) return { ok: false, reason: 'already-lifetime' };
+  state.vip.lifetime = true;
+  state.vip.unlocked = true;
+  state.vip.unlockedAt = now;
+  state.vip.expiresAt = null;
+  state.vip.source = source;
+  state.vip.testing = false;
+  state.vip.history = [...(state.vip.history ?? []), { at: now, action: 'lifetime' }].slice(-20);
+  return { ok: true, lifetime: true };
 }
 
 export function isVipTesting(state) {
@@ -52,18 +115,20 @@ export function isVipTesting(state) {
  */
 export function toggleVipTesting(state, now = Date.now()) {
   state.vip = { ...createVipState(), ...(state.vip ?? {}) };
-  if (state.vip.unlocked && state.vip.source !== 'testing') {
+  if (isVipUnlocked(state, now) && state.vip.source !== 'testing') {
     return { ok: false, reason: 'permanent-unlock' };
   }
   const wasTesting = state.vip.unlocked && state.vip.source === 'testing';
   if (wasTesting) {
     state.vip.unlocked = false;
     state.vip.unlockedAt = null;
+    state.vip.expiresAt = null;
     state.vip.source = null;
     state.vip.testing = false;
   } else {
     state.vip.unlocked = true;
     state.vip.unlockedAt = now;
+    state.vip.expiresAt = null;
     state.vip.source = 'testing';
     state.vip.testing = true;
   }
@@ -204,7 +269,6 @@ export function boostMultiplier(state, businessId, now = Date.now()) {
 }
 
 export function activateBoost(state, businessId, tierId, now = Date.now()) {
-  if (!isVipUnlocked(state)) return { ok: false, reason: 'vip-locked' };
   const business = state.businesses?.[businessId];
   if (!business?.unlocked) return { ok: false, reason: 'unknown-business' };
   const tier = boostTier(tierId);

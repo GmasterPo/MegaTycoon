@@ -11,28 +11,34 @@ export const VIP = Object.freeze({
   id: 'vip',
   title: 'Mega City VIP',
   subtitle: 'Velocity Pass',
+  /** The pass: bought again when it lapses. */
   price: '$9.99',
+  passDays: 30,
+  /** One-time founder unlock: never lapses. */
+  lifetimePrice: '$25',
   /** No payment provider is wired, so the storefront advertises a locked status. */
   unlockEnabled: false,
-  pitch: 'Permanent access to income time skips, business boosts and per-business Velocity Points.',
+  pitch: 'The Velocity Pass adds VP — Velocity Program to every business for 30 days. A one-time Founder unlock keeps it forever.',
   benefits: Object.freeze([
-    'Income Time Skips from 5 minutes to 24 hours',
-    'Business Boosts up to +300% for one business',
     'VP — Velocity Program on every business',
-    'Permanent unlock — never expires',
+    'Speed and income levels up to VP 60',
+    'Milestone plaques with permanent output',
+    '30-day pass $9.99 · Founder lifetime $25',
   ]),
   features: Object.freeze([
     {
       id: 'skips',
       icon: '⏩',
       title: 'Income Time Skips',
-      text: 'Simulate current production instantly. Rent reserve is deducted and every payout uses the live income pipeline.',
+      text: 'Simulate current production instantly with Gems. Rent reserve is deducted and every payout uses the live income pipeline.',
+      core: true,
     },
     {
       id: 'boosts',
       icon: '⚡',
       title: 'Business Boosts',
-      text: 'Target one business at a time with Bronze to Platinum boosts, from +50% to +300%.',
+      text: 'Target one business at a time with Bronze to Platinum boosts, from +50% to +300%, paid in Gems.',
+      core: true,
     },
     {
       id: 'vp',

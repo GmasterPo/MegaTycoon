@@ -23,7 +23,7 @@ import * as Store from '../js/core/store.js';
 import * as Exchange from '../js/core/exchange.js';
 import * as Vip from '../js/core/vip.js';
 import { applyTimeSkip, timeSkipQuote } from '../js/core/timeSkip.js';
-import { BOOST_TIERS, TIME_SKIPS, VP } from '../js/data/vip.js';
+import { BOOST_TIERS, TIME_SKIPS, VIP, VP } from '../js/data/vip.js';
 import * as Crisis from '../js/core/crisis.js';
 import { LEASE_CRISIS, STRIKE } from '../js/data/crisis.js';
 import { INSURANCE, KAIJU, SIRENS, WEATHER } from '../js/data/idleEvents.js';
@@ -812,7 +812,7 @@ check('vip: locked by default and the storefront preview cannot grant it', () =>
   assert(vipHtml.includes('LOCKED'), 'locked badge shown');
   assert(vipHtml.includes('data-action="toggleVipTesting"'), 'separate testing control exists');
   assert(vipHtml.includes('data-action="buyVip"'), 'placeholder purchase button exists');
-  assert(vipHtml.includes('VIP required'), 'locked skips are shown as previews');
+  assert(vipHtml.includes('OPEN TO ALL') && !vipHtml.includes('VIP required'), 'Gem sinks are open to everyone');
   assert(UI.modalVipUnavailable().includes('VIP purchases are currently unavailable. This feature is a storefront preview.'), 'exact unavailable notice');
   assert(UI.modalVipUnlock().includes('does not contact a payment provider'), 'preview warning');
   assert(!vipHtml.includes('http://') && !vipHtml.includes('https://'), 'no external payment links');
@@ -834,17 +834,39 @@ check('vip: local testing toggle is reversible, saved and grants test Gems', () 
   assert(!Vip.grantTestGems(loaded, 1000).ok, 'test Gems require testing mode');
 });
 
-check('vip: time skips reject locked VIP and never charge Gems', () => {
+check('vip: the 30-day pass lapses and renews while the founder lifetime unlock never does', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const state = freshGame();
+  const pass = Vip.grantVipPass(state, { now: T0 });
+  assert(pass.ok && pass.days === 30 && !pass.renewed, 'pass granted');
+  assert(Vip.isVipUnlocked(state, T0 + 29 * day), 'active inside the term');
+  assert(!Vip.isVipUnlocked(state, T0 + 31 * day), 'lapses after the term');
+  assert(Vip.vipStatus(state, T0 + 31 * day) === 'locked', 'locked after expiry');
+  const restarted = Vip.grantVipPass(state, { now: T0 + 31 * day });
+  assert(restarted.ok && restarted.renewed === false, 'a lapsed pass starts a fresh term');
+  const early = Vip.grantVipPass(state, { now: T0 + 32 * day });
+  assert(early.ok && early.renewed === true, 'an active pass is renewed, not restarted');
+  const lifetime = Vip.grantVipLifetime(state, { now: T0 });
+  assert(lifetime.ok && Vip.isVipUnlocked(state, T0 + 3650 * day), 'lifetime never lapses');
+  const saved = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(saved.vip.lifetime === true && Vip.isVipUnlocked(saved, T0 + 3650 * day), 'lifetime survives a save');
+  const html = UI.storeScreen(state, 'vip');
+  assert(html.includes('FOUNDER LIFETIME') && html.includes(VIP.lifetimePrice), 'lifetime price shown');
+  assert(html.includes('data-action="buyVipLifetime"'), 'lifetime purchase entry');
+});
+
+check('time skips: no VIP pass needed, Gems are the only gate', () => {
   const state = createInitialState(T0);
   addMoney(state, 'cash', 100_000);
   addMoney(state, 'gems', 1000);
   Biz.openBusiness(state, 'area1-b1', T0);
   Biz.buyStation(state, 'area1-b1', 0, T0);
+  assert(!Vip.isVipUnlocked(state), 'no VIP entitlement');
   const before = balanceOf(state, 'gems');
-  const result = applyTimeSkip(state, { durationMs: 300_000, requestId: 'locked-skip', now: T0 });
-  assert(!result.ok && result.reason === 'vip-locked', `got ${result.reason}`);
-  assert(balanceOf(state, 'gems') === before, 'no Gems charged');
-  assert((state.stats.timeSkips ?? 0) === 0, 'no skip counted');
+  const result = applyTimeSkip(state, { durationMs: 300_000, requestId: 'open-skip', now: T0 });
+  assert(result.ok, `got ${result.reason}`);
+  assert(balanceOf(state, 'gems') === before - 10, 'only the skip price is charged');
+  assert(state.stats.timeSkips === 1, 'skip counted');
 });
 
 check('time skips: every configured duration charges Gems and awards the live net once', () => {
@@ -936,7 +958,7 @@ check('boosts: one business only, Gem cost, real income multiplier and expiry', 
   assert(near(Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0 + 300_000), baseOne), 'income returns to base');
 });
 
-check('boosts: activation replaces rather than stacks, and VIP is required', () => {
+check('boosts: activation replaces rather than stacks, and no VIP pass is needed', () => {
   const state = vipGame();
   assert(Vip.activateBoost(state, 'area1-b1', 'bronze', T0).ok, 'first');
   const gems = balanceOf(state, 'gems');
@@ -947,12 +969,12 @@ check('boosts: activation replaces rather than stacks, and VIP is required', () 
   assert(Object.keys(state.boosts).length === 1, 'only one boost entry');
   assert(Vip.boostMultiplier(state, 'area1-b1', T0 + 1000) === 4, 'single 4x multiplier');
 
-  const locked = freshGame();
-  Biz.openBusiness(locked, 'area1-b1', T0);
-  addMoney(locked, 'gems', 1000);
-  const denied = Vip.activateBoost(locked, 'area1-b1', 'bronze', T0);
-  assert(!denied.ok && denied.reason === 'vip-locked', 'locked rejection');
-  assert(balanceOf(locked, 'gems') === 1000, 'no charge when locked');
+  const open = freshGame();
+  Biz.openBusiness(open, 'area1-b1', T0);
+  addMoney(open, 'gems', 1000);
+  const allowed = Vip.activateBoost(open, 'area1-b1', 'bronze', T0);
+  assert(allowed.ok, 'boosts work without a VIP pass');
+  assert(balanceOf(open, 'gems') === 975, 'bronze charged');
 });
 
 check('boosts: survive save/load while active and are pruned after offline expiry', () => {

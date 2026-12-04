@@ -353,7 +353,9 @@ export function normalizeState(raw = {}) {
     ...createVipState(),
     unlocked: Boolean(savedVip.unlocked),
     unlockedAt: Number.isFinite(Number(savedVip.unlockedAt)) ? Number(savedVip.unlockedAt) : null,
-    source: ['testing', 'purchase'].includes(savedVip.source) ? savedVip.source : null,
+    expiresAt: Number.isFinite(Number(savedVip.expiresAt)) && Number(savedVip.expiresAt) > 0 ? Number(savedVip.expiresAt) : null,
+    lifetime: Boolean(savedVip.lifetime) || savedVip.source === 'lifetime',
+    source: ['testing', 'purchase', 'pass', 'lifetime'].includes(savedVip.source) ? savedVip.source : null,
     testing: Boolean(savedVip.unlocked && savedVip.testing && savedVip.source === 'testing'),
     history: Array.isArray(savedVip.history) ? savedVip.history.slice(-20) : [],
     timeSkipHistory: Array.isArray(savedVip.timeSkipHistory)

@@ -106,7 +106,7 @@ const REASONS = {
   'station-threshold-not-met': 'Build 75% of stations first',
   'lease-inactive': 'Lease is inactive',
   'nothing-due': 'Nothing is due',
-  'vip-locked': 'VIP is required for that feature',
+  'vip-locked': 'A Velocity Pass is required to upgrade VP',
   'insufficient-gems': 'Not enough Gems',
   'duplicate-skip': 'That time skip was already processed',
   'no-income': 'No eligible business income right now',
@@ -818,11 +818,18 @@ const actions = {
     refresh(true);
   },
   buyVip() {
-    if (Vip.isVipUnlocked(game.state)) {
-      toast('VIP is already active', 'good');
+    if (Vip.vipEntitlement(game.state).lifetime) {
+      toast('Lifetime founder VIP is already active', 'good');
       return;
     }
-    openModal(UI.modalVipUnlock());
+    openModal(UI.modalVipUnlock('pass'));
+  },
+  buyVipLifetime() {
+    if (Vip.vipEntitlement(game.state).lifetime) {
+      toast('Lifetime founder VIP is already active', 'good');
+      return;
+    }
+    openModal(UI.modalVipUnlock('lifetime'));
   },
   confirmVipPurchase() {
     openModal(UI.modalVipUnavailable());
@@ -852,10 +859,6 @@ const actions = {
     refresh(true);
   },
   openTimeSkip(el) {
-    if (!Vip.isVipUnlocked(game.state)) {
-      toast('VIP is required for time skips', 'bad');
-      return;
-    }
     openModal(UI.modalTimeSkip(game.state, Number(el.dataset.ms), requestId()));
   },
   confirmTimeSkip(el) {
@@ -864,7 +867,7 @@ const actions = {
     const result = applyTimeSkip(game.state, { durationMs: Number(el.dataset.ms), requestId: el.dataset.request });
     if (!result.ok) {
       toast(REASONS[result.reason] ?? 'Time skip failed', 'bad');
-      if (result.reason === 'duplicate-skip' || result.reason === 'insufficient-gems' || result.reason === 'no-income' || result.reason === 'vip-locked') {
+      if (result.reason === 'duplicate-skip' || result.reason === 'insufficient-gems' || result.reason === 'no-income') {
         openModal(UI.modalTimeSkip(game.state, Number(el.dataset.ms), requestId()));
         refresh(true);
       }

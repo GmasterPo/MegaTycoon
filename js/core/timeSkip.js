@@ -12,7 +12,7 @@ import { GAME } from '../data/config.js';
 import { TIME_SKIPS, TIME_SKIP_LEASE_CAP } from '../data/vip.js';
 import { currencyOfBusiness, incomeOf, weeklyRent } from './business.js';
 import { spendMoney, balanceOf } from './economy.js';
-import { activeBoost, isVipUnlocked } from './vip.js';
+import { activeBoost } from './vip.js';
 import { creditWithCarry } from './progression.js';
 
 export function timeSkipOption(durationMs) {
@@ -69,7 +69,6 @@ export function timeSkipQuote(state, durationMs, now = Date.now()) {
     totalRent,
     totalNet: list.reduce((sum, row) => sum + row.net, 0),
     businesses,
-    vip: isVipUnlocked(state),
   };
 }
 
@@ -81,7 +80,6 @@ export function timeSkipQuote(state, durationMs, now = Date.now()) {
 export function applyTimeSkip(state, { durationMs, requestId, now = Date.now() } = {}) {
   const quote = timeSkipQuote(state, durationMs, now);
   if (!quote.ok) return quote;
-  if (!isVipUnlocked(state)) return { ok: false, reason: 'vip-locked' };
   if (!requestId || typeof requestId !== 'string') return { ok: false, reason: 'invalid-request' };
 
   state.vip = state.vip ?? {};
