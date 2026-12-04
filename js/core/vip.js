@@ -279,6 +279,19 @@ export function boostMultiplier(state, businessId, now = Date.now()) {
   return boost ? 1 + boost.bonus : 1;
 }
 
+/** Apply one timed boost; one boost per business replaces the remainder. */
+function applyBoost(state, businessId, tier, now) {
+  state.boosts = state.boosts ?? {};
+  state.boosts[businessId] = {
+    tierId: tier.id,
+    bonus: tier.bonus,
+    startedAt: now,
+    expiresAt: now + tier.durationMs,
+  };
+  state.stats.boosts = (state.stats.boosts ?? 0) + 1;
+  return state.boosts[businessId];
+}
+
 export function activateBoost(state, businessId, tierId, now = Date.now()) {
   const business = state.businesses?.[businessId];
   if (!business?.unlocked) return { ok: false, reason: 'unknown-business' };
@@ -289,17 +302,20 @@ export function activateBoost(state, businessId, tierId, now = Date.now()) {
   }
   const paid = spendMoney(state, 'gems', tier.gems);
   if (!paid.ok) return { ok: false, reason: 'insufficient-gems', cost: tier.gems, currency: 'gems' };
+  return { ok: true, boost: applyBoost(state, businessId, tier, now), tier, cost: tier.gems };
+}
 
-  // One boost per business: a new activation replaces the remainder.
-  state.boosts = state.boosts ?? {};
-  state.boosts[businessId] = {
-    tierId: tier.id,
-    bonus: tier.bonus,
-    startedAt: now,
-    expiresAt: now + tier.durationMs,
-  };
-  state.stats.boosts = (state.stats.boosts ?? 0) + 1;
-  return { ok: true, boost: state.boosts[businessId], tier, cost: tier.gems };
+/**
+ * A rewarded-ad boost: the same timed boost without spending Gems. The ad
+ * itself is gated by `js/services/ads.js`, not here, so this function stays
+ * a plain state change that a test can call.
+ */
+export function grantAdBoost(state, businessId, tierId, now = Date.now()) {
+  const business = state.businesses?.[businessId];
+  if (!business?.unlocked) return { ok: false, reason: 'unknown-business' };
+  const tier = boostTier(tierId);
+  if (!tier) return { ok: false, reason: 'unknown-boost' };
+  return { ok: true, boost: applyBoost(state, businessId, tier, now), tier, cost: 0 };
 }
 
 export function pruneBoosts(state, now = Date.now()) {

@@ -3529,3 +3529,21 @@ button.ghost {
 .vip-offline-ad > div { display: grid; gap: 2px; flex: 1; }
 .vip-offline-ad strong { font-size: 14px; color: #f5c451; }
 .vip-offline-ad small { color: var(--muted); font-size: 11px; }
+
+/* ------------------------------------------------------- rewarded ads */
+
+.ad-overlay { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 20px; background: rgba(4, 6, 10, 0.72); backdrop-filter: blur(3px); }
+.ad-card { width: min(420px, 100%); display: grid; gap: 10px; padding: 20px; border: 1px solid rgba(245, 196, 81, 0.3); border-radius: 18px; background: linear-gradient(160deg, #121722, #0a0d14); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); text-align: center; }
+.ad-card .ad-kicker { font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: #f5c451; }
+.ad-card h3 { margin: 0; font-size: 19px; }
+.ad-card .ad-copy { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.ad-countdown { display: grid; justify-items: center; gap: 2px; padding: 10px 0 2px; }
+.ad-card .ad-count { font-size: 42px; line-height: 1; font-weight: 700; color: #f5c451; font-variant-numeric: tabular-nums; }
+.ad-countdown span { font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
+.ad-status { margin: 0; min-height: 16px; font-size: 12px; color: var(--muted); }
+.ad-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.ad-actions .btn { min-width: 130px; }
+.ad-reward { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px dashed rgba(245, 196, 81, 0.35); border-radius: 12px; background: rgba(245, 196, 81, 0.06); }
+.ad-reward div { display: grid; gap: 2px; }
+.ad-reward strong { font-size: 13px; color: #f5c451; }
+.ad-reward small { font-size: 11px; color: var(--muted); }

@@ -23,6 +23,7 @@ import * as Biz from './core/business.js';
 import * as Workers from './core/workers.js';
 import * as Store from './core/store.js';
 import { billing } from './services/billing.js';
+import { AD_PLACEMENTS, initAds, showRewardedAd } from './services/ads.js';
 import * as Vip from './core/vip.js';
 import { applyTimeSkip } from './core/timeSkip.js';
 import * as Perks from './core/perks.js';
@@ -54,6 +55,9 @@ const game = {
   lastRefresh: 0,
   lastPointerAt: 0,
   storeSection: 'gems',
+  /** The Welcome Back payout, kept so a rewarded ad can double it. */
+  offlineReport: null,
+  offlineDoubled: false,
   storeCategory: 'gems',
   storeReturn: 'city',
   storePending: null,
@@ -712,7 +716,11 @@ function closeModal() {
 function showOffline(report) {
   const container = $('offline');
   if (!container) return;
-  container.innerHTML = UI.modalOffline(report);
+  // Keep the payout so the rewarded-ad button can grant the same amounts
+  // once more; a fresh report always resets the doubled flag.
+  game.offlineReport = report;
+  game.offlineDoubled = Boolean(report.doubled);
+  container.innerHTML = UI.modalOffline(report, { vip: Vip.isVipUnlocked(game.state) });
   container.hidden = false;
   requestAnimationFrame(() => container.classList.add('is-open'));
 }
@@ -1725,8 +1733,70 @@ const actions = {
         container.innerHTML = '';
       }, 180);
     }
+    game.offlineReport = null;
+    game.offlineDoubled = false;
     safeSave();
     refresh(true);
+  },
+  async doubleOffline() {
+    const report = game.offlineReport;
+    const amounts = Object.entries(report?.amounts ?? {});
+    if (!report || !amounts.length) return;
+    if (game.offlineDoubled) {
+      toast('This payout was already doubled', 'gold');
+      return;
+    }
+    let result;
+    try {
+      result = await showRewardedAd(AD_PLACEMENTS.OFFLINE_DOUBLE);
+    } catch (error) {
+      console.warn('Rewarded ad failed:', error?.message ?? error);
+      toast('The ad could not be shown', 'bad');
+      return;
+    }
+    if (!result?.rewarded) {
+      toast('Ad cancelled — offline earnings were not doubled', 'warn');
+      return;
+    }
+    game.offlineDoubled = true;
+    // The payout was already credited once; this grants the same amounts a
+    // second time, never a different or a computed number.
+    for (const [currency, amount] of amounts) {
+      if (Number(amount) > 0) addMoney(game.state, currency, amount);
+    }
+    safeSave();
+    showOffline({ ...report, doubled: true });
+    refresh(true);
+    toast(
+      result.skippedViaVip ? 'Instant claim (VIP) — offline earnings doubled' : 'Offline earnings doubled',
+      'good',
+    );
+  },
+  async adBoost(el) {
+    const businessId = el.dataset.id;
+    const tierId = el.dataset.tier;
+    if (!businessId || !tierId) return;
+    let result;
+    try {
+      result = await showRewardedAd(AD_PLACEMENTS.TEMP_INCOME_BOOST);
+    } catch (error) {
+      console.warn('Rewarded ad failed:', error?.message ?? error);
+      toast('The ad could not be shown', 'bad');
+      return;
+    }
+    if (!result?.rewarded) {
+      toast('Ad cancelled — no boost applied', 'warn');
+      return;
+    }
+    const granted = Vip.grantAdBoost(game.state, businessId, tierId);
+    if (!granted.ok) {
+      toast(REASONS[granted.reason] ?? 'Boost failed', 'bad');
+      return;
+    }
+    safeSave();
+    openModal(UI.modalBoost(game.state, businessId));
+    refresh(true);
+    toast(`${granted.tier.name} active — no Gems spent`, 'good');
   },
 };
 
@@ -2061,6 +2131,9 @@ async function start() {
   });
 
   await initBilling();
+  // Rewarded ads: the VIP check skips every ad once a pass or Lifetime VIP
+  // is active, and the debug APK stays on the Mock Mode test ad.
+  initAds({ isVip: () => Vip.isVipUnlocked(game.state) });
   // Live tuning data from Supabase; the built-in defaults stay in force when
   // the table cannot be read, and boot never waits on it.
   refreshGameConfig();

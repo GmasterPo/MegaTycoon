@@ -31,6 +31,7 @@ import { INSURANCE, KAIJU, SIRENS, WEATHER } from '../js/data/idleEvents.js';
 import * as Support from '../js/core/incidentSupport.js';
 import { gameDayOf } from '../js/core/events.js';
 import * as UI from '../js/ui/screens.js';
+import { AD_PLACEMENTS, initAds, isRewardedAdReady, showRewardedAd } from '../js/services/ads.js';
 import * as UIWorld from '../js/ui/worldScreens.js';
 import { STORE_CATEGORIES, STORE_PACKAGES } from '../js/data/store.js';
 import {
@@ -68,6 +69,17 @@ const failures = [];
 function check(name, fn) {
   try {
     fn();
+    passed += 1;
+    console.log(`  ok  ${name}`);
+  } catch (error) {
+    failures.push({ name, message: error.message });
+    console.error(`FAIL  ${name}\n        ${error.message}`);
+  }
+}
+
+async function checkAsync(name, fn) {
+  try {
+    await fn();
     passed += 1;
     console.log(`  ok  ${name}`);
   } catch (error) {
@@ -2517,6 +2529,49 @@ check('lifetime vip: the offline bank and monument follow the live game_config r
   applyEconomyConfig({ lifetime_offline_cap_hours: 24, founder_monument_multiplier: 1.5 });
   assert(GAME.lifetimeOfflineCapMs === 24 * 3_600_000, 'cap restored');
   assert(GAME.founderMonumentMultiplier === 1.5, 'multiplier restored');
+});
+
+check('ads: a rewarded boost applies without spending Gems', () => {
+  const state = vipGame();
+  state.boosts = {};
+  const before = balanceOf(state, 'gems');
+  const result = Vip.grantAdBoost(state, 'area1-b1', 'bronze', T0);
+  assert(result.ok, result.reason);
+  assert(balanceOf(state, 'gems') === before, 'Gems untouched');
+  assert(Vip.activeBoost(state, 'area1-b1', T0).tier.id === 'bronze', 'boost active');
+  assert(Vip.grantAdBoost(state, 'missing-business', 'bronze', T0).ok === false, 'unknown business rejected');
+  assert(Vip.grantAdBoost(state, 'area1-b1', 'none', T0).ok === false, 'unknown tier rejected');
+});
+
+check('ads: the reward buttons read Watch Ad for free players and Instant Claim for VIP', () => {
+  const free = freshGame();
+  Biz.openBusiness(free, 'area1-b1', T0);
+  const freeOffline = UI.modalOffline({ amounts: { cash: 100 }, elapsedMs: 3_600_000, cappedMs: 900_000 });
+  assert(freeOffline.includes('Watch Ad · Double'), 'free offline label');
+  assert(UI.modalBoost(free, 'area1-b1').includes('Watch Ad'), 'free boost label');
+  const vip = vipGame();
+  const vipOffline = UI.modalOffline({ amounts: { cash: 100 }, elapsedMs: 3_600_000, cappedMs: 900_000 }, { vip: true });
+  assert(vipOffline.includes('Instant Claim (VIP) · Double'), 'vip offline label');
+  assert(UI.modalBoost(vip, 'area1-b1').includes('Instant Claim (VIP)'), 'vip boost label');
+  const doubled = UI.modalOffline({ amounts: { cash: 100 }, doubled: true }, { vip: true });
+  assert(doubled.includes('Doubled ✓') && /data-action="doubleOffline"[^>]*disabled/.test(doubled), 'doubled payout cannot be claimed twice');
+});
+
+await checkAsync('ads: VIP skips the ad and the mock cancels honestly without a DOM', async () => {
+  assert(AD_PLACEMENTS.OFFLINE_DOUBLE === 'offline_double', 'offline placement key');
+  assert(AD_PLACEMENTS.TEMP_INCOME_BOOST === 'temp_income_boost', 'boost placement key');
+  assert(AD_PLACEMENTS.FREE_GEMS_OR_CASH === 'free_gems_or_cash', 'currency placement key');
+  initAds({ isVip: () => true });
+  assert(isRewardedAdReady(AD_PLACEMENTS.OFFLINE_DOUBLE), 'VIP is always ready');
+  const skipped = await showRewardedAd(AD_PLACEMENTS.OFFLINE_DOUBLE);
+  assert(skipped.rewarded === true && skipped.skippedViaVip === true, JSON.stringify(skipped));
+  initAds({ isVip: () => false });
+  assert(isRewardedAdReady(AD_PLACEMENTS.TEMP_INCOME_BOOST), 'mock mode is ready');
+  assert(!isRewardedAdReady('unknown-placement'), 'unknown placement is never ready');
+  const headless = await showRewardedAd(AD_PLACEMENTS.TEMP_INCOME_BOOST);
+  assert(headless.rewarded === false && headless.mock === true, JSON.stringify(headless));
+  const unknown = await showRewardedAd('unknown-placement');
+  assert(unknown.rewarded === false && unknown.reason === 'unknown-placement', 'unknown placement rejected');
 });
 
 /* ------------------------------------------------------------------ done */

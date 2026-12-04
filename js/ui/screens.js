@@ -1332,6 +1332,10 @@ export function modalBoost(state, businessId) {
   if (!snapshot) return '';
   const gems = balanceOf(state, 'gems');
   const boost = snapshot.boost;
+  const vip = isVipUnlocked(state);
+  // One free ad boost per visit, on the entry tier, so the reward is
+  // predictable and never blocks a Gem purchase.
+  const adTier = BOOST_TIERS[0];
   return `<div class="modal-card"><div class="modal-head"><h2>${esc(snapshot.def.name)} boost</h2>${tag('GEMS', 'gold')}</div>
     <div class="kv">
       <span>Productivity</span><strong>${snapshot.productivity.toFixed(2)} → ${snapshot.effectiveProductivity.toFixed(2)}</strong>
@@ -1348,6 +1352,12 @@ export function modalBoost(state, businessId) {
           Activate · ${CURRENCIES.gems.symbol}${tier.gems}
         </button>
       </article>`).join('')}
+    </div>
+    <div class="ad-reward">
+      <div><strong>Free ${esc(adTier.name)}</strong><small>+${Math.round(adTier.bonus * 100)}% output for ${fmtTime(adTier.durationMs)} · no Gems</small></div>
+      <button type="button" class="btn ${vip ? 'gold' : 'primary'} small" data-action="adBoost" data-id="${businessId}" data-tier="${adTier.id}">
+        ${vip ? 'Instant Claim (VIP)' : 'Watch Ad'}
+      </button>
     </div>
     <p class="muted small">Only this business is affected. A new boost replaces any remaining boost; boosts never stack with each other. Expiry is enforced while online and offline.</p>
     <div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Close</button></div></div>`;
@@ -1526,8 +1536,9 @@ export function modalDraw(result) {
   </div>`;
 }
 
-export function modalOffline(report) {
+export function modalOffline(report, { vip = false } = {}) {
   const amounts = Object.entries(report.amounts ?? {});
+  const doubled = Boolean(report.doubled);
   const crisisEvents = (report.crisisEvents ?? []).filter((event) => event.notify).slice(-5);
   const lifetimeBank = Boolean(report.lifetimeBank);
   const capMs = Number(report.capMs) > 0 ? Number(report.capMs) : GAME.offlineCapMs;
@@ -1545,7 +1556,12 @@ export function modalOffline(report) {
     </div>
     <p class="muted small">Offline earnings are capped at ${capLabel} and paid at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency${lifetimeBank ? `, plus the Founder's Monolith's +${Math.round(GAME.founderMonumentOfflineBonus * 100)}%` : ''}. Leases are paused while you are away, so you never return to a rent avalanche.</p>
     ${lifetimeBank ? '' : `<p class="muted small">Lifetime Founders bank ${lifetimeLabel} offline — the current cap is ${capLabel}.</p>`}
-    <button type="button" class="btn primary" data-action="collectOffline">Collect</button>
+    <div class="modal-actions">
+      <button type="button" class="btn primary" data-action="collectOffline">Collect</button>
+      ${amounts.length
+        ? `<button type="button" class="btn gold" data-action="doubleOffline" ${doubled ? 'disabled' : ''}>${doubled ? 'Doubled ✓' : vip ? 'Instant Claim (VIP) · Double' : 'Watch Ad · Double'}</button>`
+        : ''}
+    </div>
   </div>`;
 }
 
