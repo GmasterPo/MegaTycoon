@@ -49,6 +49,7 @@ import {
   STANDARD_ODDS,
   TOOLKIT_CONFIG,
   applyEconomyConfig,
+  economyFromRows,
   normalizeEconomyConfig,
 } from '../js/data/config.js';
 import * as World from '../js/core/world.js';
@@ -2483,6 +2484,29 @@ check('lifetime vip: game_config parses numbers, numeric strings and JSON text',
   assert(normalizeEconomyConfig({ lifetime_offline_cap_hours: 'soon' }).lifetimeOfflineCapHours === undefined, 'garbage is absent');
   applyEconomyConfig({ lifetime_offline_cap_hours: '' });
   assert(GAME.lifetimeOfflineCapMs === 24 * 3_600_000, 'blank row keeps the default bank');
+});
+
+check('lifetime vip: the live key/value game_config rows merge and apply', () => {
+  const economy = economyFromRows([
+    { key: 'economy', value: { offlineCapHours: 8, incomeMultiplier: 1.0 } },
+    { key: 'founder_monument_multiplier', value: 1.5 },
+    { key: 'founder_monument_offline_bonus', value: 0.25 },
+    { key: 'lifetime_offline_cap_hours', value: 36 },
+  ]);
+  assert(economy.offlineCapHours === 8, `standard ${economy.offlineCapHours}`);
+  assert(economy.lifetimeOfflineCapHours === 36, `lifetime ${economy.lifetimeOfflineCapHours}`);
+  assert(economy.founderMonumentMultiplier === 1.5, 'monument multiplier');
+  assert(economy.founderMonumentOfflineBonus === 0.25, 'monument offline bonus');
+  applyEconomyConfig(economy);
+  assert(GAME.offlineCapMs === 8 * 3_600_000, `applied standard ${GAME.offlineCapMs}`);
+  assert(GAME.lifetimeOfflineCapMs === 36 * 3_600_000, `applied lifetime ${GAME.lifetimeOfflineCapMs}`);
+  const store = UI.storeVipScreen(freshGame());
+  assert(store.includes('36h offline bank'), 'store advertises 36h');
+  assert(store.includes('standard cap is 8h'), 'store shows the live standard cap');
+  const settings = UI.settingsScreen(freshGame());
+  assert(settings.includes('Lifetime Founders bank 36 hours instead'), 'settings shows 36h');
+  assert(settings.includes('capped at 8h at'), 'settings shows the live standard cap');
+  applyEconomyConfig({ offlineCapHours: 15, lifetimeOfflineCapHours: 24, founderMonumentMultiplier: 1.5, founderMonumentOfflineBonus: 0.25 });
 });
 
 check('lifetime vip: the offline bank and monument follow the live game_config row', () => {

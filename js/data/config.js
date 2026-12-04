@@ -75,6 +75,7 @@ const LIVE_ECONOMY = {
   offlineCapMs: BASE_GAME.offlineCapMs,
   lifetimeOfflineCapMs: BASE_GAME.lifetimeOfflineCapMs,
   founderMonumentMultiplier: BASE_GAME.founderMonumentMultiplier,
+  founderMonumentOfflineBonus: BASE_GAME.founderMonumentOfflineBonus,
   incomeMultiplier: 1,
 };
 
@@ -88,6 +89,10 @@ export const GAME = Object.freeze(
     offlineCapMs: { enumerable: true, get: () => LIVE_ECONOMY.offlineCapMs },
     lifetimeOfflineCapMs: { enumerable: true, get: () => LIVE_ECONOMY.lifetimeOfflineCapMs },
     founderMonumentMultiplier: { enumerable: true, get: () => LIVE_ECONOMY.founderMonumentMultiplier },
+    founderMonumentOfflineBonus: {
+      enumerable: true,
+      get: () => LIVE_ECONOMY.founderMonumentOfflineBonus,
+    },
     ratePerProductivity: {
       enumerable: true,
       get: () => BASE_GAME.ratePerProductivity * LIVE_ECONOMY.incomeMultiplier,
@@ -162,6 +167,14 @@ export function normalizeEconomyConfig(value) {
   if (monument !== undefined && monument >= 1) {
     economy.founderMonumentMultiplier = Math.min(monument, 10);
   }
+  // The monument's extra offline efficiency sits on top of the bunker
+  // multiplier, so it is live-tunable as its own row too.
+  const monumentOffline = configNumber(
+    source.founderMonumentOfflineBonus ?? source.founder_monument_offline_bonus,
+  );
+  if (monumentOffline !== undefined && monumentOffline >= 0) {
+    economy.founderMonumentOfflineBonus = Math.min(monumentOffline, 5);
+  }
   const multiplier = configNumber(source.incomeMultiplier ?? source.income_multiplier);
   if (multiplier !== undefined && multiplier > 0) {
     economy.incomeMultiplier = Math.min(multiplier, 100);
@@ -174,6 +187,23 @@ export function normalizeEconomyConfig(value) {
  * `incomeMultiplier`). Called at boot from the cached copy, after every
  * fetch and when the app resumes; returns the tuning now in force.
  */
+/**
+ * Merge every `game_config` row into one economy object. The table is
+ * key/value: the `economy` row holds an object (`{ offlineCapHours, ... }`),
+ * while a setting such as `lifetime_offline_cap_hours` is its own row with a
+ * bare number. Both shapes are accepted, and a per-setting row wins over the
+ * object because it is the more specific edit.
+ */
+export function economyFromRows(rows) {
+  const economy = {};
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object' || !row.key) continue;
+    Object.assign(economy, normalizeEconomyConfig(row.value));
+    Object.assign(economy, normalizeEconomyConfig({ [row.key]: row.value }));
+  }
+  return economy;
+}
+
 export function applyEconomyConfig(economy) {
   const values = normalizeEconomyConfig(economy);
   if (values.offlineCapHours !== undefined) {
@@ -184,6 +214,9 @@ export function applyEconomyConfig(economy) {
   }
   if (values.founderMonumentMultiplier !== undefined) {
     LIVE_ECONOMY.founderMonumentMultiplier = values.founderMonumentMultiplier;
+  }
+  if (values.founderMonumentOfflineBonus !== undefined) {
+    LIVE_ECONOMY.founderMonumentOfflineBonus = values.founderMonumentOfflineBonus;
   }
   if (values.incomeMultiplier !== undefined) {
     LIVE_ECONOMY.incomeMultiplier = values.incomeMultiplier;

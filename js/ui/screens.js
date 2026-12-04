@@ -1114,7 +1114,9 @@ export function storeVipScreen(state) {
   const founder = hasLifetimeVip(state);
   // Read live from GAME: a `game_config` edit lands here on the next refresh.
   const lifetimeHours = Math.max(1, Math.round(GAME.lifetimeOfflineCapMs / 3_600_000));
-  const standardMinutes = Math.max(1, Math.round(GAME.offlineCapMs / 60_000));
+  const standardLabel = GAME.offlineCapMs >= 3_600_000
+    ? `${Math.round(GAME.offlineCapMs / 3_600_000)}h`
+    : `${Math.max(1, Math.round(GAME.offlineCapMs / 60_000))} min`;
 
   const hero = `<section class="vip-hero ${unlocked ? 'is-unlocked' : ''}">
     <div class="vip-emblem">👑</div>
@@ -1142,7 +1144,7 @@ export function storeVipScreen(state) {
   // its hours come from the live `game_config` row, never a hard-coded copy.
   const offlineAd = `<div class="vip-offline-ad ${founder ? 'is-active' : ''}">
     <span class="vip-offline-icon">🌙</span>
-    <div><strong>${lifetimeHours}h offline bank</strong><small>${founder ? 'Active — your city keeps earning while you are away.' : `Lifetime only. The standard cap is ${standardMinutes} min.`}</small></div>
+    <div><strong>${lifetimeHours}h offline bank</strong><small>${founder ? 'Active — your city keeps earning while you are away.' : `Lifetime only. The standard cap is ${standardLabel}.`}</small></div>
     ${founder ? tag('ACTIVE', 'gold') : tag('LIFETIME', 'warn')}
   </div>`;
 
@@ -1200,7 +1202,7 @@ export function storeVipScreen(state) {
     </div>
     <div class="kv">
       <span>Founder's Monolith</span><strong>${founder ? `+${Math.round((GAME.founderMonumentMultiplier - 1) * 100)}% city income` : 'Locked'}</strong>
-      <span>Offline bank</span><strong>${founder ? `${lifetimeHours}h · +${Math.round(GAME.founderMonumentOfflineBonus * 100)}% efficiency` : `${lifetimeHours}h with Founder lifetime · now ${standardMinutes} min`}</strong>
+      <span>Offline bank</span><strong>${founder ? `${lifetimeHours}h · +${Math.round(GAME.founderMonumentOfflineBonus * 100)}% efficiency` : `${lifetimeHours}h with Founder lifetime · now ${standardLabel}`}</strong>
     </div>
   </section>`;
 
@@ -1396,6 +1398,10 @@ export function modalVp(state, businessId) {
 
 export function settingsScreen(state) {
   const account = accountStatus();
+  // The standard cap follows the `economy` row, so it may be hours, not minutes.
+  const standardCapLabel = GAME.offlineCapMs >= 3_600_000
+    ? `${Math.round(GAME.offlineCapMs / 3_600_000)}h`
+    : `${Math.round(GAME.offlineCapMs / 60_000)} min`;
   const saved = STORAGE.get(GAME.saveKey);
   const savedAt = state.lastSeenAt ? new Date(state.lastSeenAt).toLocaleString() : '—';
   const alerts = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
@@ -1462,7 +1468,7 @@ export function settingsScreen(state) {
         <li>Reach 75% of a building's stations to buy it outright and end its rent.</li>
         <li>Meet the operational-business and income targets to unlock the next district.</li>
       </ol>
-      <p class="muted small">One game week is ${GAME.weekMs / 1000} seconds. Offline income is capped at ${Math.round(GAME.offlineCapMs / 60000)} minutes at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency, and weekly leases are paused while you are away. Lifetime Founders bank ${Math.round(GAME.lifetimeOfflineCapMs / 3_600_000)} hours instead${hasLifetimeVip(state) ? ' — active on this account' : ''}.</p>
+      <p class="muted small">One game week is ${GAME.weekMs / 1000} seconds. Offline income is capped at ${standardCapLabel} at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency, and weekly leases are paused while you are away. Lifetime Founders bank ${Math.round(GAME.lifetimeOfflineCapMs / 3_600_000)} hours instead${hasLifetimeVip(state) ? ' — active on this account' : ''}.</p>
     </div>
 
     <div class="card">

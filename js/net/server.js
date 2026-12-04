@@ -11,7 +11,7 @@
  * localStorage exactly as before.
  */
 
-import { GAME_CONFIG_DEFAULTS, normalizeEconomyConfig } from '../data/config.js';
+import { GAME_CONFIG_DEFAULTS, economyFromRows, normalizeEconomyConfig } from '../data/config.js';
 
 const HEADERS = { 'Content-Type': 'application/json' };
 const TIMEOUT_MS = 8000;
@@ -657,15 +657,18 @@ export async function fetchGameConfig() {
   }
 
   const rows = Array.isArray(body) ? body : [];
-  const row = rows.find((entry) => entry && entry.key === 'economy') ?? null;
-  // No `economy` row yet: the built-in defaults ARE the live values, and a
+  // The table is key/value: `economy` holds an object, while settings like
+  // `lifetime_offline_cap_hours` are their own rows with a bare number. Every
+  // row is merged, so the separate lifetime row is no longer ignored.
+  console.log(
+    '[game_config] rows:',
+    rows.map((entry) => entry?.key).filter(Boolean).join(', ') || '(none)',
+  );
+  const remote = economyFromRows(rows);
+  // No economy values yet: the built-in defaults ARE the live values, and a
   // stale cache must not be applied over a table that was just read.
-  if (!row) return { economy: { ...defaults }, source: 'defaults' };
-
-  // Log the value exactly as the row delivers it (object, JSON text or
-  // stringified number) so Logcat/DevTools shows what reached the parser.
-  console.log('[game_config] row economy:', JSON.stringify(row.value));
-  const remote = normalizeEconomyConfig(row.value);
+  if (!Object.keys(remote).length) return { economy: { ...defaults }, source: 'defaults' };
+  console.log('[game_config] parsed economy:', JSON.stringify(remote));
   const config = { economy: { ...defaults, ...remote }, source: 'remote' };
   writeConfigCache(config);
   return config;
