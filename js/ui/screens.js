@@ -1109,6 +1109,12 @@ export function storeVipScreen(state) {
   const exact = (value) => Math.round(value).toLocaleString('en-US');
   const environment = state?.perks?.environment ?? 'auto';
   const cityTheme = state?.perks?.theme ?? 'standard';
+  // The founder perks use the same check as the rest of the game, so the
+  // local test toggle previews every one of them.
+  const founder = hasLifetimeVip(state);
+  // Read live from GAME: a `game_config` edit lands here on the next refresh.
+  const lifetimeHours = Math.max(1, Math.round(GAME.lifetimeOfflineCapMs / 3_600_000));
+  const standardMinutes = Math.max(1, Math.round(GAME.offlineCapMs / 60_000));
 
   const hero = `<section class="vip-hero ${unlocked ? 'is-unlocked' : ''}">
     <div class="vip-emblem">👑</div>
@@ -1119,7 +1125,7 @@ export function storeVipScreen(state) {
       <div class="vip-badges">
         ${unlocked ? tag('ACTIVE', 'gold') : tag('LOCKED', 'warn')}
         ${entitlement.lifetime ? tag('FOUNDER LIFETIME', '') : entitlement.pass ? tag(`${fmtTime(entitlement.remainingMs)} LEFT`, 'gold') : ''}
-        ${testing ? tag('TEST MODE', 'warn') : ''}
+        ${testing ? tag('FOUNDER TEST MODE', 'warn') : ''}
       </div>
       <ul class="vip-benefits">${VIP.benefits.map((benefit) => `<li>${esc(benefit)}</li>`).join('')}</ul>
     </div>
@@ -1128,9 +1134,17 @@ export function storeVipScreen(state) {
       <small>${VIP.passDays}-day pass</small>
       <button type="button" class="btn ${entitlement.lifetime ? 'ghost' : 'gold'}" data-action="buyVip" ${entitlement.lifetime ? 'disabled' : ''}>${entitlement.lifetime ? 'Lifetime active' : entitlement.pass ? 'Renew pass' : 'Buy pass'}</button>
       <button type="button" class="btn ghost tiny" data-action="buyVipLifetime" ${entitlement.lifetime ? 'disabled' : ''}>Lifetime Founder · ${esc(VIP.lifetimePrice)}</button>
-      <button type="button" class="btn ghost tiny" data-action="toggleVipTesting">${testing ? 'Deactivate test VIP' : 'Activate VIP (test)'}</button>
+      <button type="button" class="btn ghost tiny" data-action="toggleVipTesting">${testing ? 'Deactivate Founder test' : 'Activate Founder test'}</button>
     </div>
   </section>`;
+
+  // Advertising: the extended offline bank is the headline Lifetime perk, and
+  // its hours come from the live `game_config` row, never a hard-coded copy.
+  const offlineAd = `<div class="vip-offline-ad ${founder ? 'is-active' : ''}">
+    <span class="vip-offline-icon">🌙</span>
+    <div><strong>${lifetimeHours}h offline bank</strong><small>${founder ? 'Active — your city keeps earning while you are away.' : `Lifetime only. The standard cap is ${standardMinutes} min.`}</small></div>
+    ${founder ? tag('ACTIVE', 'gold') : tag('LIFETIME', 'warn')}
+  </div>`;
 
   const features = `<div class="vip-features">
     ${VIP.features.map((feature) => {
@@ -1167,41 +1181,41 @@ export function storeVipScreen(state) {
   const lifetimePanel = `<section class="vip-section">
     <div class="vip-section-head">
       <div><h3>Founder's Lifetime Perks</h3><small>Only the ${esc(VIP.lifetimePrice)} Founder lifetime unlock includes these.</small></div>
-      ${entitlement.lifetime ? tag('ACTIVE', 'gold') : tag('LOCKED', 'warn')}
+      ${founder ? tag(entitlement.lifetime ? 'ACTIVE' : 'TEST ACTIVE', 'gold') : tag('LOCKED', 'warn')}
     </div>
     <div class="vip-environment">
       <strong>Mayor's Environment Control</strong>
       <small>Lock the sky over the city. Auto follows the natural day/night cycle.</small>
       <div class="skip-grid">
-        ${ENVIRONMENTS.map((option) => `<button type="button" class="btn small ${environment === option.id ? 'gold' : 'ghost'}" data-action="setEnvironment" data-mode="${option.id}" ${entitlement.lifetime ? '' : 'disabled'}>${option.icon} ${esc(option.label)}</button>`).join('')}
+        ${ENVIRONMENTS.map((option) => `<button type="button" class="btn small ${environment === option.id ? 'gold' : 'ghost'}" data-action="setEnvironment" data-mode="${option.id}" ${founder ? '' : 'disabled'}>${option.icon} ${esc(option.label)}</button>`).join('')}
       </div>
-      ${entitlement.lifetime ? '' : '<p class="muted small">🔒 Lifetime VIP unlocks the manual weather and lighting locks.</p>'}
+      ${founder ? '' : '<p class="muted small">🔒 Lifetime VIP unlocks the manual weather and lighting locks.</p>'}
     </div>
     <div class="vip-environment">
       <strong>City visual theme</strong>
       <small>Standard concrete, or the Founder's gold trim on every building.</small>
       <div class="panel-actions">
-        ${CITY_THEMES.map((theme) => `<button type="button" class="btn small ${cityTheme === theme.id ? 'gold' : 'ghost'}" data-action="setCityTheme" data-theme="${theme.id}" ${entitlement.lifetime ? '' : 'disabled'}>${esc(theme.label)}</button>`).join('')}
+        ${CITY_THEMES.map((theme) => `<button type="button" class="btn small ${cityTheme === theme.id ? 'gold' : 'ghost'}" data-action="setCityTheme" data-theme="${theme.id}" ${founder ? '' : 'disabled'}>${esc(theme.label)}</button>`).join('')}
       </div>
     </div>
     <div class="kv">
-      <span>Founder's Monolith</span><strong>${entitlement.lifetime ? `+${Math.round((GAME.founderMonumentMultiplier - 1) * 100)}% city income` : 'Locked'}</strong>
-      <span>Offline bank</span><strong>${entitlement.lifetime ? `${Math.round(GAME.lifetimeOfflineCapMs / 3_600_000)}h · +${Math.round(GAME.founderMonumentOfflineBonus * 100)}% efficiency` : `${Math.round(GAME.offlineCapMs / 60_000)} min`}</strong>
+      <span>Founder's Monolith</span><strong>${founder ? `+${Math.round((GAME.founderMonumentMultiplier - 1) * 100)}% city income` : 'Locked'}</strong>
+      <span>Offline bank</span><strong>${founder ? `${lifetimeHours}h · +${Math.round(GAME.founderMonumentOfflineBonus * 100)}% efficiency` : `${lifetimeHours}h with Founder lifetime · now ${standardMinutes} min`}</strong>
     </div>
   </section>`;
 
   const testingCard = `<section class="vip-testing">
     <div>
       <strong>Testing controls</strong>
-      <small>Local development only. Separate from the production unlock button; never charges money.</small>
+      <small>Local development only. Unlocks every Lifetime Founder perk so the new controls can be tried; never charges money.</small>
     </div>
     <div class="vip-testing-actions">
-      <button type="button" class="btn ghost small" data-action="toggleVipTesting">${testing ? 'Deactivate test VIP' : 'Activate VIP (test)'}</button>
+      <button type="button" class="btn ghost small" data-action="toggleVipTesting">${testing ? 'Deactivate Founder test' : 'Activate Founder test'}</button>
       <button type="button" class="btn ghost small" data-action="addTestGems" ${testing ? '' : 'disabled'}>+1,000 test Gems</button>
     </div>
   </section>`;
 
-  return `${hero}${features}${lifetimePanel}${skips}${testingCard}
+  return `${hero}${offlineAd}${features}${lifetimePanel}${skips}${testingCard}
     <p class="store-legal">VIP purchases are a storefront preview: the unlock button never contacts a payment provider or grants VIP. Use the local testing controls to review the gameplay systems.</p>`;
 }
 
@@ -1448,7 +1462,7 @@ export function settingsScreen(state) {
         <li>Reach 75% of a building's stations to buy it outright and end its rent.</li>
         <li>Meet the operational-business and income targets to unlock the next district.</li>
       </ol>
-      <p class="muted small">One game week is ${GAME.weekMs / 1000} seconds. Offline income is capped at ${Math.round(GAME.offlineCapMs / 60000)} minutes at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency, and weekly leases are paused while you are away.</p>
+      <p class="muted small">One game week is ${GAME.weekMs / 1000} seconds. Offline income is capped at ${Math.round(GAME.offlineCapMs / 60000)} minutes at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency, and weekly leases are paused while you are away. Lifetime Founders bank ${Math.round(GAME.lifetimeOfflineCapMs / 3_600_000)} hours instead${hasLifetimeVip(state) ? ' — active on this account' : ''}.</p>
     </div>
 
     <div class="card">
@@ -1512,6 +1526,7 @@ export function modalOffline(report) {
   const lifetimeBank = Boolean(report.lifetimeBank);
   const capMs = Number(report.capMs) > 0 ? Number(report.capMs) : GAME.offlineCapMs;
   const capLabel = capMs >= 3_600_000 ? `${Math.round(capMs / 3_600_000)}h` : `${Math.round(capMs / 60_000)} min`;
+  const lifetimeLabel = `${Math.max(1, Math.round(GAME.lifetimeOfflineCapMs / 3_600_000))}h`;
   return `<div class="modal-card">
     <div class="card-head"><h3>Welcome back</h3>${lifetimeBank ? tag('24h Lifetime Bank Active', 'gold') : ''}</div>
     <p class="muted">Your businesses kept working while you were away.</p>
@@ -1523,6 +1538,7 @@ export function modalOffline(report) {
         : '<p class="muted small">No income was generated — open a business and build some stations.</p>'}
     </div>
     <p class="muted small">Offline earnings are capped at ${capLabel} and paid at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency${lifetimeBank ? `, plus the Founder's Monolith's +${Math.round(GAME.founderMonumentOfflineBonus * 100)}%` : ''}. Leases are paused while you are away, so you never return to a rent avalanche.</p>
+    ${lifetimeBank ? '' : `<p class="muted small">Lifetime Founders bank ${lifetimeLabel} offline — the current cap is ${capLabel}.</p>`}
     <button type="button" class="btn primary" data-action="collectOffline">Collect</button>
   </div>`;
 }

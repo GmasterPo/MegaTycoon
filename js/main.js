@@ -849,7 +849,7 @@ const actions = {
       return;
     }
     safeSave();
-    toast(result.unlocked ? 'Test VIP activated' : 'Test VIP deactivated', result.unlocked ? 'good' : '');
+    toast(result.unlocked ? 'Founder test activated — every Lifetime perk is on' : 'Founder test deactivated', result.unlocked ? 'gold' : '');
     refresh(true);
   },
   addTestGems() {

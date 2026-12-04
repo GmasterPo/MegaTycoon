@@ -48,6 +48,7 @@ import {
   GAME,
   STANDARD_ODDS,
   TOOLKIT_CONFIG,
+  applyEconomyConfig,
 } from '../js/data/config.js';
 import * as World from '../js/core/world.js';
 import * as Managers from '../js/core/managers.js';
@@ -2451,6 +2452,34 @@ check('lifetime vip: environment, theme and custom names stay gated and persist'
   const panel = UI.storeVipScreen(saved);
   assert(panel.includes("Mayor's Environment Control") && panel.includes("Founder's Monolith"), 'perk controls render');
   assert(UI.modalBuildingLabel(saved, 'area1-b1').includes('The Big One'), 'rename modal prefilled');
+});
+
+check('lifetime vip: the Founder test toggle unlocks every perk and the store advertises the bank', () => {
+  const state = freshGame();
+  const locked = UI.storeVipScreen(state);
+  assert(locked.includes(`${Math.round(GAME.lifetimeOfflineCapMs / 3_600_000)}h offline bank`), 'locked store advertises the founder bank');
+  assert(/data-action="setEnvironment"[^>]*disabled/.test(locked), 'environment locked before the test toggle');
+  assert(Vip.toggleVipTesting(state).ok, 'Founder test activates');
+  assert(Vip.hasLifetimeVip(state), 'the test toggle grants lifetime access');
+  const active = UI.storeVipScreen(state);
+  assert(active.includes('FOUNDER TEST MODE'), 'test badge shown');
+  assert(!/data-action="setEnvironment"[^>]*disabled/.test(active), 'environment unlocked in test mode');
+  assert(!/data-action="setCityTheme"[^>]*disabled/.test(active), 'theme unlocked in test mode');
+  assert(Perks.setEnvironment(state, 'golden').ok, 'environment can be set in test mode');
+  assert(Perks.setCityTheme(state, 'founder').ok, 'theme can be set in test mode');
+  assert(Perks.setBuildingLabel(state, 'area1-b1', { name: 'Test Tower' }).ok, 'names can be set in test mode');
+  const settings = UI.settingsScreen(state);
+  assert(settings.includes(`${Math.round(GAME.lifetimeOfflineCapMs / 3_600_000)} hours`), 'settings advertises the lifetime bank');
+});
+
+check('lifetime vip: the offline bank and monument follow the live game_config row', () => {
+  applyEconomyConfig({ lifetime_offline_cap_hours: 36, founder_monument_multiplier: 2 });
+  assert(GAME.lifetimeOfflineCapMs === 36 * 3_600_000, `live cap ${GAME.lifetimeOfflineCapMs}`);
+  assert(GAME.founderMonumentMultiplier === 2, `live multiplier ${GAME.founderMonumentMultiplier}`);
+  assert(UI.storeVipScreen(freshGame()).includes('36h offline bank'), 'store shows the live cap');
+  applyEconomyConfig({ lifetime_offline_cap_hours: 24, founder_monument_multiplier: 1.5 });
+  assert(GAME.lifetimeOfflineCapMs === 24 * 3_600_000, 'cap restored');
+  assert(GAME.founderMonumentMultiplier === 1.5, 'multiplier restored');
 });
 
 /* ------------------------------------------------------------------ done */

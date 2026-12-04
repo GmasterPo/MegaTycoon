@@ -3524,3 +3524,8 @@ button.ghost {
 .vip-environment > small { color: var(--muted); font-size: 11px; }
 .vip-environment .skip-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 .vip-environment .skip-grid .btn { flex: 1 1 45%; }
+.vip-offline-ad { display: flex; align-items: center; gap: 10px; padding: 12px 14px; margin: 10px 0; border: 1px solid rgba(245,196,81,0.28); border-radius: 14px; background: linear-gradient(135deg, rgba(245,196,81,0.10), rgba(7,9,13,0.5)); }
+.vip-offline-ad .vip-offline-icon { font-size: 22px; }
+.vip-offline-ad > div { display: grid; gap: 2px; flex: 1; }
+.vip-offline-ad strong { font-size: 14px; color: #f5c451; }
+.vip-offline-ad small { color: var(--muted); font-size: 11px; }
