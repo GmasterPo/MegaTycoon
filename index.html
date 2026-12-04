@@ -8,7 +8,7 @@
       // A new build drops the previously cached shell before the modules load.
       // Without this a reload can pair the new HTML with stale JS modules.
       (() => {
-        const BUILD = '2026-12-03-25';
+        const BUILD = '2026-12-03-26';
         const STORED = 'mct-build';
         try {
           const had = localStorage.getItem(STORED);
@@ -72,6 +72,15 @@
             <div id="world-sub" class="muted"></div>
           </div>
           <div id="world-body" class="screen-body world-body"></div>
+        </section>
+
+        <!-- CITY MANAGERS -->
+        <section id="screen-managers" class="screen" data-screen="managers">
+          <div class="screen-head">
+            <h2>City Managers</h2>
+            <div id="managers-sub" class="muted"></div>
+          </div>
+          <div id="managers-body" class="screen-body"></div>
         </section>
 
         <!-- CRISIS BUNKER -->
@@ -164,6 +173,7 @@
       <nav id="nav" aria-label="Main navigation">
         <button type="button" data-action="nav" data-screen="city" class="nav-btn is-active"><span>🗺️</span>City</button>
         <button type="button" data-action="nav" data-screen="world" class="nav-btn"><span>🌍</span>World</button>
+        <button type="button" data-action="nav" data-screen="managers" class="nav-btn"><span>🧑‍💼</span>Manager</button>
         <button type="button" data-action="nav" data-screen="businesses" class="nav-btn"><span>🏪</span>Business</button>
         <button type="button" data-action="nav" data-screen="workers" class="nav-btn"><span>👥</span>Workers</button>
         <button type="button" data-action="nav" data-screen="finance" class="nav-btn"><span>📊</span>Finance</button>

@@ -453,13 +453,18 @@ function refresh(force = false) {
     setHTML($('bunker-body'), bunkerInfo ? WorldUI.bunkerScreen(state, game.bunkerId, now) : '');
     return;
   }
+  if (game.screen === 'managers') {
+    setHTML($('managers-sub'), WorldUI.managersSubtitle(state));
+    setHTML($('managers-body'), WorldUI.managersScreen(state, now));
+    return;
+  }
 
   setHTML($('district-chips'), UI.districtChips(state));
   setHTML($('objective-banner'), UI.objectiveHtml(state, game.objectiveOpen));
 
   const panel = $('city-panel');
   if (panel) {
-    setHTML(panel, UI.cityPanel(state, game.selection));
+    setHTML(panel, `${WorldUI.managerPlacementCard(state)}${UI.cityPanel(state, game.selection)}`);
     panel.hidden = !game.panelOpen;
   }
 
@@ -535,8 +540,8 @@ function showScreen(name) {
   }
   if (name === 'world') game.cityMap?.setSelection(null);
   refresh(true);
-  if (name === 'world' || name === 'bunker') {
-    const body = name === 'world' ? $('world-body') : $('bunker-body');
+  if (name === 'world' || name === 'bunker' || name === 'managers') {
+    const body = name === 'world' ? $('world-body') : name === 'bunker' ? $('bunker-body') : $('managers-body');
     if (body) body.scrollTop = 0;
   }
 }

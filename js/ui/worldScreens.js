@@ -257,6 +257,107 @@ export function worldScreen(state, now = Date.now(), options = {}) {
   `;
 }
 
+/* -------------------------------------------------------------- managers */
+
+/** Where the city's manager stands right now: unplaced, on standby or working. */
+function managerPlacement(state, summary) {
+  const city = summary.city;
+  const current = summary.current;
+  if (!current.tier) {
+    return { tone: 'none', label: 'No manager placed', detail: 'Hire a manager to keep this city earning while you play elsewhere.' };
+  }
+  if (state.world?.activeCityId === city.id) {
+    return { tone: 'waiting', label: `${current.name} placed · on standby`, detail: 'A manager only works while you are in another city.' };
+  }
+  return { tone: 'working', label: `${current.name} on duty`, detail: `Managing ${city.name} while you play elsewhere.` };
+}
+
+function managerCard(state, city, summary) {
+  const current = summary.current;
+  const next = summary.next;
+  const placement = managerPlacement(state, summary);
+  const active = state.world?.activeCityId === city.id;
+  const visited = active || Boolean(summary.record?.snapshot);
+  const missing = Math.max(0, summary.cost - summary.balance);
+  const note = !visited
+    ? `Visit ${city.name} first — manager costs come from that city's wallet.`
+    : missing > 0
+      ? `Needs ${money(city.currency, missing)} more in ${city.name}.`
+      : '';
+  return `<article class="manager-card is-${placement.tone}" style="--c:${city.color}">
+    <div class="mc-head">
+      <span class="mc-icon">${city.icon}</span>
+      <div class="mc-copy"><strong>${esc(city.name)}</strong><small>${esc(city.region)} · ${esc(currencyMeta(city.currency).name)}</small></div>
+      ${active ? tag('HERE', 'good') : ''}
+      ${current.tier ? tag(`T${current.tier} ${current.name}`, 'gold') : tag('UNPLACED', 'warn')}
+    </div>
+    <div class="mc-placement">
+      <span class="mc-dot" aria-hidden="true"></span>
+      <div><strong>${esc(placement.label)}</strong><small>${esc(placement.detail)}</small></div>
+    </div>
+    <div class="mc-stats">
+      <div><small>Idle efficiency</small><strong>${current.tier ? `+${Math.round(current.efficiencyBonus * 100)}%` : '—'}</strong></div>
+      <div><small>Idle window</small><strong>${current.capBonusMs ? `+${fmtDuration(current.capBonusMs)}` : 'Base'}</strong></div>
+      <div><small>Upkeep</small><strong>${current.tier ? `${Math.round(current.upkeepShare * 100)}%` : '—'}</strong></div>
+    </div>
+    ${next
+      ? `<div class="mc-buy">
+        <div><span>${money(city.currency, summary.cost)}</span><small>${money(city.currency, summary.balance)} available${note && !summary.canHire ? ' · ' : ''}${summary.canHire ? '' : esc(note)}</small></div>
+        <button type="button" class="btn tiny ${summary.canHire ? 'primary' : 'ghost'}" data-action="hireManager" data-id="${city.id}" ${summary.canHire ? '' : 'disabled'}>${current.tier ? 'Upgrade to' : 'Hire'} ${esc(next.name)}</button>
+      </div>`
+      : '<p class="muted small">This city has the highest manager tier.</p>'}
+  </article>`;
+}
+
+export function managersSubtitle(state) {
+  const unlocked = CITIES.filter((city) => state.world?.cities?.[city.id]?.unlocked);
+  const placed = unlocked.filter((city) => Number(state.world?.cities?.[city.id]?.manager?.tier) > 0);
+  return `${placed.length} placed · ${unlocked.length}/${CITIES.length} cities`;
+}
+
+/** Manager tab: every unlocked city with its manager placement and next tier. */
+export function managersScreen(state, now = Date.now()) {
+  const unlocked = CITIES.filter((city) => state.world?.cities?.[city.id]?.unlocked);
+  const rows = unlocked.map((city) => ({ city, summary: managerSummary(state, city.id) })).filter((row) => row.summary);
+  const placed = rows.filter((row) => row.summary.current.tier > 0);
+  const lockedCities = CITIES.length - unlocked.length;
+  const upkeep = placed.reduce((sum, row) => sum + row.summary.current.upkeepShare, 0);
+  const efficiency = placed.reduce((sum, row) => sum + row.summary.current.efficiencyBonus, 0);
+  const windowBonus = placed.reduce((best, row) => Math.max(best, row.summary.current.capBonusMs), 0);
+
+  return `<section class="manager-hero">
+    <div>
+      <span class="eyebrow">AUTOMATION</span>
+      <h3>${placed.length ? `${placed.length} of ${rows.length} cities placed` : 'No manager placed yet'}</h3>
+      <p>A manager keeps a city earning while you are in another city. Upkeep is a share of idle gross, never a separate bill.</p>
+    </div>
+    <div class="manager-hero-stats">
+      <div><small>Placed</small><strong>${placed.length}/${rows.length}</strong></div>
+      <div><small>Combined upkeep</small><strong>${upkeep ? `${Math.round(upkeep * 100)}%` : '—'}</strong></div>
+      <div><small>Idle efficiency</small><strong>${efficiency ? `+${Math.round(efficiency * 100)}%` : '—'}</strong></div>
+      <div><small>Idle window</small><strong>${windowBonus ? `+${fmtDuration(windowBonus)}` : 'Base'}</strong></div>
+    </div>
+  </section>
+  <div class="manager-placements">
+    ${rows.map((row) => managerCard(state, row.city, row.summary)).join('') || '<p class="notice">No cities unlocked yet.</p>'}
+  </div>
+  <p class="muted small">${lockedCities ? `${lockedCities} more ${lockedCities === 1 ? 'city' : 'cities'} unlock through prestige, and each one can hold its own manager. ` : ''}Managers are per city, never shared.</p>`;
+}
+
+/** Compact placement card shown in the city panel on the map. */
+export function managerPlacementCard(state) {
+  const city = cityById(state.world?.activeCityId);
+  if (!city) return '';
+  const summary = managerSummary(state, city.id);
+  if (!summary) return '';
+  const placement = managerPlacement(state, summary);
+  return `<div class="manager-panel-card is-${placement.tone}" style="--c:${city.color}">
+    <span class="mpc-icon">🧑‍💼</span>
+    <div class="mpc-copy"><small>CITY MANAGER · ${esc(city.name)}</small><strong>${esc(placement.label)}</strong><span>${esc(placement.detail)}</span></div>
+    <button type="button" class="btn tiny ghost" data-action="nav" data-screen="managers">Open</button>
+  </div>`;
+}
+
 /* ---------------------------------------------------------------- bunker */
 
 function bunkerBuildingCard(state, info, def, index, now) {

@@ -2221,6 +2221,8 @@ button.ghost {
   align-items: center;
   justify-content: center;
   gap: 2px;
+  overflow: hidden;
+  white-space: nowrap;
   border: none;
   background: none;
   color: #6f7d8f;
@@ -3196,7 +3198,7 @@ button.ghost {
 }
 
 /* ------------------------------------------------------- world & prestige */
-#nav { grid-template-columns: repeat(8, 1fr); }
+#nav { grid-template-columns: repeat(9, 1fr); }
 .world-body { display: flex; flex-direction: column; gap: 16px; }
 .world-hero { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(260px, 0.7fr); gap: 20px; padding: 22px; border: 1px solid rgba(245, 196, 81, 0.28); border-radius: 16px; background: radial-gradient(120% 160% at 8% 0%, rgba(245, 196, 81, 0.14), transparent 52%), linear-gradient(135deg, #141d29, #0e141d); }
 .world-hero h3 { margin: 4px 0 6px; font-size: 28px; letter-spacing: -0.03em; }
@@ -3306,6 +3308,50 @@ button.ghost {
 .manager-tier-list strong, .manager-tier-list span { display: block; }
 .manager-tier-list strong { font-size: 9px; }
 .manager-tier-list span { color: var(--muted); font-size: 8px; margin-top: 1px; }
+
+/* Manager tab: placement cards for every unlocked city. */
+.manager-hero { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(220px, 1fr); gap: 16px; padding: 18px; border: 1px solid rgba(245, 196, 81, 0.26); border-radius: 15px; background: radial-gradient(120% 160% at 8% 0%, rgba(245, 196, 81, 0.13), transparent 55%), linear-gradient(135deg, #141d29, #0e141d); }
+.manager-hero h3 { margin: 3px 0 5px; font-size: 22px; letter-spacing: -0.02em; }
+.manager-hero p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.manager-hero-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; align-content: center; }
+.manager-hero-stats > div { padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: rgba(8, 12, 18, 0.5); }
+.manager-hero-stats small { display: block; color: var(--muted); font-size: 8.5px; text-transform: uppercase; letter-spacing: 0.08em; }
+.manager-hero-stats strong { display: block; margin-top: 2px; font-size: 15px; color: var(--gold); }
+.manager-placements { display: flex; flex-direction: column; gap: 10px; }
+.manager-card { display: flex; flex-direction: column; gap: 9px; padding: 12px; border: 1px solid var(--line); border-radius: 13px; background: linear-gradient(145deg, color-mix(in srgb, var(--c) 10%, #121923), #0f141c); }
+.manager-card.is-working { border-color: rgba(98, 201, 138, 0.4); }
+.manager-card.is-waiting { border-color: rgba(245, 196, 81, 0.3); }
+.mc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.mc-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: rgba(0, 0, 0, 0.3); font-size: 18px; }
+.mc-copy { flex: 1; min-width: 0; }
+.mc-copy strong { display: block; font-size: 13px; }
+.mc-copy small { color: var(--muted); font-size: 9.5px; }
+.mc-placement { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 9px; background: rgba(255, 255, 255, 0.04); }
+.mc-placement strong { display: block; font-size: 11px; }
+.mc-placement small { color: var(--muted); font-size: 9.5px; line-height: 1.35; }
+.mc-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06); }
+.manager-card.is-working .mc-dot { background: var(--good); box-shadow: 0 0 0 3px rgba(98, 201, 138, 0.16); }
+.manager-card.is-waiting .mc-dot { background: var(--gold); box-shadow: 0 0 0 3px rgba(245, 196, 81, 0.16); }
+.mc-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.mc-stats > div { padding: 7px 9px; border-radius: 8px; background: rgba(0, 0, 0, 0.22); }
+.mc-stats small { display: block; color: var(--muted); font-size: 8px; text-transform: uppercase; letter-spacing: 0.06em; }
+.mc-stats strong { display: block; margin-top: 2px; font-size: 12px; }
+.mc-buy { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.mc-buy span { color: var(--gold); font-size: 13px; font-weight: 800; }
+.mc-buy small { display: block; color: var(--muted); font-size: 9px; }
+@media (max-width: 760px) {
+  .manager-hero { grid-template-columns: 1fr; }
+}
+
+/* Compact placement card in the city panel on the map. */
+.manager-panel-card { display: flex; align-items: center; gap: 9px; margin-bottom: 10px; padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: 12px; background: linear-gradient(120deg, color-mix(in srgb, var(--c) 12%, #121923), #0f151d); }
+.manager-panel-card.is-working { border-color: rgba(98, 201, 138, 0.4); }
+.manager-panel-card.is-waiting { border-color: rgba(245, 196, 81, 0.3); }
+.mpc-icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 9px; background: rgba(0, 0, 0, 0.3); font-size: 17px; }
+.mpc-copy { flex: 1; min-width: 0; }
+.mpc-copy small { display: block; color: var(--muted); font-size: 8px; text-transform: uppercase; letter-spacing: 0.08em; }
+.mpc-copy strong { display: block; margin: 1px 0; font-size: 12px; }
+.mpc-copy span { display: block; color: var(--muted); font-size: 9.5px; line-height: 1.35; }
 .trade-active { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255, 255, 255, 0.04); }
 .trade-active > div { flex: 1; }
 .trade-active strong { display: block; margin-top: 1px; font-size: 13px; }
