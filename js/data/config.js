@@ -54,6 +54,8 @@ const BASE_GAME = {
    * instead of reusing the old 25-Rubies number.
    */
   premiumDrawCost: 250,
+  /** Gems a new empire (or a reset) starts with, independent of draw prices. */
+  starterGems: 100,
   workerLevelBase: 4,
   workerLevelGrowth: 1.09,
   workerLevelMultiplierCap: 8,

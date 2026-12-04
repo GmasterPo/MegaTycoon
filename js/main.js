@@ -1634,7 +1634,7 @@ const actions = {
     game.actionLock = {};
     game.state = createInitialState();
     addMoney(game.state, 'cash', 1500);
-    addMoney(game.state, 'gems', GAME.premiumDrawCost);
+    addMoney(game.state, 'gems', GAME.starterGems);
     game.speed = 1;
     game.selection = null;
     game.businessId = null;
@@ -1971,7 +1971,7 @@ async function start() {
   } else {
     game.state = createInitialState();
     addMoney(game.state, 'cash', 1500);
-    addMoney(game.state, 'gems', GAME.premiumDrawCost);
+    addMoney(game.state, 'gems', GAME.starterGems);
     safeSave();
   }
 
