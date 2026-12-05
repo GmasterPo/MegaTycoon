@@ -471,6 +471,20 @@ function flushCloudSave() {
   return pushCloudSave();
 }
 
+/** Mark the local save as waiting for the next successful cloud push. */
+function markCloudSyncPending() {
+  if (!game.state) return false;
+  if (!game.state.pendingCloudSync) {
+    game.state.pendingCloudSync = true;
+    try {
+      saveState(game.state);
+    } catch {
+      /* the flag stays in memory and the next safeSave persists it */
+    }
+  }
+  return true;
+}
+
 async function pushCloudSave() {
   if (!game.state || game.serverOnline) return;
   if (game.cloudInFlight) {
@@ -487,6 +501,14 @@ async function pushCloudSave() {
     game.cloudInFlight = false;
   }
   if (!result?.ok) return false;
+  if (game.state.pendingCloudSync) {
+    game.state.pendingCloudSync = false;
+    try {
+      saveState(game.state);
+    } catch {
+      /* the flag clears again on the next push if storage is blocked */
+    }
+  }
   if (game.cloudPending) {
     game.cloudPending = false;
     queueCloudSave();
@@ -1753,34 +1775,34 @@ const actions = {
   },
   async confirmPrestige() {
     if (!brieflyLock('prestige', 4000)) return;
-    // The reset is only accepted after the server authorizes it from the last
-    // trusted save; a fabricated reset never mints or absorbs Gems.
-    if (!game.serverOnline) {
-      toast('Prestige needs a connection', 'bad');
+    // The reset runs locally first: only the real gameplay requirement can
+    // refuse it, never a missing connection or a failed cloud request.
+    const info = World.prestigeInfo(game.state);
+    if (!info.eligible) {
+      toast(`Need ${formatNumber(info.remaining)} more earnings`, 'bad');
       return;
     }
-    let auth;
-    try {
-      auth = await Net.authorizePrestige(game.state, game.revision);
-    } catch {
-      auth = { online: false };
+    // Server authorization still validates the cloud copy when it can: a
+    // missing connection or a failed request defers the sync, not the reset.
+    let syncDeferred = !game.serverOnline;
+    if (!syncDeferred) {
+      let auth;
+      try {
+        auth = await Net.authorizePrestige(game.state, game.revision);
+      } catch {
+        auth = { online: false };
+      }
+      if (auth?.conflict && !game.state.pendingCloudSync) {
+        restoreFromServer(auth);
+        return;
+      }
+      if (!auth?.online) game.serverOnline = false;
+      if (!auth?.online || !auth?.ok) {
+        syncDeferred = true;
+      } else if (auth.save) {
+        adoptSave(auth.save, null, auth.revision);
+      }
     }
-    if (!auth.online) {
-      game.serverOnline = false;
-      toast('Prestige needs a connection', 'bad');
-      return;
-    }
-    if (auth.conflict) {
-      restoreFromServer(auth);
-      return;
-    }
-    if (!auth.ok) {
-      toast(auth.reason === 'not-eligible'
-        ? `Need ${formatNumber(auth.info?.remaining ?? 0)} more earnings`
-        : 'Prestige is not available', 'bad');
-      return;
-    }
-    if (auth.save) adoptSave(auth.save, null, auth.revision);
     const result = World.prestigeReset(game.state);
     if (!result.ok) {
       toast(result.reason === 'requirements-not-met' ? `Need ${formatNumber(result.info?.remaining ?? 0)} more earnings` : 'Prestige is not available', 'bad');
@@ -1797,11 +1819,31 @@ const actions = {
       window.clearTimeout(game.pushTimer);
       game.pushTimer = null;
     }
-    while (game.serverInFlight) await new Promise((resolve) => window.setTimeout(resolve, 40));
-    const committed = await pushServerSave();
-    if (!committed) return;
+    if (syncDeferred) {
+      // The reset is already saved on this device: the next successful push
+      // replaces the older cloud row instead of adopting it.
+      game.serverOnline = false;
+      markCloudSyncPending();
+      queueCloudSave();
+    } else {
+      // Non-blocking: a failed background push falls back to the cloud backup.
+      pushServerSave()
+        .then((committed) => {
+          if (committed) return;
+          game.serverOnline = false;
+          markCloudSyncPending();
+          queueCloudSave();
+        })
+        .catch(() => {
+          game.serverOnline = false;
+          markCloudSyncPending();
+          queueCloudSave();
+        });
+    }
     openModal(WorldUI.modalPrestigeResult(result));
-    toast(`Prestige ${result.level} — permanent ×${result.multiplier.toFixed(2)} income`, 'gold');
+    toast(syncDeferred
+      ? 'Prestiged! Cloud sync queued.'
+      : `Prestige ${result.level} — permanent ×${result.multiplier.toFixed(2)} income`, 'gold');
   },
   enterBunker(el) {
     const id = el.dataset.id === 'alpha' || el.dataset.id === 'omega' ? el.dataset.id : null;
@@ -2449,7 +2491,11 @@ async function start() {
   } catch {
     server = null;
   }
+  const localPending = loaded?.state?.pendingCloudSync === true;
   game.serverOnline = Boolean(server?.online);
+  // An unsynced local prestige wins over the stale server save; this session
+  // syncs to Supabase instead of letting the old save overwrite the reset.
+  if (game.serverOnline && localPending) game.serverOnline = false;
   if (game.serverOnline && server?.save) {
     game.revision = Number(server.revision) || 0;
     try {
@@ -2477,7 +2523,8 @@ async function start() {
   // cloud row changes nothing, so offline play is untouched.
   let cloudAdopted = false;
   const cloud = await cloudLoad;
-  if (!game.serverOnline && cloud?.newer && cloud.save) {
+  // A queued local prestige must never be replaced by the older cloud row.
+  if (!game.serverOnline && !localPending && cloud?.newer && cloud.save) {
     try {
       loaded = { state: normalizeState(cloud.save), offlineMs: 0, migrated: false, warnings: [] };
       recoveredBackup = false;

@@ -638,6 +638,10 @@ check('save: corrupt or empty data is repaired, not fatal', () => {
   assert(Array.isArray(repaired.workerOrder), 'worker order array');
   const claimed = normalizeState({ redeemedCodes: [' admin1 ', 'ADMIN1', '', '  beta2 '] });
   assert(claimed.redeemedCodes.length === 2 && claimed.redeemedCodes[0] === 'ADMIN1' && claimed.redeemedCodes[1] === 'BETA2', 'promo claims normalized and deduplicated');
+  assert(createInitialState(T0).pendingCloudSync === false, 'a fresh save starts cloud-synced');
+  const queued = normalizeState({ pendingCloudSync: true });
+  assert(queued.pendingCloudSync === true, 'a queued cloud sync survives load');
+  assert(normalizeState({ pendingCloudSync: 'yes' }).pendingCloudSync === false, 'a non-boolean flag stays off');
 });
 
 check('save: export and import keep the empire intact', () => {

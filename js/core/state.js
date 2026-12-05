@@ -93,6 +93,8 @@ export function createInitialState(now = Date.now()) {
     createdAt: now,
     lastSeenAt: now,
     lastTickAt: now,
+    // Set when a local prestige reset still needs its cloud backup.
+    pendingCloudSync: false,
     world,
     cityCurrency: CITY_BY_ID[world.activeCityId]?.currency ?? 'cash',
     bunkers: createBunkerMeta(now),
@@ -511,6 +513,8 @@ export function normalizeState(raw = {}) {
   // they cannot block offline income or bill rent for time not played.
   state.lastTickAt = Math.min(now, Math.max(0, numberOr(raw.lastTickAt, now)));
   state.lastSeenAt = Math.min(now, Math.max(0, numberOr(raw.lastSeenAt, now)));
+  // A local prestige that has not reached the cloud yet must survive a reload.
+  state.pendingCloudSync = raw.pendingCloudSync === true;
   // Gems are account-wide; every other wallet is city-local and is captured in
   // that city's snapshot when the player travels.
   state.world.gemBalance = Math.max(0, Number(state.wallets.gems?.balance) || 0);
