@@ -649,6 +649,69 @@ export const CHARACTER_BY_ID = Object.freeze(
   Object.fromEntries(Object.values(CHARACTER_GROUPS).flat().map((character) => [character.id, character])),
 );
 
+/** Role specialties. Roles match business categories; they do not alter output. */
+const SYNERGY_DEFS = [
+  {
+    id: 'food',
+    label: 'Food & Dining',
+    color: '#e8a45c',
+    roles: ['Barista', 'Cook', 'Chef de Partie', 'Master Chef'],
+    templates: ['Cafe', 'Restaurant', 'High-End Restaurant'],
+  },
+  {
+    id: 'retail',
+    label: 'Retail & Services',
+    color: '#7f9cf5',
+    roles: ['Cashier', 'Stocker', 'Sales Associate', 'Stylist', 'Buyer', 'Head of Sales'],
+    templates: ['Convenience Store', 'Clothing Store', 'Barber Shop', 'Jewelry Store', 'Premium Retail', 'Mega Mall'],
+  },
+  {
+    id: 'hospitality',
+    label: 'Hospitality',
+    color: '#f5c451',
+    roles: ['Concierge', 'Manager', 'Supervisor'],
+    templates: ['Hotel', 'Luxury Hotel', 'Yacht Club', 'Luxury Lounge'],
+  },
+  {
+    id: 'industrial',
+    label: 'Industrial',
+    color: '#9fb0c9',
+    roles: ['Mechanic', 'Technician', 'Logistics Worker', 'Engineer', 'Chief Mechanic', 'Operations Lead'],
+    templates: ['Factory', 'Warehouse', 'Auto Plant', 'Logistics Center', 'Steel Mill'],
+  },
+  {
+    id: 'finance',
+    label: 'Finance',
+    color: '#62c98a',
+    roles: ['Analyst', 'Broker'],
+    templates: ['Bank', 'Investment Firm', 'Corporate Office', 'Trading Center', 'Insurance House'],
+  },
+  {
+    id: 'entertainment',
+    label: 'Entertainment',
+    color: '#d16bf0',
+    roles: ['Security', 'Creative Director'],
+    templates: ['Arcade', 'Nightclub', 'Concert Hall', 'Theater', 'Entertainment Complex', 'Cinema', 'Gym'],
+  },
+  {
+    id: 'executive',
+    label: 'Executive',
+    color: '#b58cff',
+    roles: ['District Director', 'Star Manager', 'City Legend', 'Empire Icon'],
+    templates: ['Skyscraper', 'Global HQ', 'Landmark Enterprise', 'Media Studio', 'World Expo'],
+  },
+];
+
+export const WORKER_SYNERGIES = Object.freeze(
+  Object.fromEntries(SYNERGY_DEFS.map((definition) => [definition.id, Object.freeze(definition)])),
+);
+export const SYNERGY_BY_ROLE = Object.freeze(
+  Object.fromEntries(SYNERGY_DEFS.flatMap((definition) => definition.roles.map((role) => [role, WORKER_SYNERGIES[definition.id]]))),
+);
+export const SYNERGY_BY_BUSINESS = Object.freeze(
+  Object.fromEntries(SYNERGY_DEFS.flatMap((definition) => definition.templates.map((template) => [template, WORKER_SYNERGIES[definition.id]]))),
+);
+
 /** Draw pools: standard uses the district currency, premium uses Gems. */
 export const STANDARD_ODDS = RARITIES.map((r) => ({ id: r.id, weight: r.weight }));
 export const PREMIUM_ODDS = RARITIES.map((r) => ({ id: r.id, weight: r.premiumWeight }));

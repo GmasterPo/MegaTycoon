@@ -45,11 +45,14 @@ import {
 } from '../js/core/progression.js';
 import {
   BUSINESS_BY_ID,
+  CHARACTER_BY_ID,
   CURRENCIES,
   DISTRICT_BY_ID,
   DISTRICTS,
   GAME,
   STANDARD_ODDS,
+  SYNERGY_BY_BUSINESS,
+  SYNERGY_BY_ROLE,
   TOOLKIT_CONFIG,
   applyEconomyConfig,
   economyFromRows,
@@ -107,6 +110,25 @@ function freshGame() {
   addMoney(state, 'rubies', 5_000);
   addMoney(state, 'gold', 500_000);
   return state;
+}
+
+function seedWorker(state, id, overrides = {}) {
+  const worker = {
+    id,
+    name: id,
+    portrait: '🧑',
+    role: 'Cook',
+    rarity: 'common',
+    level: 1,
+    duplicates: 0,
+    assignedTo: null,
+    slot: null,
+    acquiredAt: T0,
+    ...overrides,
+  };
+  state.workers[worker.id] = worker;
+  state.workerOrder.push(worker.id);
+  return worker;
 }
 
 /** A test-VIP game with one open, productive business. */
@@ -433,6 +455,79 @@ check('workers: slots can be expanded to the cap', () => {
   assert(business.assignments.length === GAME.maxWorkerSlots, 'assignment array resized');
   const extra = Biz.addWorkerSlot(state, 'area1-b1');
   assert(!extra.ok && extra.reason === 'max-slots', 'cap enforced');
+});
+
+check('workers: every role and business category has a specialty', () => {
+  const roles = [...new Set(Object.values(CHARACTER_BY_ID).map((character) => character.role))];
+  const missingRoles = roles.filter((role) => !SYNERGY_BY_ROLE[role]);
+  assert(missingRoles.length === 0, `missing role synergy: ${missingRoles.join(', ')}`);
+  const templates = [...new Set(Object.values(BUSINESS_BY_ID).map((def) => def.templateId))];
+  const missingBusinesses = templates.filter((template) => !SYNERGY_BY_BUSINESS[template]);
+  assert(missingBusinesses.length === 0, `missing business synergy: ${missingBusinesses.join(', ')}`);
+});
+
+check('workers: auto-assign fills the highest-earning slots with the strongest free workers', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.openBusiness(state, 'area1-b2', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  Biz.buyStation(state, 'area1-b2', 0, T0);
+  Biz.buyStation(state, 'area1-b2', 1, T0);
+  seedWorker(state, 'test-seat', { rarity: 'common', level: 1, role: 'Stocker', assignedTo: 'area1-b2', slot: 0 });
+  state.businesses['area1-b2'].assignments[0] = 'test-seat';
+  seedWorker(state, 'test-weak', { rarity: 'common', level: 1, role: 'Cook' });
+  seedWorker(state, 'test-strong', { rarity: 'legendary', level: 50, role: 'Master Chef' });
+
+  const result = Workers.autoAssignBest(state, T0);
+  assert(result.ok && result.count === 2, `assigned ${result.count}: ${result.reason}`);
+  assert(state.businesses['area1-b2'].assignments[1] === 'test-strong', 'strongest goes to the top earner');
+  assert(state.businesses['area1-b1'].assignments[0] === 'test-weak', 'weaker worker takes the lower slot');
+});
+
+check('workers: auto-assign refuses cleanly with no workers or no open slots', () => {
+  const noSlots = freshGame();
+  seedWorker(noSlots, 'test-waiting');
+  const refused = Workers.autoAssignBest(noSlots, T0);
+  assert(!refused.ok && refused.reason === 'no-slots' && refused.count === 0, `expected no-slots, got ${refused.reason}`);
+
+  const nobody = freshGame();
+  Biz.openBusiness(nobody, 'area1-b1', T0);
+  const empty = Workers.autoAssignBest(nobody, T0);
+  assert(!empty.ok && empty.reason === 'no-workers' && empty.count === 0, `expected no-workers, got ${empty.reason}`);
+});
+
+check('workers: UI exposes direct assign, auto-assign, filters, sorting and the gem draw', () => {
+  const state = freshGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.openBusiness(state, 'area1-b2', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  Biz.buyStation(state, 'area1-b2', 0, T0);
+  seedWorker(state, 'ui-cook', { role: 'Cook', rarity: 'rare', level: 4 });
+  seedWorker(state, 'ui-manager', { role: 'Manager', rarity: 'uncommon', level: 2, assignedTo: 'area1-b1', slot: 0 });
+  state.businesses['area1-b1'].assignments[0] = 'ui-manager';
+
+  const html = UI.workersScreen(state, { filter: 'all', sort: 'output' });
+  assert(html.includes('Auto-Assign Best') && html.includes('data-action="autoAssignBest"'), 'auto-assign header action');
+  assert(html.includes('data-action="workerAssignMenu"'), 'direct assign button');
+  assert(!html.includes('assign inside a business'), 'passive assign copy removed');
+  assert(html.includes('data-action="setWorkerFilter"') && html.includes('data-filter="unassigned"'), 'filter pills');
+  assert(html.includes('data-action="setWorkerSort"') && html.includes('data-sort="output"') && html.includes('>Output %<'), 'sort pills');
+  assert(html.includes('Synergy: Food &amp; Dining'), 'role synergy tag');
+  assert(html.includes('class="btn gem"') && html.includes('data-action="drawConfirm"'), 'purple gem draw button');
+
+  const unassigned = UI.workersScreen(state, { filter: 'unassigned' });
+  assert(unassigned.includes('ui-cook') && !unassigned.includes('ui-manager'), 'unassigned filter');
+  const assigned = UI.workersScreen(state, { filter: 'assigned' });
+  assert(assigned.includes('ui-manager') && !assigned.includes('ui-cook'), 'assigned filter');
+
+  const quick = UI.modalWorkerAssign(state, 'ui-cook', T0);
+  assert(quick.includes('Assign ui-cook') && quick.includes('data-action="assignWorker"'), 'quick assign modal');
+  assert(quick.includes('is-synergy') && quick.includes('Food &amp; Dining match'), 'matching business highlighted');
+
+  const confirm = UI.modalDrawConfirm(state, 'premium');
+  assert(confirm.includes('Spend 250 Gems for Premium 5× Draw?'), 'gem spend confirmation copy');
+  assert(confirm.includes('>Cancel<') && confirm.includes('>Confirm<'), 'confirm and cancel actions');
+  assert(confirm.includes('data-action="confirmDraw"'), 'confirm draw action');
 });
 
 /* -------------------------------------------------------------- districts */

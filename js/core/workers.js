@@ -29,6 +29,7 @@ import {
   workerName,
 } from '../data/config.js';
 import { canPay, spendMoney } from './economy.js';
+import { incomeOf } from './business.js';
 
 const POOL_CACHE = new Map();
 
@@ -281,6 +282,38 @@ export function assignWorker(state, workerId, businessId, slot) {
   worker.assignedTo = businessId;
   worker.slot = slot;
   return { ok: true };
+}
+
+/**
+ * Fill the highest-earning open business slots with the strongest free
+ * workers. Destroyed or foreclosed buildings are skipped because assigning
+ * there would not produce anything.
+ */
+export function autoAssignBest(state, now = Date.now()) {
+  const free = availableWorkers(state).sort((a, b) => workerBonusValue(b) - workerBonusValue(a) || b.level - a.level);
+  if (!free.length) return { ok: false, reason: 'no-workers', assigned: [], count: 0 };
+
+  const slots = [];
+  for (const business of Object.values(state.businesses)) {
+    if (!business.unlocked) continue;
+    if (business.destruction?.status === 'destroyed') continue;
+    if (business.leaseCrisis?.status === 'foreclosed') continue;
+    const open = business.assignments.map((id, index) => (id ? -1 : index)).filter((index) => index >= 0);
+    if (!open.length) continue;
+    slots.push({ businessId: business.id, open, income: incomeOf(state, business, now) });
+  }
+  slots.sort((a, b) => b.income - a.income);
+  if (!slots.length) return { ok: false, reason: 'no-slots', assigned: [], count: 0 };
+
+  const assigned = [];
+  for (const worker of free) {
+    const slot = slots.find((entry) => entry.open.length);
+    if (!slot) break;
+    const index = slot.open.shift();
+    const result = assignWorker(state, worker.id, slot.businessId, index);
+    if (result.ok) assigned.push({ workerId: worker.id, businessId: slot.businessId, slot: index });
+  }
+  return { ok: assigned.length > 0, assigned, count: assigned.length, remaining: free.length - assigned.length };
 }
 
 /** Remove a worker from its business. */

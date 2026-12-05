@@ -72,6 +72,8 @@ const game = {
   worldFilter: 'all',
   businessFilter: 'all',
   businessCollapsed: {},
+  workerFilter: 'all',
+  workerSort: 'rarity',
   manageCityId: null,
   // Authoritative save: the server owns the accepted state and revision.
   revision: 0,
@@ -510,7 +512,7 @@ function refresh(force = false) {
     }
     case 'workers':
       setHTML($('workers-fragments'), `${formatNumber(state.fragments)} fragments · ${Object.keys(state.workers).length} workers`);
-      setHTML($('workers-body'), UI.workersScreen(state));
+      setHTML($('workers-body'), UI.workersScreen(state, { filter: game.workerFilter, sort: game.workerSort }));
       break;
     case 'city-management':
       setHTML($('city-management-body'), UI.cityManagementScreen(state));
@@ -1417,6 +1419,32 @@ const actions = {
   assignMenu(el) {
     openModal(UI.modalAssign(game.state, el.dataset.id, Number(el.dataset.slot)));
   },
+  workerAssignMenu(el) {
+    openModal(UI.modalWorkerAssign(game.state, el.dataset.worker));
+  },
+  setWorkerFilter(el) {
+    const filter = ['all', 'unassigned', 'assigned'].includes(el.dataset.filter) ? el.dataset.filter : 'all';
+    if (game.workerFilter === filter) return;
+    game.workerFilter = filter;
+    refresh(true);
+  },
+  setWorkerSort(el) {
+    const sort = ['rarity', 'level', 'output'].includes(el.dataset.sort) ? el.dataset.sort : 'rarity';
+    if (game.workerSort === sort) return;
+    game.workerSort = sort;
+    refresh(true);
+  },
+  autoAssignBest() {
+    const result = Workers.autoAssignBest(game.state);
+    if (!result.assigned.length) {
+      toast(result.reason === 'no-slots' ? 'No open worker slots — open a business or add a slot first' : 'No unassigned workers to place', 'bad');
+      return;
+    }
+    safeSave();
+    sound('upgrade');
+    toast(`Auto-assigned ${result.assigned.length} worker${result.assigned.length === 1 ? '' : 's'} to the best open slots`, 'good');
+    refresh(true);
+  },
   assignWorker(el) {
     const result = Workers.assignWorker(game.state, el.dataset.worker, el.dataset.id, Number(el.dataset.slot));
     if (!result.ok) {
@@ -1449,7 +1477,23 @@ const actions = {
     safeSave();
     refresh(true);
   },
+  drawConfirm(el) {
+    openModal(UI.modalDrawConfirm(game.state, el.dataset.mode ?? 'premium'));
+  },
+  confirmDraw(el) {
+    if (!brieflyLock('draw-confirm', 700)) return;
+    const result = Workers.drawWorkers(game.state, el.dataset.mode ?? 'premium');
+    if (!result.ok) {
+      toast(explain(result), 'bad');
+      return;
+    }
+    safeSave();
+    sound('draw');
+    openModal(UI.modalDraw(result));
+    refresh(true);
+  },
   draw(el) {
+    if (!brieflyLock('draw', 450)) return;
     const result = Workers.drawWorkers(game.state, el.dataset.mode);
     if (!result.ok) {
       toast(explain(result), 'bad');

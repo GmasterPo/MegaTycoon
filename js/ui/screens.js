@@ -14,6 +14,8 @@ import {
   PITY,
   RARITIES,
   RARITY_BY_ID,
+  SYNERGY_BY_BUSINESS,
+  SYNERGY_BY_ROLE,
   formatNumber,
 } from '../data/config.js';
 import { balanceOf, money, canPay, unlockedCurrencies } from '../core/economy.js';
@@ -68,6 +70,20 @@ const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
 
 const pct = (value) => `${(Math.max(0, Math.min(1, value)) * 100).toFixed(0)}%`;
+
+function synergyForRole(role) {
+  return SYNERGY_BY_ROLE[role] ?? null;
+}
+
+function synergyForBusiness(def) {
+  return SYNERGY_BY_BUSINESS[def?.templateId] ?? null;
+}
+
+function businessTakesWorkers(business) {
+  return Boolean(business?.unlocked)
+    && business.destruction?.status !== 'destroyed'
+    && business.leaseCrisis?.status !== 'foreclosed';
+}
 
 function bar(ratio, tone = '') {
   return `<div class="bar ${tone}"><i style="width:${Math.max(0, Math.min(1, ratio)) * 100}%"></i></div>`;
@@ -773,12 +789,30 @@ export function interiorPanel(state, businessId) {
 
 /* ------------------------------------------------------------ workers UI */
 
-export function workersScreen(state) {
+export function workersScreen(state, options = {}) {
   const modes = ['single', 'ten', 'premium'].map((mode) => ({ mode, offer: drawOffer(state, mode) }));
   const legendary = pityProgressFor(state, 'single');
   const premiumLegendary = pityProgressFor(state, 'premium');
   const workers = roster(state);
   const odds = oddsTable(state, 'premium');
+  const filter = ['unassigned', 'assigned'].includes(options.filter) ? options.filter : 'all';
+  const sort = ['level', 'output'].includes(options.sort) ? options.sort : 'rarity';
+  const rarityOrder = (worker) => RARITIES.findIndex((rarity) => rarity.id === worker.rarity);
+  const filtered = workers.filter((worker) => filter === 'unassigned' ? !worker.assignedTo : filter === 'assigned' ? Boolean(worker.assignedTo) : true);
+  const sorted = [...filtered].sort((a, b) => {
+    if (sort === 'level') return b.level - a.level || rarityOrder(b) - rarityOrder(a);
+    if (sort === 'output') return workerBonusValue(b) - workerBonusValue(a) || b.level - a.level;
+    return rarityOrder(b) - rarityOrder(a) || b.level - a.level;
+  });
+  const freeWorkers = workers.filter((worker) => !worker.assignedTo).length;
+  const assignedWorkers = workers.length - freeWorkers;
+  const openSlots = Object.values(state.businesses).reduce((total, business) => total + (businessTakesWorkers(business) ? business.assignments.filter((id) => !id).length : 0), 0);
+  const canAutoAssign = freeWorkers > 0 && openSlots > 0;
+  const autoTitle = !freeWorkers
+    ? 'Every worker is already assigned'
+    : !openSlots
+      ? 'No open worker slots — open a business or add a slot first'
+      : 'Place the strongest free workers in the highest-earning open slots';
 
   const drawCards = modes
     .map(({ mode, offer }) => {
@@ -789,7 +823,7 @@ export function workersScreen(state) {
         <div class="draw-head"><strong>${label}</strong>${premium ? tag('BEST ODDS', 'gold') : mode === 'ten' ? tag('RARE GUARANTEED', 'good') : ''}</div>
         <p class="muted small">${premium ? '5 workers · Epic guaranteed · Gems only' : `${offer.draws} worker${offer.draws > 1 ? 's' : ''}${mode === 'ten' ? ' · at least one Rare' : ''}`}</p>
         <div class="draw-cost">${currencyPill(offer.currency, offer.cost)}</div>
-        <button type="button" class="btn ${premium ? 'gold' : 'primary'}" data-action="draw" data-mode="${mode}" ${disabled ? 'disabled' : ''}>Recruit</button>
+        <button type="button" class="btn ${premium ? 'gem' : 'primary'}" data-action="${premium ? 'drawConfirm' : 'draw'}" data-mode="${mode}" ${disabled ? 'disabled' : ''} ${premium ? 'aria-haspopup="dialog"' : ''}>Recruit</button>
       </article>`;
     })
     .join('');
@@ -826,40 +860,58 @@ export function workersScreen(state) {
   </div>
 
   <div class="card">
-    <div class="card-head"><h3>Roster</h3><span class="muted">${workers.length} workers · ${formatNumber(state.fragments)} fragments</span></div>
+    <div class="card-head roster-head">
+      <h3>Roster</h3>
+      <button type="button" class="btn tiny gold" data-action="autoAssignBest" ${canAutoAssign ? '' : 'disabled'} title="${esc(autoTitle)}">Auto-Assign Best</button>
+    </div>
+    <div class="worker-filters" role="group" aria-label="Worker filters and sort">
+      <button type="button" class="worker-pill ${filter === 'all' ? 'is-active' : ''}" data-action="setWorkerFilter" data-filter="all" aria-pressed="${filter === 'all'}">All <strong>${workers.length}</strong></button>
+      <button type="button" class="worker-pill ${filter === 'unassigned' ? 'is-active' : ''}" data-action="setWorkerFilter" data-filter="unassigned" aria-pressed="${filter === 'unassigned'}">Unassigned <strong>${freeWorkers}</strong></button>
+      <button type="button" class="worker-pill ${filter === 'assigned' ? 'is-active' : ''}" data-action="setWorkerFilter" data-filter="assigned" aria-pressed="${filter === 'assigned'}">Assigned <strong>${assignedWorkers}</strong></button>
+      <span class="worker-pill-sep" aria-hidden="true"></span>
+      <span class="worker-pill-label">Sort</span>
+      <button type="button" class="worker-pill ${sort === 'rarity' ? 'is-active' : ''}" data-action="setWorkerSort" data-sort="rarity" aria-pressed="${sort === 'rarity'}">Rarity</button>
+      <button type="button" class="worker-pill ${sort === 'level' ? 'is-active' : ''}" data-action="setWorkerSort" data-sort="level" aria-pressed="${sort === 'level'}">Level</button>
+      <button type="button" class="worker-pill ${sort === 'output' ? 'is-active' : ''}" data-action="setWorkerSort" data-sort="output" aria-pressed="${sort === 'output'}">Output %</button>
+    </div>
     ${workers.length === 0
       ? '<p class="muted">No workers yet. Recruit your first team above.</p>'
-      : `<div class="worker-grid">
-        ${workers
-          .map((worker) => {
-            const rarity = workerRarity(worker);
-            const cost = workerLevelCost(worker);
-            const maxed = worker.level >= rarity.maxLevel;
-            const assigned = worker.assignedTo ? BUSINESS_BY_ID[worker.assignedTo] : null;
-            return `<article class="worker-card rarity-${worker.rarity}">
-              <div class="worker-top">
-                <span class="portrait">${worker.portrait}</span>
-                <div class="worker-meta"><strong>${esc(worker.name)}</strong><small>${esc(worker.role)}</small></div>
-                <span class="rarity-badge">${esc(rarity.label)}</span>
-              </div>
-              <div class="worker-stats">
-                <span>Lv ${worker.level}/${rarity.maxLevel}</span>
-                <span>+${(workerBonusValue(worker) * 100).toFixed(1)}% output</span>
-              </div>
-              ${bar(worker.level / rarity.maxLevel, 'gold')}
-              <div class="worker-foot">
-                <span class="muted small">${assigned ? `At ${esc(assigned.name)}` : 'Unassigned · assign inside a business'}</span>
-                <div class="worker-buttons">
-                  ${assigned ? `<button type="button" class="btn tiny ghost" data-action="unassignWorker" data-worker="${worker.id}">Remove</button>` : ''}
-                  <button type="button" class="btn tiny ${maxed ? 'ghost' : 'primary'}" data-action="levelWorker" data-worker="${worker.id}" ${maxed || state.fragments < cost ? 'disabled' : ''}>
-                    ${maxed ? 'Max' : `Level · ${cost}◆`}
-                  </button>
+      : sorted.length === 0
+        ? `<p class="muted">No ${filter} workers right now.</p>`
+        : `<div class="worker-grid">
+          ${sorted
+            .map((worker) => {
+              const rarity = workerRarity(worker);
+              const cost = workerLevelCost(worker);
+              const maxed = worker.level >= rarity.maxLevel;
+              const assigned = worker.assignedTo ? BUSINESS_BY_ID[worker.assignedTo] : null;
+              const synergy = synergyForRole(worker.role);
+              return `<article class="worker-card rarity-${worker.rarity}">
+                <div class="worker-top">
+                  <span class="portrait">${worker.portrait}</span>
+                  <div class="worker-meta"><strong>${esc(worker.name)}</strong><small>${esc(worker.role)}</small>${synergy ? `<span class="worker-synergy" style="--s:${synergy.color}">Synergy: ${esc(synergy.label)}</span>` : ''}</div>
+                  <span class="rarity-badge">${esc(rarity.label)}</span>
                 </div>
-              </div>
-            </article>`;
-          })
-          .join('')}
-      </div>`}
+                <div class="worker-stats">
+                  <span>Lv ${worker.level}/${rarity.maxLevel}</span>
+                  <span>+${(workerBonusValue(worker) * 100).toFixed(1)}% output</span>
+                </div>
+                ${bar(worker.level / rarity.maxLevel, 'gold')}
+                <div class="worker-foot">
+                  <span class="muted small">${assigned ? `At ${esc(assigned.name)}` : 'Unassigned'}</span>
+                  <div class="worker-buttons">
+                    ${assigned
+                      ? `<button type="button" class="btn tiny ghost" data-action="unassignWorker" data-worker="${worker.id}">Remove</button>`
+                      : `<button type="button" class="btn tiny ghost" data-action="workerAssignMenu" data-worker="${worker.id}">Assign</button>`}
+                    <button type="button" class="btn tiny ${maxed ? 'ghost' : 'primary'}" data-action="levelWorker" data-worker="${worker.id}" ${maxed || state.fragments < cost ? 'disabled' : ''}>
+                      ${maxed ? 'Max' : `Level · ${cost}◆`}
+                    </button>
+                  </div>
+                </div>
+              </article>`;
+            })
+            .join('')}
+        </div>`}
   </div>
 
   <div class="card">
@@ -1563,6 +1615,62 @@ export function settingsScreen(state) {
 
 /* --------------------------------------------------------------- modals */
 
+export function modalWorkerAssign(state, workerId, now = Date.now()) {
+  const worker = state.workers[workerId];
+  if (!worker) return '<div class="modal-card"><p class="muted">That worker is no longer on the roster.</p><button type="button" class="btn ghost" data-action="closeModal">Close</button></div>';
+  const rarity = workerRarity(worker);
+  const synergy = synergyForRole(worker.role);
+  const bonus = workerBonusValue(worker);
+  const rows = Object.values(state.businesses)
+    .filter((business) => businessTakesWorkers(business))
+    .map((business) => {
+      const slot = business.assignments.indexOf(null);
+      if (slot === -1) return null;
+      const def = BUSINESS_BY_ID[business.id];
+      const snapshot = businessSnapshot(state, business.id, now);
+      const businessSynergy = synergyForBusiness(def);
+      const gain = (snapshot.income * bonus) / Math.max(0.01, 1 + snapshot.workerBonus);
+      return { business, def, slot, snapshot, gain, businessSynergy, match: Boolean(synergy && businessSynergy?.id === synergy.id) };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.gain - a.gain || b.snapshot.income - a.snapshot.income);
+
+  const gainLabel = (row) => row.gain > 0 ? `+${money(row.snapshot.currency, row.gain)}/s` : `+${(bonus * 100).toFixed(0)}% potential`;
+
+  return `<div class="modal-card worker-assign-modal">
+    <div class="card-head"><h3>Assign ${esc(worker.name)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <div class="assign-worker-head">
+      <span class="portrait" style="--r:${rarity.color}">${worker.portrait}</span>
+      <span class="assign-meta"><strong>${esc(worker.role)}</strong><small>${esc(rarity.label)} · Lv ${worker.level} · +${(bonus * 100).toFixed(1)}% output</small>${synergy ? `<span class="worker-synergy" style="--s:${synergy.color}">Synergy: ${esc(synergy.label)}</span>` : ''}</span>
+    </div>
+    <p class="muted small">Open slots are sorted by estimated output gain. A matching specialty is highlighted.</p>
+    ${rows.length === 0
+      ? '<p class="muted">No open worker slots. Open a business or add a slot in Business Management, then come back.</p>'
+      : `<div class="assign-list">${rows.map((row) => `<button type="button" class="assign-row ${row.match ? 'is-synergy' : ''}" style="--r:${row.def.color};--s:${row.businessSynergy?.color ?? row.def.color}" data-action="assignWorker" data-worker="${worker.id}" data-id="${row.business.id}" data-slot="${row.slot}">
+        <span class="slot-portrait" style="--r:${row.def.color}">${row.def.icon}</span>
+        <span class="assign-meta"><strong>${esc(row.def.name)}</strong><small>${esc(row.snapshot.district.name)} · Slot ${row.slot + 1} · ${money(row.snapshot.currency, row.snapshot.income)}/s now</small></span>
+        <span class="assign-side">${row.match ? `<span class="assign-synergy" style="--s:${row.businessSynergy.color}">${esc(row.businessSynergy.label)} match</span>` : ''}<small>${gainLabel(row)}</small></span>
+      </button>`).join('')}</div>`}
+    <div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Cancel</button></div>
+  </div>`;
+}
+
+export function modalDrawConfirm(state, mode = 'premium') {
+  const offer = drawOffer(state, mode);
+  const balance = balanceOf(state, offer.currency);
+  const chance = oddsTable(state, mode).find((row) => row.id === 'epic');
+  return `<div class="modal-card draw-confirm">
+    <div class="card-head"><h3>Confirm Gem Draw</h3><span class="gem-badge">◆ Premium 5×</span></div>
+    <p class="notice strong">Spend ${formatNumber(offer.cost)} Gems for Premium 5× Draw?</p>
+    <p class="muted small">Guarantees at least one Epic worker. Gems are spent only after you confirm.</p>
+    <div class="kv"><span>Draws</span><strong>5 workers</strong><span>Epic or better</span><strong>${(100 - (chance?.percent ?? 0)).toFixed(2)}%</strong><span>Your Gems</span><strong>${currencyPill('gems', balance)}</strong></div>
+    <div class="modal-actions">
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+      <button type="button" class="btn gem" data-action="confirmDraw" data-mode="${mode}" ${canPay(state, offer.currency, offer.cost) ? '' : 'disabled'}>Confirm</button>
+    </div>
+  </div>`;
+}
+
 export function modalAssign(state, businessId, slot) {
   const business = state.businesses[businessId];
   const def = BUSINESS_BY_ID[businessId];
@@ -1573,9 +1681,12 @@ export function modalAssign(state, businessId, slot) {
   const card = (worker) => {
     const rarity = workerRarity(worker);
     const from = worker.assignedTo ? BUSINESS_BY_ID[worker.assignedTo] : null;
-    return `<button type="button" class="assign-row rarity-${worker.rarity}" data-action="assignWorker" data-worker="${worker.id}" data-id="${businessId}" data-slot="${slot}">
+    const synergy = synergyForBusiness(def);
+    const workerSynergy = synergyForRole(worker.role);
+    const match = Boolean(synergy && workerSynergy?.id === synergy.id);
+    return `<button type="button" class="assign-row rarity-${worker.rarity} ${match ? 'is-synergy' : ''}" style="--s:${synergy?.color ?? def.color}" data-action="assignWorker" data-worker="${worker.id}" data-id="${businessId}" data-slot="${slot}">
       <span class="slot-portrait rarity-${worker.rarity}">${worker.portrait}</span>
-      <span class="assign-meta"><strong>${esc(worker.name)}</strong><small>${esc(rarity.label)} · Lv ${worker.level} · +${(workerBonusValue(worker) * 100).toFixed(0)}%${from ? ` · moves from ${esc(from.name)}` : ''}</small></span>
+      <span class="assign-meta"><strong>${esc(worker.name)}</strong><small>${esc(rarity.label)} · Lv ${worker.level} · +${(workerBonusValue(worker) * 100).toFixed(0)}%${from ? ` · moves from ${esc(from.name)}` : ''}${match ? ` · <span class="assign-synergy" style="--s:${synergy.color}">${esc(synergy.label)} match</span>` : ''}</small></span>
       <span class="btn tiny ${from ? 'ghost' : 'primary'}">${from ? 'Move' : 'Assign'}</span>
     </button>`;
   };
