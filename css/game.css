@@ -349,6 +349,12 @@ button.ghost {
   transform: none;
 }
 
+.btn.is-unavailable {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+
 .icon-btn {
   width: 30px;
   height: 30px;
@@ -2347,6 +2353,96 @@ button.block-head {
   color: #241a05;
 }
 
+.account-id-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  justify-self: end;
+  gap: 6px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  text-align: right;
+}
+
+.account-id-copy strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-id-copy:hover .copy-glyph,
+.account-id-copy:focus-visible .copy-glyph {
+  color: var(--gold);
+  border-color: rgba(245, 196, 81, 0.5);
+}
+
+.account-id-copy:active {
+  transform: scale(0.98);
+}
+
+.copy-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.howto-card {
+  display: block;
+}
+
+.howto-card > summary {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  margin-bottom: 10px;
+}
+
+.howto-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.howto-card > summary::marker {
+  content: '';
+}
+
+.howto-card:not([open]) > summary {
+  margin-bottom: 0;
+}
+
+.collapse-chevron {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--gold);
+  font-size: 11px;
+  line-height: 1;
+  transition: transform 0.18s ease;
+}
+
+.howto-card:not([open]) .collapse-chevron {
+  transform: rotate(-90deg);
+}
+
 .howto {
   margin: 0;
   padding-left: 18px;
@@ -2361,6 +2457,15 @@ button.block-head {
   color: var(--gold);
   font-weight: 700;
 }
+
+.howto-card > p {
+  margin-top: 8px;
+}
+
+.account-actions {
+  justify-content: flex-end;
+}
+
 
 /* ---------------------------------------------------------------- modal */
 

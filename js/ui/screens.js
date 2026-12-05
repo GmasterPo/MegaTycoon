@@ -1688,8 +1688,7 @@ export function modalVp(state, businessId) {
 
 /* -------------------------------------------------------------- settings */
 
-export function settingsScreen(state) {
-  const account = accountStatus();
+export function settingsScreen(state, account = accountStatus()) {
   // The standard cap follows the `economy` row, so it may be hours, not minutes.
   const standardCapLabel = GAME.offlineCapMs >= 3_600_000
     ? `${Math.round(GAME.offlineCapMs / 3_600_000)}h`
@@ -1703,7 +1702,7 @@ export function settingsScreen(state) {
       <div class="card-head"><h3>Gameplay</h3></div>
       <div class="setting"><div><strong>Sound</strong><small>UI clicks and purchase feedback</small></div><button type="button" class="toggle ${state.settings.sound ? 'on' : ''}" data-action="toggleSound">${state.settings.sound ? 'On' : 'Off'}</button></div>
       <div class="setting"><div><strong>Notifications</strong><small>Lease, unlock and draw toasts</small></div><button type="button" class="toggle ${state.settings.notifications ? 'on' : ''}" data-action="toggleNotifications">${state.settings.notifications ? 'On' : 'Off'}</button></div>
-      <div class="setting"><div><strong>OS alerts</strong><small>${alerts === 'granted' ? 'Browser alerts for incidents while the tab is hidden' : alerts === 'denied' ? 'Blocked — allow notifications in Chrome site settings' : alerts === 'unsupported' ? 'Not supported in this browser' : 'Allow the browser to show incident alerts'}</small></div><button type="button" class="btn tiny ${alerts === 'granted' ? 'ghost' : 'primary'}" data-action="requestNotifications" ${alerts === 'granted' || alerts === 'unsupported' ? 'disabled' : ''}>${alerts === 'granted' ? 'Enabled' : alerts === 'denied' ? 'Blocked' : 'Enable alerts'}</button></div>
+      <div class="setting"><div><strong>OS alerts</strong><small>${alerts === 'granted' ? 'Browser alerts for incidents while the tab is hidden' : alerts === 'denied' ? 'Blocked — allow notifications in Chrome site settings' : alerts === 'unsupported' ? 'Not supported in this browser' : 'Allow the browser to show incident alerts'}</small></div><button type="button" class="btn tiny ${alerts === 'granted' || alerts === 'unsupported' ? 'ghost' : 'primary'} ${alerts === 'unsupported' ? 'is-unavailable' : ''}" data-action="requestNotifications" ${alerts === 'granted' || alerts === 'unsupported' ? 'disabled' : ''}>${alerts === 'granted' ? 'Enabled' : alerts === 'unsupported' ? 'Unavailable' : alerts === 'denied' ? 'Blocked' : 'Enable alerts'}</button></div>
       <div class="setting"><div><strong>Game speed</strong><small>Multiplies income and lease clocks</small></div>
         <div class="segmented">${GAME.speeds.map((speed) => `<button type="button" class="${state.settings.speed === speed ? 'is-active' : ''}" data-action="setSpeed" data-speed="${speed}">${speed}×</button>`).join('')}</div>
       </div>
@@ -1723,11 +1722,17 @@ export function settingsScreen(state) {
       <div class="kv">
         <span>Status</span><strong>${account.isAnonymous ? 'Guest · anonymous player' : 'Linked to Google'}</strong>
         <span>Google</span><strong>${account.email ? esc(account.email) : '—'}</strong>
-        <span>Player ID</span><strong>${account.userId ? `${esc(String(account.userId).slice(0, 8))}…` : 'not signed in'}</strong>
+        <span>Player ID</span>
+        ${account.userId
+          ? `<button type="button" class="account-id-copy" data-action="copyPlayerId" data-id="${esc(account.userId)}" title="Copy full Player ID" aria-label="Copy Player ID"><strong>${esc(String(account.userId).slice(0, 8))}…</strong><span class="copy-glyph" aria-hidden="true">⧉</span></button>`
+          : '<strong>not signed in</strong>'}
       </div>
-      <div class="panel-actions">
-        ${account.isAnonymous ? '<button type="button" class="btn primary" data-action="linkGoogle">Link Google Account (Back Up Progress)</button>' : ''}
-        <button type="button" class="btn ghost" data-action="recoverGoogle">Sign In / Recover Save</button>
+      <div class="panel-actions account-actions">
+        ${account.isAnonymous
+          ? `<button type="button" class="btn primary" data-action="linkGoogle">Link Google Account (Back Up Progress)</button>
+             <button type="button" class="btn ghost" data-action="recoverGoogle">Sign In / Recover Save</button>`
+          : `<button type="button" class="btn primary" data-action="syncCloudSave">Sync Cloud Save</button>
+             <button type="button" class="btn ghost" data-action="signOut">Sign Out</button>`}
       </div>
       <p class="muted small">${account.isAnonymous
         ? 'Link Google to keep this empire: the guest progress is backed up to that account and restored after a reinstall or a new phone.'
@@ -1751,8 +1756,8 @@ export function settingsScreen(state) {
       <p class="muted small">Saving is automatic and checked for integrity. Loading never duplicates income, purchases, workers or lease charges: offline income is applied once from the saved timestamp, and each lease period can only be paid once.</p>
     </div>
 
-    <div class="card">
-      <div class="card-head"><h3>How to play</h3></div>
+    <details class="card howto-card" open>
+      <summary class="card-head"><h3>How to play</h3><span class="collapse-chevron" aria-hidden="true">▾</span></summary>
       <ol class="howto">
         <li>Pick a founding business in Downtown, then build its stations.</li>
         <li>Recruit workers and assign them to a business for a permanent output bonus.</li>
@@ -1761,7 +1766,7 @@ export function settingsScreen(state) {
         <li>Meet the operational-business and income targets to unlock the next district.</li>
       </ol>
       <p class="muted small">One game week is ${GAME.weekMs / 1000} seconds. Offline income is capped at ${standardCapLabel} at ${Math.round(GAME.offlineEfficiency * 100)}% efficiency, and weekly leases are paused while you are away. Lifetime Founders bank ${Math.round(GAME.lifetimeOfflineCapMs / 3_600_000)} hours instead${hasLifetimeVip(state) ? ' — active on this account' : ''}.</p>
-    </div>
+    </details>
 
     <div class="card">
       <div class="card-head"><h3>About</h3></div>
@@ -2061,11 +2066,12 @@ export function modalEventLog(state, businessId = null) {
 
 export function modalReset() {
   return `<div class="modal-card">
-    <div class="card-head"><h3>Reset everything?</h3></div>
-    <p class="muted">This deletes your districts, businesses, workers, leases and currencies. There is no undo.</p>
+    <div class="card-head"><h3>Reset game?</h3></div>
+    <p class="notice strong">Are you sure? This will erase your current save data.</p>
+    <p class="muted small">This deletes your districts, businesses, workers, leases and currencies. There is no undo.</p>
     <div class="panel-actions">
-      <button type="button" class="btn danger" data-action="confirmReset">Yes, start over</button>
-      <button type="button" class="btn ghost" data-action="closeModal">Keep playing</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
+      <button type="button" class="btn danger" data-action="confirmReset">Confirm Reset</button>
     </div>
   </div>`;
 }

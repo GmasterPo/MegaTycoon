@@ -943,6 +943,18 @@ export async function recoverGoogleAccount() {
   return { ok: true, save: null, updatedAt: 0, userId: session.userId, status: accountStatus() };
 }
 
+/**
+ * Forget the linked Google session on this device. Local progress stays put;
+ * the next cloud call creates a fresh anonymous player unless the player
+ * signs back in with Google.
+ */
+export function signOutAccount() {
+  writeSession(null);
+  accountCache = { isAnonymous: true, email: null, userId: null };
+  googleInit = null;
+  return { ok: true, status: accountStatus() };
+}
+
 /** Last-chance save when the page is being hidden or closed. */
 export function beaconSave(save, revision) {
   if (!navigator.sendBeacon) return false;

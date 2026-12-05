@@ -64,6 +64,7 @@ import { managerProfile } from '../js/data/managers.js';
 import { incidentAlerts } from '../js/core/events.js';
 import * as Trade from '../js/core/trade.js';
 import * as Bunkers from '../js/core/bunkers.js';
+import * as Net from '../js/net/server.js';
 import { CITIES, CITY_BY_ID, PRESTIGE, prestigeMultiplier, prestigeRequirement } from '../js/data/world.js';
 import { BUNKERS, BUNKER_CHALLENGE_MS, BUNKER_COOLDOWN_MS } from '../js/data/bunkers.js';
 import { prestigeInfo } from '../js/core/meta.js';
@@ -889,6 +890,31 @@ check('store: rendering the storefront and dialogs mutates nothing', () => {
   assert(!html.includes('Gem uses') && !html.includes('store-uses'), 'no inert Gem sinks card');
   assert(!html.includes('http://') && !html.includes('https://'), 'no external endpoints in store markup');
   assert(stateSnapshot(state) === before, 'render is read-only');
+});
+
+check('ui: settings disables unsupported alerts, copies IDs and collapses help', () => {
+  const state = freshGame();
+  const guest = UI.settingsScreen(state);
+  assert(guest.includes('>Unavailable</button>'), 'unsupported alerts label');
+  assert(guest.includes('is-unavailable') && /data-action="requestNotifications"[^>]*disabled/.test(guest), 'unsupported alerts disabled');
+  assert(guest.includes('<details class="card howto-card" open>'), 'help expanded by default');
+  assert(guest.includes('<summary class="card-head">') && guest.includes('collapse-chevron'), 'help header is tappable');
+  assert(guest.includes('Link Google Account'), 'guest can link Google');
+
+  const linked = UI.settingsScreen(state, { isAnonymous: false, email: 'founder@example.com', userId: '12345678-aaaa-bbbb-cccc-1234567890ab' });
+  assert(linked.includes('Linked to Google'), 'linked status');
+  assert(linked.includes('data-action="copyPlayerId" data-id="12345678-aaaa-bbbb-cccc-1234567890ab"'), 'full player id is copyable');
+  assert(linked.includes('copy-glyph'), 'copy icon');
+  assert(linked.includes('data-action="syncCloudSave"') && linked.includes('Sync Cloud Save'), 'sync cloud save action');
+  assert(linked.includes('data-action="signOut"') && linked.includes('Sign Out'), 'sign out action');
+  assert(!linked.includes('recoverGoogle'), 'recover is hidden when linked');
+  const signedOut = Net.signOutAccount();
+  assert(signedOut.ok && signedOut.status.isAnonymous && signedOut.status.userId === null, 'sign out clears the account session');
+
+  const reset = UI.modalReset();
+  assert(reset.includes('Are you sure? This will erase your current save data.'), 'reset warning');
+  assert(reset.includes('>Cancel<') && reset.includes('>Confirm Reset<'), 'cancel and confirm');
+  assert(reset.includes('class="btn danger" data-action="confirmReset"'), 'red confirm button');
 });
 
 check('ui: store balances compact, tabs stay balanced and insurance opens the desk', () => {

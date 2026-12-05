@@ -253,6 +253,22 @@ function safeSave() {
   queueServerSave();
 }
 
+function copyText(text) {
+  const value = String(text ?? '');
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(value);
+  const field = document.createElement('textarea');
+  field.value = value;
+  field.setAttribute('readonly', '');
+  field.style.position = 'fixed';
+  field.style.opacity = '0';
+  document.body.appendChild(field);
+  field.focus();
+  field.select();
+  const copied = document.execCommand('copy');
+  field.remove();
+  return copied ? Promise.resolve() : Promise.reject(new Error('copy-failed'));
+}
+
 /** Replace the live game with a state the server accepted. */
 function adoptSave(save, message, revision) {
   game.state = normalizeState(save);
@@ -556,7 +572,13 @@ function refresh(force = false) {
       // input would drop its focus and text on the next tick.
       const codeInput = $('code-input');
       if (!force && codeInput && (codeInput.value || document.activeElement === codeInput)) break;
+      const howto = $('settings-body')?.querySelector('.howto-card');
+      const howtoOpen = howto ? howto.open : null;
       setHTML($('settings-body'), UI.settingsScreen(state));
+      if (howtoOpen !== null) {
+        const nextHowto = $('settings-body')?.querySelector('.howto-card');
+        if (nextHowto) nextHowto.open = howtoOpen;
+      }
       break;
     }
     default:
@@ -1853,6 +1875,36 @@ const actions = {
     else if (game.serverOnline) toast('Game saved', 'good');
     else if (game.state) toast('Saved on this device — the cloud write failed', 'warn');
     refresh(true);
+  },
+  async syncCloudSave() {
+    if (game.accountBusy) return;
+    game.accountBusy = true;
+    refresh(true);
+    safeSave();
+    const synced = await flushCloudSave();
+    game.accountBusy = false;
+    if (synced) toast('Cloud save synced', 'good');
+    else if (game.serverOnline) toast('Cloud save update queued', 'warn');
+    else toast('Cloud save failed — progress is saved on this device', 'bad');
+    refresh(true);
+  },
+  async signOut() {
+    if (game.accountBusy) return;
+    game.accountBusy = true;
+    refresh(true);
+    safeSave();
+    if (!game.serverOnline) await flushCloudSave();
+    Net.signOutAccount();
+    game.accountBusy = false;
+    toast('Signed out — progress stays on this device', 'good');
+    refresh(true);
+  },
+  copyPlayerId(el) {
+    const id = String(el?.dataset?.id ?? '');
+    if (!id) return;
+    copyText(id)
+      .then(() => toast('Player ID copied', 'good'))
+      .catch(() => toast('Player ID copy failed', 'bad'));
   },
   exportSave() {
     openModal(UI.modalExport(exportSave(game.state)));
