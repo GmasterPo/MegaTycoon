@@ -1929,6 +1929,27 @@ check('world: attention, filters and onboarding summarize inactive activity', ()
   assert(tradeModal.includes('Trade Network') && tradeModal.includes('data-action="createTradeRoute"'), 'trade modal');
 });
 
+check('world: attention totals include live incidents and match city badges', () => {
+  const state = incidentGame();
+  assert(World.worldAttention(state, T0).needsAttention === 0, 'quiet empire');
+  Crisis.scheduleWeather(state, T0);
+  Crisis.processIdleEvents(state, T0);
+  const damaged = Object.values(state.businesses).filter((business) => business.damage?.status === 'damaged').length;
+  assert(damaged > 0, 'weather damages a business');
+  const city = World.cityAttention(state, state.world.activeCityId, T0);
+  assert(city.weather && city.incidents === 1, 'weather is a live incident');
+  assert(city.needsAttention === damaged + 1, `city total ${city.needsAttention}, damaged ${damaged}`);
+  const summary = World.worldAttention(state, T0);
+  assert(summary.incidents === 1 && summary.needsAttention === damaged + 1, 'world total matches');
+  const html = UIWorld.worldScreen(state, T0);
+  assert(html.includes(`Global incidents · ${damaged + 1}`), 'global desk badge');
+  assert(html.includes(`⚠ ${damaged + 1} attention`), 'city attention badge');
+  assert(html.includes(`Incident desk · ${damaged + 1}`), 'city desk count');
+  const filtered = UIWorld.worldScreen(state, T0, { filter: 'attention' });
+  const grid = filtered.slice(filtered.indexOf('world-map-grid'));
+  assert(grid.includes('Founder') && !grid.includes('Copperfield'), 'attention filter contains the incident city');
+});
+
 check('world: managers and trade routes survive save/load', () => {
   const state = worldGame();
   addMoney(state, 'cash', 100_000);
@@ -1966,6 +1987,13 @@ check('prestige: eligibility requires run earnings and is blocked otherwise', ()
   assert(state.world.prestigeLevel === 0, 'level unchanged');
   state.world.runEarned = prestigeRequirement(1);
   assert(prestigeInfo(state).eligible, 'eligible at requirement');
+  const met = prestigeInfo(state);
+  assert(met.progressTarget === met.requirement, 'target is the requirement at the threshold');
+  assert(met.progress === 1, 'bar is full at the threshold');
+  state.world.runEarned = prestigeRequirement(1) * 2;
+  const over = prestigeInfo(state);
+  assert(over.progressTarget === over.earned, 'target matches the bar once met');
+  assert(over.progress === 1, 'bar never exceeds full');
 });
 
 check('prestige: reset wipes city gameplay but preserves meta, Gems and settings', () => {
@@ -2150,12 +2178,15 @@ check('world: prestige and bunker UI expose the required controls', () => {
   const state = bunkerGame(25);
   Bunkers.startBunker(state, 'alpha', T0);
   const worldHtml = UIWorld.worldScreen(state, T0);
-  assert(worldHtml.includes('World Map') && worldHtml.includes('Emberfall') && worldHtml.includes('Crisis Bunkers'), 'world map content');
+  assert(worldHtml.includes('Empire Cities') && worldHtml.includes('Emberfall') && worldHtml.includes('Crisis Bunkers'), 'world map content');
+  assert(!worldHtml.includes('<h3>World Map</h3>') && worldHtml.includes('Global incidents · 0'), 'one World Map header and a global desk');
   assert(worldHtml.includes('data-action="openPrestige"'), 'prestige control');
   const bunkerHtml = UIWorld.bunkerScreen(state, 'alpha', T0);
   assert(bunkerHtml.includes('15-Building') && bunkerHtml.includes('Stabilization Credits'), 'bunker challenge UI');
   assert(bunkerHtml.includes('data-action="buyBunkerBuilding"') && bunkerHtml.includes('data-action="buyBunkerUpgrade"'), 'bunker shop controls');
-  assert(UIWorld.modalPrestige(state).includes('Confirm Prestige'), 'prestige confirmation');
+  const prestigeModal = UIWorld.modalPrestige(state);
+  assert(prestigeModal.includes('Confirm Prestige Reset') && prestigeModal.includes('This cannot be undone'), 'prestige confirmation');
+  assert(prestigeModal.includes('data-action="confirmPrestige"'), 'confirmation button');
 });
 
 /* ------------------------------------------------ incident support */

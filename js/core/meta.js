@@ -77,12 +77,18 @@ export function prestigeInfo(state) {
   const requirement = prestigeRequirement(nextLevel);
   const earned = Math.max(0, Number(state.world?.runEarned) || 0);
   const maxed = level >= PRESTIGE.maxLevel;
+  // One progress target for both the stat grid and the bar. It is the real
+  // requirement until that is met, then the 100% point, so the displayed
+  // fraction can never exceed its denominator.
+  const progressTarget = Math.max(1, requirement, earned);
   return {
     level,
     nextLevel,
     maxed,
     requirement,
     earned,
+    progressTarget,
+    progress: maxed ? 1 : Math.min(1, earned / progressTarget),
     remaining: Math.max(0, requirement - earned),
     eligible: !maxed && earned >= requirement,
     multiplier: prestigeMultiplier(level),

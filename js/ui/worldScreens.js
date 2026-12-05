@@ -68,6 +68,9 @@ export function worldScreen(state, now = Date.now(), options = {}) {
   const bunkers = ['alpha', 'omega'].map((id) => bunkerInfo(state, id, now)).filter(Boolean);
   const filter = options.filter ?? 'all';
   const attention = worldAttention(state, now);
+  // The top desk button covers every unlocked city, so it opens the first
+  // city that actually needs attention (or the current city when quiet).
+  const deskCityId = attention.rows.find((row) => row.needsAttention > 0)?.cityId ?? current.id;
   const routeCount = tradeRoutes(state).length;
   const idle = state.crisis?.idle;
   const liveWeather = idle?.weather?.status === 'active' && Number(idle.weather.endsAt) > now ? idle.weather : null;
@@ -98,11 +101,20 @@ export function worldScreen(state, now = Date.now(), options = {}) {
     const locked = !overview.unlocked;
     const summary = overview.summary;
     const isCurrent = overview.active;
-    const attentionInfo = cityAttention(state, city.id);
+    const attentionInfo = cityAttention(state, city.id, now);
     const away = record?.away;
     const managerTier = Number(record?.manager?.tier) || 0;
     const managerDef = managerTierDef(managerTier);
     const routeBonus = tradeMultiplier(state, city.id) - 1;
+    const deskCount = (attentionInfo?.incidents ?? 0) + (attentionInfo?.damaged ?? 0);
+    const attentionTitle = [
+      attentionInfo?.strikes ? `${attentionInfo.strikes} active strike${attentionInfo.strikes === 1 ? '' : 's'}` : '',
+      attentionInfo?.foreclosures ? `${attentionInfo.foreclosures} lease notice${attentionInfo.foreclosures === 1 ? '' : 's'}` : '',
+      attentionInfo?.destroyed ? `${attentionInfo.destroyed} ruined building${attentionInfo.destroyed === 1 ? '' : 's'}` : '',
+      attentionInfo?.kaiju ? 'Kaiju attack' : '',
+      attentionInfo?.weather ? 'Severe weather' : '',
+      attentionInfo?.damaged ? `${attentionInfo.damaged} damaged business${attentionInfo.damaged === 1 ? '' : 'es'}` : '',
+    ].filter(Boolean).join(' · ');
     const visible = filter === 'all'
       || (filter === 'away' && (away?.amount ?? 0) > 0)
       || (filter === 'attention' && (attentionInfo?.needsAttention ?? 0) > 0)
@@ -120,9 +132,11 @@ export function worldScreen(state, now = Date.now(), options = {}) {
           ? tag('☔ WEATHER', 'warn')
           : attentionInfo?.foreclosures
             ? tag('⚠ NOTICE', 'warn')
-            : attentionInfo?.damaged
-              ? tag('🔧 DAMAGE', 'warn')
-              : tag('OPEN', 'good');
+            : attentionInfo?.destroyed
+              ? tag('🔥 REBUILD', 'bad')
+              : attentionInfo?.damaged
+                ? tag('🔧 DAMAGE', 'warn')
+                : tag('OPEN', 'good');
     return `<article class="world-city ${isCurrent ? 'is-current' : ''} ${locked ? 'is-locked' : ''} ${attentionInfo?.needsAttention ? 'has-attention' : ''}" style="--c:${city.color}">
       <button type="button" class="world-city-open" data-action="${locked ? 'worldLockedCity' : 'travelCity'}" data-id="${city.id}" ${locked ? 'aria-disabled="true"' : ''}>
         <span class="world-city-top">
@@ -139,14 +153,14 @@ export function worldScreen(state, now = Date.now(), options = {}) {
           : `<span class="world-city-stats">${locked ? `Reach Prestige ${city.prestigeRequirement}` : 'Unvisited · ready to found'}</span>`}
         <span class="world-city-badges">
           ${!isCurrent && !locked && awayLabel ? `<span class="world-city-away" title="${esc(awayTitle)}">${awayLabel}</span>` : ''}
-          ${attentionInfo?.damaged ? `<span class="world-city-damage" title="Repair damaged businesses to restore output">🔧 ${attentionInfo.damaged} damaged</span>` : ''}
+          ${attentionInfo?.needsAttention ? `<span class="world-city-damage" title="${esc(attentionTitle)}">⚠ ${attentionInfo.needsAttention} attention</span>` : ''}
           ${routeBonus > 0 ? `<span class="world-city-route" title="Trade routes add income to both cities">⇄ +${Math.round(routeBonus * 100)}% trade</span>` : ''}
         </span>
         <span class="world-city-progress">${bar(summary ? Math.min(1, summary.operational / Math.max(1, summary.businesses)) : 0)}</span>
       </button>
       ${!locked ? `<div class="world-city-actions">
         <button type="button" class="world-city-manage ${managerTier ? 'is-managed' : ''}" data-action="manageCity" data-id="${city.id}">${managerTier ? `⚑ ${esc(managerDef?.name ?? 'Managed')}` : '⚑ Hire manager'}</button>
-        ${attentionInfo?.damaged ? `<button type="button" class="world-city-manage" data-action="openIncidentDesk" data-id="${city.id}">🛡 Incident desk · ${attentionInfo.damaged}</button>` : ''}
+        ${deskCount > 0 ? `<button type="button" class="world-city-manage" data-action="openIncidentDesk" data-id="${city.id}">🛡 Incident desk · ${deskCount}</button>` : ''}
       </div>` : ''}
     </article>`;
   }).filter(Boolean).join('');
@@ -198,7 +212,7 @@ export function worldScreen(state, now = Date.now(), options = {}) {
         ${tag(`${info.unlockedCount}/25 CITIES`, '')}
       </div>
       <div class="world-hero-actions">
-        <button type="button" class="btn tiny ghost" data-action="openIncidentDesk" data-id="${current.id}">🛡 Incident desk</button>
+        <button type="button" class="btn tiny ghost" data-action="openIncidentDesk" data-id="${deskCityId}">🛡 Global incidents · ${attention.needsAttention}</button>
         ${sirens.active ? tag(`🛰 SIRENS ${fmtDuration(sirens.remainingMs)}`, 'good') : ''}
       </div>
     </div>
@@ -206,7 +220,7 @@ export function worldScreen(state, now = Date.now(), options = {}) {
       <div><small>City income</small><strong>${cityMoney(current.id, currentSummary.income)}/s</strong></div>
       <div><small>Open businesses</small><strong>${currentSummary.open}</strong></div>
       <div><small>Owned</small><strong>${currentSummary.owned}</strong></div>
-      <div><small>Prestige run</small><strong>${formatNumber(info.earned)} / ${formatNumber(info.requirement)}</strong></div>
+      <div><small>Prestige run</small><strong>${info.maxed ? 'MAXED' : `${formatNumber(info.earned)} / ${formatNumber(info.progressTarget)}`}</strong></div>
     </div>
   </section>
 
@@ -215,7 +229,7 @@ export function worldScreen(state, now = Date.now(), options = {}) {
       <span class="eyebrow">EMPIRE PRESTIGE</span>
       <h3>${info.maxed ? 'Maximum prestige reached' : `Reach Prestige ${info.nextLevel}`}</h3>
       <p>${info.maxed ? 'All 25 cities are unlocked and every prestige bonus is active.' : `Earn ${formatNumber(info.remaining)} more this run to reset the empire for a permanent ×${info.nextMultiplier.toFixed(2)} income multiplier.`}</p>
-      ${bar(info.maxed ? 1 : info.earned / Math.max(1, info.requirement), info.eligible ? 'gold' : '')}
+      ${bar(info.maxed ? 1 : info.progress, info.eligible ? 'gold' : '')}
       <div class="prestige-next">
         <span>${info.maxed ? 'All 25 cities unlocked' : info.unlockCities.length ? `Unlocks next: ${info.unlockCities.map((city) => city.name).join(', ')}` : info.nextLockedCity ? `Next city: ${info.nextLockedCity.name} · Prestige ${info.nextLockedCity.prestigeRequirement}` : 'All cities unlocked'}</span>
         <span>${info.maxed ? '' : `Permanent ×${info.nextMultiplier.toFixed(2)} income`}</span>
@@ -229,7 +243,7 @@ export function worldScreen(state, now = Date.now(), options = {}) {
   </section>
 
   <div class="world-map-head">
-    <div><span class="eyebrow">THE 25-CITY EMPIRE</span><h3>World Map</h3></div>
+    <div><span class="eyebrow">THE 25-CITY EMPIRE</span><h3>Empire Cities</h3></div>
     <div class="world-map-tools">
       <span class="muted">Unlocks are permanent · city progress resets on prestige</span>
       <button type="button" class="btn tiny ghost" data-action="openTradeRoutes">⇄ Trade routes</button>
@@ -610,12 +624,13 @@ export function modalPrestige(state) {
   const info = prestigeInfo(state);
   const current = cityById(state.world?.activeCityId);
   return `<div class="modal-card prestige-modal">
-    <div class="modal-head"><h2>Prestige the Empire</h2>${tag(info.maxed ? 'MAXED' : `PRESTIGE ${info.level} → ${info.nextLevel}`, 'gold')}</div>
-    <p class="notice">Prestige permanently resets active city gameplay across every unlocked city. City unlocks, prestige level, bunker progress, shop upgrades, Gems and settings are kept.</p>
+    <div class="modal-head"><h2>Confirm Prestige Reset</h2>${tag(info.maxed ? 'MAXED' : `PRESTIGE ${info.level} → ${info.nextLevel}`, 'gold')}</div>
+    <p class="notice strong">This cannot be undone. Prestige resets every unlocked city, not only ${esc(current?.name ?? 'the city you are in')}.</p>
+    <p class="notice">City unlocks, prestige level, bunker progress, shop upgrades, Gems and settings are kept.</p>
     <div class="prestige-compare">
       <div><small>Current multiplier</small><strong>×${info.multiplier.toFixed(2)}</strong></div>
       <div><small>New multiplier</small><strong>×${info.nextMultiplier.toFixed(2)}</strong></div>
-      <div><small>Run earnings</small><strong>${formatNumber(info.earned)} / ${formatNumber(info.requirement)}</strong></div>
+      <div><small>Run earnings</small><strong>${formatNumber(info.earned)} / ${formatNumber(info.progressTarget)}</strong></div>
       <div><small>Cities unlocked</small><strong>${info.unlockedCount}/25</strong></div>
     </div>
     <div class="prestige-columns">
@@ -626,7 +641,7 @@ export function modalPrestige(state) {
     ${info.eligible ? '' : `<p class="notice">Earn ${formatNumber(info.remaining)} more in ${esc(current?.name ?? 'this city')} or any city to unlock this prestige.</p>`}
     <div class="modal-actions">
       <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
-      <button type="button" class="btn gold" data-action="confirmPrestige" ${info.eligible ? '' : 'disabled'}>Confirm Prestige ${info.maxed ? '' : info.nextLevel}</button>
+      <button type="button" class="btn gold" data-action="confirmPrestige" ${info.eligible ? '' : 'disabled'}>${info.maxed ? 'Maxed' : `Confirm Prestige → ${info.nextLevel}`}</button>
     </div>
   </div>`;
 }

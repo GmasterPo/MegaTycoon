@@ -91,7 +91,10 @@ export function cityAttention(state, cityId, now = Date.now()) {
   const kaiju = isLive(idle?.kaiju) ? idle.kaiju : null;
   const away = Math.max(0, Math.floor(Number(record?.away?.amount) || 0));
   const managerTier = Math.max(0, Math.min(2, Math.floor(Number(record?.manager?.tier) || 0)));
-  const needsAttention = strikes + foreclosures + destroyed + damaged;
+  // Live incidents are attention too. Counting them here keeps the world
+  // summary, the filter and each city's badge on the same rows.
+  const incidents = (weather ? 1 : 0) + (kaiju ? 1 : 0);
+  const needsAttention = strikes + foreclosures + destroyed + damaged + incidents;
   const label = strikes ? 'Strike' : kaiju ? 'Kaiju' : foreclosures ? 'Foreclosure' : weather ? 'Weather' : destroyed ? 'Rebuild' : damaged ? 'Damage' : away > 0 ? 'Away' : managerTier ? 'Managed' : null;
   return {
     cityId,
@@ -103,6 +106,7 @@ export function cityAttention(state, cityId, now = Date.now()) {
     damaged,
     weather,
     kaiju,
+    incidents,
     needsAttention,
     away,
     awayCurrency: record?.away?.currency ?? city.currency,
@@ -119,7 +123,7 @@ export function worldAttention(state, now = Date.now()) {
     awayPrimary: rows.reduce((sum, entry) => sum + (entry.awayCurrency === (CITY_BY_ID[state.world?.activeCityId]?.currency ?? 'cash') ? entry.away : 0), 0),
     needsAttention: rows.reduce((sum, entry) => sum + entry.needsAttention, 0),
     damaged: rows.reduce((sum, entry) => sum + entry.damaged, 0),
-    incidents: rows.filter((entry) => entry.weather || entry.kaiju).length,
+    incidents: rows.reduce((sum, entry) => sum + entry.incidents, 0),
     managed: rows.filter((entry) => entry.managerTier > 0).length,
     rows,
   };
