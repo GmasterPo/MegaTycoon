@@ -891,6 +891,24 @@ check('store: rendering the storefront and dialogs mutates nothing', () => {
   assert(stateSnapshot(state) === before, 'render is read-only');
 });
 
+check('ui: store balances compact, tabs stay balanced and insurance opens the desk', () => {
+  const state = freshGame();
+  addMoney(state, 'gems', 2_776_680_673);
+  const html = UI.storeScreen(state, 'currencies', 'cash');
+  assert(html.includes('>2.78B</strong>'), 'large Gem balance is compact');
+  assert(html.includes('title="2,776,680,673 Gems"'), 'exact Gem balance remains available');
+  assert(html.includes('>2.00M</strong>'), 'large cash balance is compact');
+  assert(html.includes('title="2,000,000 Founder'), 'exact cash balance remains available');
+  assert((html.match(/class="store-primary-tab/g) ?? []).length === 4, 'four primary store tabs');
+  assert(html.includes('>Gems</button>') && html.includes('>Currencies</button>') && html.includes('>Services</button>') && html.includes('>VIP</button>'), 'compact tab labels');
+  assert(html.includes('class="store-tab is-active"') && html.includes('data-action="storeCategory"'), 'active currency pill');
+  assert(html.includes('style="--c:') && html.includes('store-tabs'), 'currency pills carry accents');
+
+  const services = UI.storeScreen(state, 'services');
+  assert(services.includes('Open Incident Desk'), 'direct incident desk label');
+  assert(services.includes('class="btn primary store-buy" data-action="openIncidentDesk"'), 'full-width desk action');
+});
+
 check('store: the Gem wallet exists, persists and starts empty', () => {
   const state = freshGame();
   assert(state.wallets.gems, 'gems wallet');
@@ -1271,7 +1289,7 @@ check('ui: finance snapshot selector, currency order and log-scale district bars
 check('ui: VIP store, time skip, boost and VP panels expose the required controls', () => {
   const state = vipGame();
   const store = UI.storeScreen(state, 'vip');
-  assert(store.includes('Gems') && store.includes('Game Currencies') && store.includes('VIP'), 'primary tabs');
+  assert(store.includes('Gems') && store.includes('Currencies') && store.includes('VIP'), 'primary tabs');
   assert(store.includes('Income Time Skips'), 'skip section');
   assert(TIME_SKIPS.every((option) => store.includes(`data-ms="${option.durationMs}"`)), 'all skip durations');
   assert(store.includes('data-action="addTestGems"'), 'testing Gem control');

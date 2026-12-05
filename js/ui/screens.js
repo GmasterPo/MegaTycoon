@@ -1235,7 +1235,7 @@ export function financeScreen(state, options = {}) {
 function storePrimaryTabs(section) {
   const tabs = [
     { id: 'gems', icon: '❖', label: 'Gems' },
-    { id: 'currencies', icon: '▦', label: 'Game Currencies' },
+    { id: 'currencies', icon: '▦', label: 'Currencies' },
     { id: 'services', icon: '🛰', label: 'Services' },
     { id: 'vip', icon: '👑', label: 'VIP' },
   ];
@@ -1260,6 +1260,7 @@ export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId
   const district = category.districtId ? DISTRICT_BY_ID[category.districtId] : null;
   const locked = Boolean(district && !state.districts[district.id]?.unlocked);
   const exact = (value) => Math.round(value).toLocaleString('en-US');
+  const compact = (value) => formatNumber(value);
 
   return `
   ${storePrimaryTabs(section)}
@@ -1267,11 +1268,11 @@ export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId
   <div class="store-top">
     <div class="store-wallet is-gems">
       <span class="store-wallet-icon">${CURRENCIES.gems.symbol}</span>
-      <div><small>Gems balance</small><strong>${exact(gems)}</strong></div>
+      <div><small>Gems balance</small><strong class="store-wallet-value" title="${exact(gems)} Gems">${compact(gems)}</strong></div>
     </div>
     ${category.currency === 'gems' ? '' : `<div class="store-wallet" style="--c:${meta.color}">
       <span class="store-wallet-icon">${meta.symbol}</span>
-      <div><small>${esc(meta.name)} balance</small><strong>${exact(balance)}</strong></div>
+      <div><small>${esc(meta.name)} balance</small><strong class="store-wallet-value" title="${exact(balance)} ${esc(meta.name)}">${compact(balance)}</strong></div>
     </div>`}
     <div class="store-preview-badge"><strong>PREVIEW ONLY</strong><small>No payment provider connected</small></div>
   </div>
@@ -1358,7 +1359,7 @@ export function storeServicesScreen(state) {
       <div class="store-card-title"><h3>Incident insurance</h3><span>Repair cover</span></div>
       <div class="store-amount"><strong>50–65%</strong><small>of repair bills covered</small></div>
       <div class="store-breakdown">Bought per district with that district's own currency in the Incident desk. A policy scales with the district's repair costs and lasts 9 or 30 in-game days.</div>
-      <button type="button" class="btn ghost store-buy" data-action="openIncidentDesk" data-id="${state.world?.activeCityId ?? ''}">Open Incident desk</button>
+      <button type="button" class="btn primary store-buy" data-action="openIncidentDesk" data-id="${state.world?.activeCityId ?? ''}">Open Incident Desk</button>
     </article>
   </div>
   <p class="store-legal">Sirens are a recurring Gem subscription gated behind Prestige ${quote.prestigeRequirement}. Insurance is paid per district in that district's own currency, so it scales with the district cost it covers.</p>`;
