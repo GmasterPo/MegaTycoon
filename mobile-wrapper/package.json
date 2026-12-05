@@ -12,7 +12,8 @@
   "dependencies": {
     "@capacitor/android": "^7.0.0",
     "@capacitor/core": "^7.0.0",
-    "@capgo/capacitor-social-login": "^7.20.0"
+    "@capgo/capacitor-social-login": "^7.20.0",
+    "@revenuecat/purchases-capacitor": "^11.3.3"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.0.0"
