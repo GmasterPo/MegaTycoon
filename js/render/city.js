@@ -8,6 +8,13 @@ import { DISTRICTS, DISTRICT_BY_ID, BUSINESS_BY_ID } from '../data/config.js';
 import { CITY_BY_ID } from '../data/world.js';
 import { hasLifetimeVip } from '../core/vip.js';
 import { ENVIRONMENT_BY_ID, FOUNDER_MONUMENT } from '../core/perks.js';
+import {
+  EASTER_EGG_TAPS,
+  forestCollected,
+  forestPropFor,
+  monolithTap,
+  mysteryVanIntervalMs,
+} from '../core/secrets.js';
 
 export const WORLD = { w: 2900, h: 1800 };
 
@@ -189,6 +196,15 @@ export class CityMap {
     this.people = this.makePeople();
     this.weather = this.makeWeather();
     this.time = 0;
+    this.van = null;
+    this.vanCount = 0;
+    // The first van arrives quickly, then every configured interval.
+    this.vanWaitMs = Math.min(15_000, mysteryVanIntervalMs());
+    this.particles = [];
+    this.delayedBursts = [];
+    this.secretSpot = null;
+    this.secretTaps = 0;
+    this.monolithTaps = [];
     this.resize();
     this.bind();
   }
@@ -381,9 +397,264 @@ export class CityMap {
     ctx.restore();
   }
 
+  /**
+   * The one subtle secret in each area's outer woods. The area index is the
+   * city number (1–25), so the prop rotates deterministically per city and is
+   * drawn beside a fixed tree outside every district and road.
+   */
+  forestSpot() {
+    const areaIndex = Math.max(1, Math.min(25, Math.floor(Number(this.city?.number) || 1)));
+    if (this.secretSpot?.areaIndex === areaIndex) return this.secretSpot;
+    const prop = forestPropFor(areaIndex);
+    const trees = SCENERY.filter((item) => item.kind === 'tree');
+    const tree = trees[(areaIndex * 53) % Math.max(1, trees.length)] ?? trees[0];
+    this.secretSpot = {
+      areaIndex,
+      kind: prop.kind,
+      x: tree ? tree.x + 18 : 120,
+      y: tree ? tree.y + 10 : 120,
+    };
+    return this.secretSpot;
+  }
+
+  /** The hidden forest prop: a campsite, a UFO or a mossy old statue. */
+  drawSecret(ctx) {
+    if (!this.state) return;
+    const spot = this.forestSpot();
+    if (forestCollected(this.state, spot.areaIndex)) return;
+    const t = this.time;
+    ctx.save();
+    ctx.translate(spot.x, spot.y);
+    ctx.fillStyle = 'rgba(3, 6, 9, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(0, 6, 16, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (spot.kind === 'campsite') {
+      ctx.fillStyle = '#7a5230';
+      ctx.fillRect(-13, 2, 26, 3);
+      ctx.fillStyle = '#b5713c';
+      ctx.beginPath();
+      ctx.moveTo(-10, 2);
+      ctx.lineTo(0, -15);
+      ctx.lineTo(10, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#f2a45c';
+      ctx.beginPath();
+      ctx.arc(13, 4, 2 + Math.sin(t * 3) * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (spot.kind === 'ufo') {
+      ctx.fillStyle = 'rgba(130, 220, 255, 0.18)';
+      ctx.beginPath();
+      ctx.moveTo(-13, -1);
+      ctx.lineTo(13, -1);
+      ctx.lineTo(7, 8);
+      ctx.lineTo(-7, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#9fb8c9';
+      ctx.beginPath();
+      ctx.ellipse(0, -5, 14, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#6fd8f5';
+      ctx.beginPath();
+      ctx.arc(0, -8, 4 + Math.sin(t * 2.4) * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#4f5a4a';
+      ctx.fillRect(-5, -16, 10, 20);
+      ctx.fillStyle = '#6b7a5e';
+      ctx.fillRect(-7, -19, 14, 5);
+      ctx.fillStyle = 'rgba(98, 201, 138, 0.7)';
+      ctx.fillRect(-5, -10, 3, 12);
+    }
+    // A faint glint marks it as more than scenery.
+    ctx.fillStyle = `rgba(255, 244, 200, ${0.3 + Math.abs(Math.sin(t * 1.5)) * 0.4})`;
+    ctx.beginPath();
+    ctx.arc(10, -22, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /** The golden armored van driving the central vertical highway. */
+  drawVan(ctx) {
+    const van = this.van;
+    if (!van || van.y < -100 || van.y > WORLD.h + 100) return;
+    const t = this.time;
+    ctx.save();
+    ctx.translate(van.x, van.y);
+    const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, 66);
+    glow.addColorStop(0, 'rgba(255, 214, 110, 0.38)');
+    glow.addColorStop(1, 'rgba(255, 214, 110, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 66, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(3, 6, 9, 0.4)';
+    ctx.beginPath();
+    ctx.ellipse(0, 16, 24, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#151922';
+    for (const axle of [-24, 16]) {
+      for (const side of [-1, 1]) ctx.fillRect(side * 16 - 4, axle, 8, 18);
+    }
+    const body = ctx.createLinearGradient(-18, 0, 18, 0);
+    body.addColorStop(0, '#c9962f');
+    body.addColorStop(0.5, '#f7d36b');
+    body.addColorStop(1, '#c9962f');
+    ctx.fillStyle = body;
+    roundRect(ctx, -18, -34, 36, 68, 7);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 244, 208, 0.85)';
+    ctx.lineWidth = 2;
+    roundRect(ctx, -18, -34, 36, 68, 7);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(22, 32, 46, 0.82)';
+    roundRect(ctx, -13, 16, 26, 12, 4);
+    ctx.fill();
+    ctx.fillStyle = '#2a2109';
+    ctx.font = '700 14px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('?', 0, -8);
+    ctx.fillStyle = `rgba(255, 255, 235, ${0.55 + Math.sin(t * 7) * 0.35})`;
+    ctx.beginPath();
+    ctx.arc(0, -38, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.textAlign = 'start';
+    ctx.restore();
+  }
+
+  /** A small burst of sparks (van tap, secret taps, monolith taps). */
+  burst(x, y, { color = '#f5c451', count = 26, speed = 170, gravity = 240, size = 2.4 } = {}) {
+    if (this.particles.length > 260) return;
+    for (let index = 0; index < count; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const velocity = speed * (0.35 + Math.random() * 0.65);
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * velocity,
+        vy: Math.sin(angle) * velocity - speed * 0.25,
+        gravity,
+        life: 0.55 + Math.random() * 0.6,
+        ttl: 1.15,
+        color,
+        size: size * (0.6 + Math.random() * 0.8),
+      });
+    }
+  }
+
+  /** Golden fireworks over the roundabout after ten monolith taps. */
+  launchFireworks() {
+    const { x, y } = FOUNDER_MONUMENT;
+    const at = performance.now();
+    this.delayedBursts.push(
+      { at, x, y: y - 110, color: '#ffd66e', count: 70, speed: 320, gravity: 140 },
+      { at: at + 320, x: x - 90, y: y - 140, color: '#fff1b8', count: 55, speed: 250, gravity: 130 },
+      { at: at + 660, x: x + 90, y: y - 130, color: '#f5a623', count: 55, speed: 250, gravity: 130 },
+    );
+  }
+
+  /** Move the van, spawn it on schedule and age the spark particles. */
+  updateSecrets(dtMs) {
+    const dt = Math.max(0, Math.min(120, dtMs)) / 1000;
+    if (!this.van) {
+      this.vanWaitMs -= dtMs;
+      if (this.vanWaitMs <= 0) this.spawnVan();
+    } else {
+      this.van.y += this.van.speed * dt;
+      if (this.van.y > WORLD.h + 70) {
+        this.van = null;
+        this.vanWaitMs = mysteryVanIntervalMs();
+      }
+    }
+    const now = performance.now();
+    for (let index = this.delayedBursts.length - 1; index >= 0; index -= 1) {
+      if (this.delayedBursts[index].at > now) continue;
+      const burst = this.delayedBursts[index];
+      this.delayedBursts.splice(index, 1);
+      this.burst(burst.x, burst.y, burst);
+    }
+    for (let index = this.particles.length - 1; index >= 0; index -= 1) {
+      const particle = this.particles[index];
+      particle.life -= dt;
+      if (particle.life <= 0) {
+        this.particles.splice(index, 1);
+        continue;
+      }
+      particle.vy += particle.gravity * dt;
+      particle.x += particle.vx * dt;
+      particle.y += particle.vy * dt;
+    }
+  }
+
+  /** Start one van at the top or bottom of the highway (alternating). */
+  spawnVan() {
+    const direction = this.vanCount % 2 === 0 ? 1 : -1;
+    this.vanCount += 1;
+    this.van = {
+      x: 1592,
+      y: direction > 0 ? -70 : WORLD.h + 70,
+      direction,
+      speed: (WORLD.h + 140) / 20,
+    };
+  }
+
+  /** Claim a van tap: sparks, then wait the configured interval again. */
+  claimVan() {
+    if (!this.van) return false;
+    const { x, y } = this.van;
+    this.van = null;
+    this.vanWaitMs = mysteryVanIntervalMs();
+    this.burst(x, y, { color: '#f5c451', count: 46, speed: 220 });
+    this.burst(x, y, { color: '#fff4c2', count: 18, speed: 140, size: 1.8 });
+    return true;
+  }
+
+  /** Count a tap on the forest secret; the third one completes it. */
+  tapSecret() {
+    const spot = this.forestSpot();
+    if (!this.state || forestCollected(this.state, spot.areaIndex)) return { awarded: false, remaining: 0 };
+    this.secretTaps += 1;
+    this.burst(spot.x, spot.y, { color: '#d8e8b8', count: 6, speed: 80, gravity: 120, size: 1.6 });
+    if (this.secretTaps < EASTER_EGG_TAPS) {
+      return { awarded: false, remaining: EASTER_EGG_TAPS - this.secretTaps };
+    }
+    this.secretTaps = 0;
+    this.burst(spot.x, spot.y, { color: '#f5c451', count: 48, speed: 200 });
+    this.burst(spot.x, spot.y, { color: '#62c98a', count: 22, speed: 130, size: 1.8 });
+    return { awarded: true, remaining: 0 };
+  }
+
+  /** Spark particles in world space, above buildings and the monument. */
+  drawParticles(ctx) {
+    if (!this.particles.length) return;
+    ctx.save();
+    for (const particle of this.particles) {
+      const alpha = Math.max(0, Math.min(1, particle.life / particle.ttl));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = particle.color;
+      ctx.beginPath();
+      ctx.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   setState(state) {
+    const nextCity = CITY_BY_ID[state?.world?.activeCityId] ?? null;
+    const changed = (nextCity?.id ?? null) !== (this.city?.id ?? null);
     this.state = state;
-    this.city = CITY_BY_ID[state?.world?.activeCityId] ?? null;
+    this.city = nextCity;
+    if (!changed) return;
+    // Every city has its own map, secret prop and van schedule.
+    this.secretSpot = null;
+    this.secretTaps = 0;
+    this.monolithTaps = [];
+    this.van = null;
+    this.vanWaitMs = Math.min(15_000, mysteryVanIntervalMs());
+    this.particles = [];
+    this.delayedBursts = [];
   }
 
   setSelection(selection) {
@@ -432,7 +703,22 @@ export class CityMap {
       if (this.dragging && this.dragging.moved < 8) {
         const point = this.worldFrom(event);
         const pick = this.hitTest(point.x, point.y);
-        if (pick) this.onPick(pick);
+        if (pick?.type === 'forest-secret') {
+          const tapped = this.tapSecret();
+          if (tapped.awarded) this.onPick({ type: 'forest-secret', areaIndex: this.forestSpot().areaIndex });
+        } else if (pick?.type === 'monolith') {
+          const result = monolithTap(this.monolithTaps, performance.now());
+          this.monolithTaps = result.fired ? [] : result.taps;
+          if (result.fired) {
+            this.launchFireworks();
+          } else {
+            this.burst(FOUNDER_MONUMENT.x, FOUNDER_MONUMENT.y - 40, {
+              color: '#ffe9a8', count: 6, speed: 90, gravity: 160, size: 1.6,
+            });
+          }
+        } else if (pick) {
+          this.onPick(pick);
+        }
       }
       if (this.pointers.size === 0) this.dragging = null;
     };
@@ -539,6 +825,17 @@ export class CityMap {
 
   hitTest(x, y) {
     if (!this.state) return null;
+    if (this.van) {
+      if (Math.abs(x - this.van.x) <= 27 && Math.abs(y - this.van.y) <= 42) return { type: 'mystery-van' };
+    }
+    const monument = FOUNDER_MONUMENT;
+    if (x >= monument.x - 54 && x <= monument.x + 54 && y >= monument.y - 104 && y <= monument.y + 50) {
+      return { type: 'monolith' };
+    }
+    const spot = this.forestSpot();
+    if (!forestCollected(this.state, spot.areaIndex) && Math.hypot(x - spot.x, y - spot.y) <= 24) {
+      return { type: 'forest-secret', areaIndex: spot.areaIndex };
+    }
     for (const district of DISTRICTS) {
       if (!this.state.districts[district.id]?.unlocked) continue;
       const rects = buildingRects(district);
@@ -563,6 +860,7 @@ export class CityMap {
     const state = this.state;
     this.time += dtMs / 1000;
     if (!ctx || !state) return;
+    this.updateSecrets(dtMs);
 
     ctx.setTransform(Math.min(2.5, window.devicePixelRatio || 1), 0, 0, Math.min(2.5, window.devicePixelRatio || 1), 0, 0);
     ctx.fillStyle = '#080b11';
@@ -595,6 +893,9 @@ export class CityMap {
     }
     this.drawPeople(ctx, dtMs);
     this.drawMonument(ctx);
+    this.drawSecret(ctx);
+    this.drawVan(ctx);
+    this.drawParticles(ctx);
 
     ctx.restore();
     // Locked environment tint and particles live in screen space so they cover

@@ -23,6 +23,7 @@ import * as Store from '../js/core/store.js';
 import * as Exchange from '../js/core/exchange.js';
 import * as Vip from '../js/core/vip.js';
 import * as Perks from '../js/core/perks.js';
+import * as Secrets from '../js/core/secrets.js';
 import { applyTimeSkip, timeSkipQuote } from '../js/core/timeSkip.js';
 import { BOOST_TIERS, TIME_SKIPS, VIP, VP } from '../js/data/vip.js';
 import * as Crisis from '../js/core/crisis.js';
@@ -2522,6 +2523,32 @@ check('lifetime vip: the live key/value game_config rows merge and apply', () =>
   applyEconomyConfig({ offlineCapHours: 15, lifetimeOfflineCapHours: 24, founderMonumentMultiplier: 1.5, founderMonumentOfflineBonus: 0.25 });
 });
 
+check('secrets: the new game_config keys default, parse and clamp', () => {
+  assert(GAME.mysteryVanIntervalSec === 180, `van interval ${GAME.mysteryVanIntervalSec}`);
+  assert(GAME.mysteryVanCashMult === 15, `van seconds ${GAME.mysteryVanCashMult}`);
+  assert(GAME.easterEggGemReward === 5, `gem reward ${GAME.easterEggGemReward}`);
+  const parsed = normalizeEconomyConfig({
+    mystery_van_interval_sec: '300',
+    mystery_van_cash_mult: '20',
+    easter_egg_gem_reward: '9',
+  });
+  assert(parsed.mysteryVanIntervalSec === 300, `parsed interval ${parsed.mysteryVanIntervalSec}`);
+  assert(parsed.mysteryVanCashMult === 20, `parsed seconds ${parsed.mysteryVanCashMult}`);
+  assert(parsed.easterEggGemReward === 9, `parsed gems ${parsed.easterEggGemReward}`);
+  assert(normalizeEconomyConfig({ mystery_van_interval_sec: 1 }).mysteryVanIntervalSec === 10, 'interval clamped');
+  assert(normalizeEconomyConfig({ mystery_van_cash_mult: -5 }).mysteryVanCashMult === undefined, 'negative seconds absent');
+  assert(normalizeEconomyConfig({ easter_egg_gem_reward: '' }).easterEggGemReward === undefined, 'blank absent');
+  const rows = economyFromRows([
+    { key: 'mystery_van_interval_sec', value: 45 },
+    { key: 'mystery_van_cash_mult', value: 30 },
+    { key: 'easter_egg_gem_reward', value: 7 },
+  ]);
+  assert(rows.mysteryVanIntervalSec === 45, 'row interval');
+  assert(rows.mysteryVanCashMult === 30, 'row seconds');
+  assert(rows.easterEggGemReward === 7, 'row gems');
+  applyEconomyConfig({ mystery_van_interval_sec: 180, mystery_van_cash_mult: 15, easter_egg_gem_reward: 5 });
+});
+
 check('lifetime vip: the offline bank and monument follow the live game_config row', () => {
   applyEconomyConfig({ lifetime_offline_cap_hours: 36, founder_monument_multiplier: 2 });
   assert(GAME.lifetimeOfflineCapMs === 36 * 3_600_000, `live cap ${GAME.lifetimeOfflineCapMs}`);
@@ -2614,6 +2641,71 @@ await checkAsync('ads: VIP skips the ad and the mock cancels honestly without a 
   assert(headless.rewarded === false && headless.mock === true, JSON.stringify(headless));
   const unknown = await showRewardedAd('unknown-placement');
   assert(unknown.rewarded === false && unknown.reason === 'unknown-placement', 'unknown placement rejected');
+});
+
+check('secrets: the golden van pays the live multiplier and spawns on the configured interval', () => {
+  const state = vipGame();
+  const rate = Biz.incomeForCurrency(state, 'cash', T0);
+  assert(rate > 0, 'income must be positive');
+  const quote = Secrets.mysteryVanCashValue(state, T0);
+  assert(quote.currency === 'cash' && quote.amount === Math.round(rate * 15), `${quote.currency} ${quote.amount}`);
+  const before = balanceOf(state, 'cash');
+  const claimed = Secrets.claimMysteryVan(state, T0);
+  assert(claimed.ok && claimed.amount > 0, 'van paid');
+  assert(balanceOf(state, 'cash') === before + claimed.amount, 'wallet credited once');
+  assert(Secrets.mysteryVanIntervalMs() === 180_000, `interval ${Secrets.mysteryVanIntervalMs()}`);
+  applyEconomyConfig({ mystery_van_interval_sec: 45, mystery_van_cash_mult: 20 });
+  assert(Secrets.mysteryVanIntervalMs() === 45_000, 'live interval');
+  const live = Secrets.mysteryVanCashValue(state, T0);
+  assert(live.amount === Math.round(rate * 20), 'live reward size');
+  applyEconomyConfig({ mystery_van_interval_sec: 180, mystery_van_cash_mult: 15 });
+});
+
+check('secrets: each area hides one prop, collected once for its Gems', () => {
+  const state = freshGame();
+  const kinds = new Set();
+  for (let area = 1; area <= 25; area += 1) {
+    const prop = Secrets.forestPropFor(area);
+    assert(prop && prop.kind && prop.label, `prop ${area}`);
+    kinds.add(prop.kind);
+    assert(!Secrets.forestCollected(state, area), `area ${area} open`);
+  }
+  assert(kinds.size === 3, 'three prop kinds');
+  assert(Secrets.forestPropFor(1).kind === Secrets.forestPropFor(4).kind, 'deterministic by area');
+  const before = balanceOf(state, 'gems');
+  const first = Secrets.collectForestEgg(state, 3, T0);
+  assert(first.ok && first.gems === GAME.easterEggGemReward, `gems ${first.gems}`);
+  assert(balanceOf(state, 'gems') === before + first.gems, 'gems credited');
+  assert(Secrets.forestCollected(state, 3), 'area marked');
+  assert(!Secrets.collectForestEgg(state, 3, T0).ok, 'second pickup refused');
+  assert(balanceOf(state, 'gems') === before + first.gems, 'no double credit');
+  assert(Secrets.collectForestEgg(state, 4, T0).ok, 'another area still pays');
+  assert(balanceOf(state, 'gems') === before + first.gems * 2, 'once per area');
+  const saved = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(Secrets.forestCollected(saved, 3) && Secrets.forestCollected(saved, 4), 'pickups persisted');
+  assert(!Secrets.forestCollected(saved, 5), 'other areas untouched');
+  const repaired = normalizeState({
+    secrets: { forest: { 3: { collected: true, collectedAt: 5 }, 99: { collected: true }, 4: { collected: false } } },
+  });
+  assert(Secrets.forestCollected(repaired, 3), 'valid row kept');
+  assert(!Secrets.forestCollected(repaired, 4), 'uncollected row dropped');
+  assert(!Secrets.forestCollected(repaired, 99), 'out-of-range row dropped');
+});
+
+check('secrets: ten monolith taps inside five seconds fire the fireworks', () => {
+  let taps = [];
+  for (let index = 0; index < 9; index += 1) {
+    const result = Secrets.monolithTap(taps, 10_000 + index * 200);
+    taps = result.taps;
+    assert(!result.fired, `tap ${index + 1} does not fire`);
+  }
+  const fired = Secrets.monolithTap(taps, 11_800);
+  assert(fired.fired, 'the tenth tap fires');
+  const slow = Secrets.monolithTap(
+    [10_000, 10_800, 11_600, 12_400, 13_200, 14_000, 14_800, 15_600, 16_400],
+    17_000,
+  );
+  assert(!slow.fired && slow.taps.length < 10, 'older taps fall out of the window');
 });
 
 /* ------------------------------------------------------------------ done */

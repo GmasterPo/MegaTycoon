@@ -40,6 +40,10 @@ const BASE_GAME = {
   rewardedAdGemPayout: 5,
   rewardedAdBoostMultiplier: 2,
   rewardedAdBoostMinutes: 30,
+  /** Secrets: the golden van, the forest prop and the monolith fireworks. */
+  mysteryVanIntervalSec: 180,
+  mysteryVanCashMult: 15,
+  easterEggGemReward: 5,
   /** Inactive-city idle catch-up: periodic, taxed and capped per pass. */
   inactiveTickMs: 10 * 1000,
   inactiveMinMs: 1000,
@@ -85,6 +89,9 @@ const LIVE_ECONOMY = {
   rewardedAdGemPayout: BASE_GAME.rewardedAdGemPayout,
   rewardedAdBoostMultiplier: BASE_GAME.rewardedAdBoostMultiplier,
   rewardedAdBoostMinutes: BASE_GAME.rewardedAdBoostMinutes,
+  mysteryVanIntervalSec: BASE_GAME.mysteryVanIntervalSec,
+  mysteryVanCashMult: BASE_GAME.mysteryVanCashMult,
+  easterEggGemReward: BASE_GAME.easterEggGemReward,
   incomeMultiplier: 1,
 };
 
@@ -109,6 +116,9 @@ export const GAME = Object.freeze(
       get: () => LIVE_ECONOMY.rewardedAdBoostMultiplier,
     },
     rewardedAdBoostMinutes: { enumerable: true, get: () => LIVE_ECONOMY.rewardedAdBoostMinutes },
+    mysteryVanIntervalSec: { enumerable: true, get: () => LIVE_ECONOMY.mysteryVanIntervalSec },
+    mysteryVanCashMult: { enumerable: true, get: () => LIVE_ECONOMY.mysteryVanCashMult },
+    easterEggGemReward: { enumerable: true, get: () => LIVE_ECONOMY.easterEggGemReward },
     ratePerProductivity: {
       enumerable: true,
       get: () => BASE_GAME.ratePerProductivity * LIVE_ECONOMY.incomeMultiplier,
@@ -130,6 +140,9 @@ export const GAME_CONFIG_DEFAULTS = Object.freeze({
     rewardedAdGemPayout: BASE_GAME.rewardedAdGemPayout,
     rewardedAdBoostMultiplier: BASE_GAME.rewardedAdBoostMultiplier,
     rewardedAdBoostMinutes: BASE_GAME.rewardedAdBoostMinutes,
+    mysteryVanIntervalSec: BASE_GAME.mysteryVanIntervalSec,
+    mysteryVanCashMult: BASE_GAME.mysteryVanCashMult,
+    easterEggGemReward: BASE_GAME.easterEggGemReward,
     incomeMultiplier: 1,
   }),
 });
@@ -216,6 +229,19 @@ export function normalizeEconomyConfig(value) {
   if (boostMinutes !== undefined && boostMinutes >= 1) {
     economy.rewardedAdBoostMinutes = Math.min(boostMinutes, 1440);
   }
+  // Secrets: the van frequency, its reward size and the forest Gem payout.
+  const vanInterval = configNumber(source.mysteryVanIntervalSec ?? source.mystery_van_interval_sec);
+  if (vanInterval !== undefined && vanInterval >= 0) {
+    economy.mysteryVanIntervalSec = Math.min(Math.max(vanInterval, 10), 3600);
+  }
+  const vanCash = configNumber(source.mysteryVanCashMult ?? source.mystery_van_cash_mult);
+  if (vanCash !== undefined && vanCash >= 0) {
+    economy.mysteryVanCashMult = Math.min(vanCash, 600);
+  }
+  const eggGems = configNumber(source.easterEggGemReward ?? source.easter_egg_gem_reward);
+  if (eggGems !== undefined && eggGems >= 0) {
+    economy.easterEggGemReward = Math.min(Math.floor(eggGems), 1000);
+  }
   const multiplier = configNumber(source.incomeMultiplier ?? source.income_multiplier);
   if (multiplier !== undefined && multiplier > 0) {
     economy.incomeMultiplier = Math.min(multiplier, 100);
@@ -270,6 +296,15 @@ export function applyEconomyConfig(economy) {
   }
   if (values.rewardedAdBoostMinutes !== undefined) {
     LIVE_ECONOMY.rewardedAdBoostMinutes = values.rewardedAdBoostMinutes;
+  }
+  if (values.mysteryVanIntervalSec !== undefined) {
+    LIVE_ECONOMY.mysteryVanIntervalSec = values.mysteryVanIntervalSec;
+  }
+  if (values.mysteryVanCashMult !== undefined) {
+    LIVE_ECONOMY.mysteryVanCashMult = values.mysteryVanCashMult;
+  }
+  if (values.easterEggGemReward !== undefined) {
+    LIVE_ECONOMY.easterEggGemReward = values.easterEggGemReward;
   }
   if (values.incomeMultiplier !== undefined) {
     LIVE_ECONOMY.incomeMultiplier = values.incomeMultiplier;

@@ -28,6 +28,7 @@ import * as Reward from './core/rewardedAds.js';
 import * as Vip from './core/vip.js';
 import { applyTimeSkip } from './core/timeSkip.js';
 import * as Perks from './core/perks.js';
+import * as Secrets from './core/secrets.js';
 import * as Crisis from './core/crisis.js';
 import * as World from './core/world.js';
 import * as Managers from './core/managers.js';
@@ -610,8 +611,41 @@ function brieflyLock(key, ms = 450) {
   return true;
 }
 
+/** A golden van tap: the renderer removes it, then the reward is credited. */
+function claimGoldenVan() {
+  if (!game.cityMap?.claimVan()) return;
+  const result = Secrets.claimMysteryVan(game.state);
+  safeSave();
+  if (result.amount > 0) {
+    sound('gold');
+    toast(`Golden Mystery Van — +${money(result.currency, result.amount)}`, 'gold');
+  } else {
+    sound('click');
+    toast('Golden Mystery Van found — no income to collect yet', 'warn');
+  }
+  refresh(true);
+}
+
+/** The third tap on an area's hidden prop completes it and pays Gems. */
+function discoverForestSecret(areaIndex) {
+  const result = Secrets.collectForestEgg(game.state, areaIndex);
+  if (!result.ok) return;
+  sound('gold');
+  toast(`Hidden forest secret — +${result.gems} Gems`, 'gold');
+  safeSave();
+  refresh(true);
+}
+
 function handlePick(pick) {
   if (!pick) return;
+  if (pick.type === 'mystery-van') {
+    claimGoldenVan();
+    return;
+  }
+  if (pick.type === 'forest-secret') {
+    discoverForestSecret(pick.areaIndex);
+    return;
+  }
   if (pick.type === 'business') {
     const business = game.state.businesses[pick.id];
     game.selection = { type: 'business', id: pick.id };

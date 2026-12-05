@@ -21,6 +21,7 @@ import { GAME, DISTRICTS, RARITY_BY_ID, allBusinesses, CURRENCIES } from '../dat
 import { addMoney, createWalletSet, normalizeWallets } from './economy.js';
 import { boostTier, createVipState, createVpState, vpMilestoneList } from './vip.js';
 import { createPerksState, normalizePerks, sanitizeName, sanitizePlaque } from './perks.js';
+import { createSecretsState, normalizeSecrets } from './secrets.js';
 import {
   createRewardedAdsState,
   normalizeRewardedAds,
@@ -103,6 +104,8 @@ export function createInitialState(now = Date.now()) {
     wallets: createWalletSet(),
     vip: createVipState(),
     perks: createPerksState(),
+    // Hidden forest props: collected per area (city), saved with the city.
+    secrets: createSecretsState(),
     // Rewarded ads: today's counter and the temporary 2× income boost.
     rewardedAds: createRewardedAdsState(now),
     rewardedBoost: null,
@@ -389,6 +392,7 @@ export function normalizeState(raw = {}) {
       : [],
   };
   state.perks = normalizePerks(raw.perks);
+  state.secrets = normalizeSecrets(raw.secrets);
   state.rewardedAds = normalizeRewardedAds(raw.rewardedAds);
   state.rewardedBoost = normalizeRewardedBoost(raw.rewardedBoost);
   const savedCrisis = raw.crisis && typeof raw.crisis === 'object' ? raw.crisis : {};
@@ -472,7 +476,7 @@ const CITY_SNAPSHOT_FIELDS = [
   'currentDistrictId', 'districts', 'businesses', 'workers', 'workerOrder',
   'fragments', 'wallets', 'boosts', 'crisis', 'pity', 'drawCounters',
   'drawHistory', 'initialChoiceMade', 'districtFounded', 'pendingIncome',
-  'stats', 'lastTickAt', 'lastSeenAt',
+  'secrets', 'stats', 'lastTickAt', 'lastSeenAt',
 ];
 
 function deepCopy(value) {
