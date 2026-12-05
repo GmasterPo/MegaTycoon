@@ -1,10 +1,10 @@
 /**
  * Rewarded advertising.
  *
- * Zero dependencies, plain ES module: `@capacitor-community/admob` ships in
- * the debug APK, but no rewarded unit id is configured yet, so this build
- * stays in Mock Mode (a short on-screen test ad) and switches to real AdMob
- * automatically once the ad unit ids below exist.
+ * Zero dependencies, plain ES module. Inside the native Android shell every
+ * placement loads Google's official test rewarded unit, so an APK build shows
+ * the real AdMob test ad; in a browser (or when the native call fails) the
+ * same placement runs the 5-second debug overlay instead.
  *
  * VIP players never watch an ad: `showRewardedAd` resolves immediately with
  * `skippedViaVip`, which is what the "Instant Claim (VIP)" buttons rely on.
@@ -26,14 +26,21 @@ export const AD_PLACEMENTS = Object.freeze({
 });
 
 /**
- * Ad unit ids per placement. Empty until the native plugin and the units are
- * created in the AdMob console: an empty id keeps the placement on Mock Mode.
+ * Google's official Android rewarded test unit: it always serves a labelled
+ * test ad and never earns revenue, so a debug build may ship it.
+ * @see https://developers.google.com/admob/android/test-ads
+ */
+const TEST_REWARDED_AD_UNIT = 'ca-app-pub-3940256099942544/5224354917';
+
+/**
+ * Ad unit ids per placement. Native Android loads the Google test unit; every
+ * placement resolves to '' in a browser, which keeps the debug overlay running.
  */
 const AD_UNITS = Object.freeze({
-  [AD_PLACEMENTS.OFFLINE_DOUBLE]: '',
-  [AD_PLACEMENTS.TEMP_INCOME_BOOST]: '',
-  [AD_PLACEMENTS.FREE_CASH_CRATE]: '',
-  [AD_PLACEMENTS.FREE_GEMS]: '',
+  [AD_PLACEMENTS.OFFLINE_DOUBLE]: TEST_REWARDED_AD_UNIT,
+  [AD_PLACEMENTS.TEMP_INCOME_BOOST]: TEST_REWARDED_AD_UNIT,
+  [AD_PLACEMENTS.FREE_CASH_CRATE]: TEST_REWARDED_AD_UNIT,
+  [AD_PLACEMENTS.FREE_GEMS]: TEST_REWARDED_AD_UNIT,
 });
 
 /** Short, human labels for the mock dialog. */
@@ -54,8 +61,37 @@ function nativePlugin() {
   return plugin && typeof plugin === 'object' ? plugin : null;
 }
 
+/** True only inside the Capacitor Android shell (false in every browser). */
+function isNativeAndroid() {
+  const bridge = globalThis.Capacitor ?? globalThis.window?.Capacitor;
+  try {
+    return Boolean(bridge?.isNativePlatform?.() && bridge?.getPlatform?.() === 'android');
+  } catch {
+    return false;
+  }
+}
+
+/** The rewarded unit for a placement: the test unit natively, '' on the web. */
+function adUnitFor(placement) {
+  return isNativeAndroid() ? AD_UNITS[placement] ?? '' : '';
+}
+
+/**
+ * Start the ads SDK once, in test mode. Deliberately not awaited by boot: a
+ * slow SDK must never delay the first frame, and Mock Mode has none to start.
+ */
+function initializeAdMob(plugin) {
+  initPromise = Promise.resolve()
+    .then(() => plugin.initialize?.({ initializeForTesting: true }))
+    .then(() => console.info('[ads] AdMob initialized in test mode'))
+    .catch((error) => console.warn('[ads] AdMob initialize failed:', error?.message ?? error));
+  return initPromise;
+}
+
 let vipCheck = () => false;
 let advertisedMode = 'mock';
+/** Resolves once the native SDK has initialized, so no ad request can race it. */
+let initPromise = null;
 
 /** True for a 30-day pass, a Lifetime unlock or the local test VIP. */
 function isVipActive() {
@@ -72,7 +108,10 @@ function isVipActive() {
  */
 export function initAds({ isVip } = {}) {
   if (typeof isVip === 'function') vipCheck = isVip;
-  advertisedMode = nativePlugin() ? 'native' : 'mock';
+  const plugin = nativePlugin();
+  advertisedMode = plugin ? 'native' : 'mock';
+  // AdMob must be initialized before the first request; it is a no-op on web.
+  if (plugin) initializeAdMob(plugin);
   console.info(`[ads] rewarded ads ready in ${advertisedMode} mode`);
   return { mode: advertisedMode };
 }
@@ -103,9 +142,12 @@ export async function showRewardedAd(placement = AD_PLACEMENTS.OFFLINE_DOUBLE) {
   }
 
   const plugin = nativePlugin();
-  const adId = AD_UNITS[placement];
+  const adId = adUnitFor(placement);
   if (plugin && adId) {
     try {
+      // Wait for startup initialization; it is already resolved by the time a
+      // player taps an ad, but the first request must never outrun the SDK.
+      if (initPromise) await initPromise;
       await plugin.prepareRewardVideoAd?.({ adId });
       await plugin.showRewardVideoAd?.();
       return { rewarded: true, native: true, placement };
@@ -144,7 +186,7 @@ function showMockAd(placement) {
       <div class="ad-card">
         <span class="ad-kicker">Rewarded ad · Mock Mode</span>
         <h3>Test Rewarded Ad (Debug Mode)</h3>
-        <p class="ad-copy">${PLACEMENT_LABELS[placement] ?? 'Reward'} — no AdMob unit id is configured for this build yet.</p>
+        <p class="ad-copy">${PLACEMENT_LABELS[placement] ?? 'Reward'} — the native Google test ad is not available here, so this is the debug overlay.</p>
         <div class="ad-countdown"><strong class="ad-count" data-ad="count">${remaining}</strong><span>seconds</span></div>
         <p class="ad-status" data-ad="status" aria-live="polite">The claim unlocks when the countdown ends.</p>
         <div class="ad-actions">
