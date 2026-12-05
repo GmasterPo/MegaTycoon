@@ -956,25 +956,41 @@ export function cityManagementScreen(state) {
 
 /* --------------------------------------------------------------- finance */
 
-export function financeScreen(state) {
-  // Headline figures use the district the player is standing in. Adding cash,
-  // gold and diamonds together would be meaningless, so per-currency detail is
-  // shown in its own table below.
-  const current = DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0];
-  const currentSummary = districtSummary(state, current.id);
+function financeCurrencyOrder(state) {
   const currencies = unlockedCurrencies(state);
-  const perCurrency = currencies.map((currency) => ({ currency, rate: incomeForCurrency(state, currency) }));
-  const income = currentSummary.income;
-  const rent = currentSummary.rent;
+  return [...currencies.filter((currency) => currency !== 'gems'), ...(currencies.includes('gems') ? ['gems'] : [])];
+}
+
+function financeContext(state, requestedCurrency) {
+  const currencies = unlockedCurrencies(state);
+  const active = DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0];
+  const valid = requestedCurrency && currencies.includes(requestedCurrency) ? requestedCurrency : null;
+  const district = valid ? DISTRICTS.find((entry) => entry.currency === valid) ?? null : active;
+  return { district, currency: district ? district.currency : valid ?? active.currency };
+}
+
+export function financeBarRatio(income, maxIncome) {
+  if (!(income > 0) || !(maxIncome > 0)) return 0;
+  const maxLog = Math.log10(1 + maxIncome);
+  if (!(maxLog > 0)) return 0;
+  return Math.max(0.05, Math.min(1, Math.log10(1 + income) / maxLog));
+}
+
+function financeData(state, requestedCurrency) {
+  const context = financeContext(state, requestedCurrency);
+  const summary = context.district ? districtSummary(state, context.district.id) : { income: incomeForCurrency(state, context.currency), rent: 0 };
+  const income = context.district ? summary.income : incomeForCurrency(state, context.currency);
+  const rent = context.district ? summary.rent : 0;
   const totalWeekly = income * (GAME.weekMs / 1000);
   let ownedBusinesses = 0;
   let leasePaid = 0;
   let invested = 0;
 
-  const districts = DISTRICTS.filter((district) => state.districts[district.id]?.unlocked).map((district) => {
-    const summary = districtSummary(state, district.id);
-    return { district, summary };
-  });
+  const districts = DISTRICTS.filter((district) => state.districts[district.id]?.unlocked).map((district) => ({
+    district,
+    summary: districtSummary(state, district.id),
+  }));
+  const maxIncome = Math.max(0, ...districts.map((entry) => entry.summary.income));
 
   const rows = Object.values(state.businesses)
     .filter((business) => business.unlocked)
@@ -988,60 +1004,200 @@ export function financeScreen(state) {
     .sort((a, b) => b.income - a.income);
 
   const open = rows.length;
-  const maxDistrict = Math.max(1, ...districts.map((entry) => entry.summary.income));
   const next = DISTRICTS.find((district) => !state.districts[district.id]?.unlocked);
   const nextInfo = next ? districtUnlockInfo(state, next.id) : null;
   const incomePerHour = income * 3600;
   const walletValue = CURRENCY_ORDER.reduce((sum, id) => sum + balanceOf(state, id) * (CURRENCIES[id]?.worth ?? 1), 0);
   const empireValue = invested + walletValue;
   const troubled = rows.filter((row) => row.leaseStatus === 'grace' || row.leaseStatus === 'delinquent');
+  const perCurrency = financeCurrencyOrder(state).map((currency) => ({ currency, rate: incomeForCurrency(state, currency) }));
+  const districtRows = districts.map((entry) => ({
+    ...entry,
+    ratio: financeBarRatio(entry.summary.income, maxIncome),
+  }));
 
-  return `
+  return {
+    context: context.district,
+    currency: context.currency,
+    meta: CURRENCIES[context.currency] ?? CURRENCIES.cash,
+    title: context.district ? `${context.district.name} Snapshot` : 'Premium Currency Snapshot',
+    contextName: context.district?.name ?? 'Premium Currency',
+    income,
+    rent,
+    totalWeekly,
+    perCurrency,
+    districts: districtRows,
+    rows,
+    upcoming: rows.filter((row) => !row.owned).slice(0, 8),
+    open,
+    ownedBusinesses,
+    leasePaid,
+    invested,
+    incomePerHour,
+    empireValue,
+    troubled,
+    next,
+    nextInfo,
+  };
+}
+
+function financeMoney(currency, amount, key = '') {
+  const meta = CURRENCIES[currency] ?? CURRENCIES.cash;
+  return `<span class="money" style="--c:${meta.color}"><i>${meta.symbol}</i><span${key ? ` data-finance-value="${key}"` : ''}>${formatNumber(amount)}</span></span>`;
+}
+
+function financeNumber(amount, key) {
+  return `<span data-finance-value="${key}">${formatNumber(amount)}</span>`;
+}
+
+function financeStat(label, value, hint = '') {
+  return `<div class="stat"><span>${esc(label)}</span><strong>${value}</strong>${hint ? `<small>${esc(hint)}</small>` : ''}</div>`;
+}
+
+/** Structure that only changes on real roster/lease events, not live income. */
+export function financeStructure(state, requestedCurrency) {
+  const data = financeData(state, requestedCurrency);
+  return [
+    data.currency,
+    data.perCurrency.map((entry) => entry.currency).join(','),
+    data.districts.map((entry) => entry.district.id).join(','),
+    data.rows.map((row) => `${row.id}:${row.owned ? 1 : 0}:${row.leaseStatus}:${row.stationsBuilt}`).join(','),
+    data.upcoming.map((row) => `${row.id}:${row.nextLeaseAt ?? 0}`).join(','),
+    data.troubled.map((row) => `${row.id}:${row.leaseStatus}`).join(','),
+    data.next?.id ?? '',
+  ].join('|');
+}
+
+export function financeSubtitle(state, requestedCurrency) {
+  const data = financeData(state, requestedCurrency);
+  return `${formatNumber(data.income)} ${data.meta.name}/s in ${data.context?.name ?? 'the empire'}`;
+}
+
+function financeValues(data, state) {
+  const values = new Map([
+    ['summary-income', formatNumber(data.income)],
+    ['summary-weekly', formatNumber(data.totalWeekly)],
+    ['summary-leases', formatNumber(data.rent)],
+    ['summary-net', formatNumber(data.totalWeekly - data.rent)],
+    ['summary-owned', `${data.ownedBusinesses}/${data.open}`],
+    ['summary-invested', formatNumber(data.invested)],
+    ['summary-paid', formatNumber(data.leasePaid)],
+    ['summary-hour', formatNumber(data.incomePerHour)],
+    ['summary-empire', formatNumber(data.empireValue)],
+    ['summary-offline', formatNumber(state?.stats?.totalOffline ?? 0)],
+    ['ownership-percent', `${data.open ? Math.round((data.ownedBusinesses / data.open) * 100) : 0}%`],
+    ['ownership-count', `${data.ownedBusinesses} of ${data.open}`],
+  ]);
+  for (const { currency, rate } of data.perCurrency) values.set(`currency-rate:${currency}`, formatNumber(rate));
+  for (const { district, summary } of data.districts) {
+    values.set(`district-income:${district.id}`, formatNumber(summary.income));
+    values.set(`district-lease:${district.id}`, formatNumber(summary.rent));
+  }
+  for (const row of data.rows) {
+    values.set(`biz-income:${row.id}`, formatNumber(row.income));
+    values.set(`biz-weekly:${row.id}`, formatNumber(row.weeklyIncome));
+    values.set(`biz-lease:${row.id}`, formatNumber(row.rent));
+    values.set(`biz-net:${row.id}`, formatNumber(row.netWeekly));
+    values.set(`biz-stations:${row.id}`, `${row.stationsBuilt}/6`);
+  }
+  for (const row of data.upcoming) {
+    values.set(`upcoming-rent:${row.id}`, formatNumber(row.rent));
+    values.set(`upcoming-time:${row.id}`, fmtTime(row.nextLeaseAt ? row.nextLeaseAt - Date.now() : 0));
+  }
+  for (const row of data.troubled) values.set(`health-rent:${row.id}`, formatNumber(row.rent));
+  return values;
+}
+
+/**
+ * Patch the live Finance sheet in place. The shell is only rebuilt when
+ * `financeStructure` changes, so tables and the currency strip keep their
+ * horizontal and vertical scroll positions while the player reads them.
+ */
+export function updateFinance(state, requestedCurrency) {
+  const root = document.getElementById('finance-body')?.querySelector('[data-finance-screen]');
+  if (!root) return false;
+  const data = financeData(state, requestedCurrency);
+  const values = financeValues(data, state);
+
+  for (const node of root.querySelectorAll('[data-finance-value]')) {
+    const next = values.get(node.dataset.financeValue);
+    if (next !== undefined && node.textContent !== next) node.textContent = next;
+  }
+  for (const bar of root.querySelectorAll('[data-finance-bar]')) {
+    const [kind, id] = String(bar.dataset.financeBar).split(':');
+    const entry = kind === 'district' ? data.districts.find((row) => row.district.id === id) : null;
+    if (entry) bar.style.width = `${entry.ratio * 100}%`;
+  }
+  const ring = root.querySelector('[data-finance-ring]');
+  if (ring) ring.style.setProperty('--value', data.open ? (data.ownedBusinesses / data.open) * 100 : 0);
+  return true;
+}
+
+export function financeScreen(state, options = {}) {
+  const data = financeData(state, options.currency);
+  const currentRatio = data.open ? (data.ownedBusinesses / data.open) * 100 : 0;
+
+  return `<div class="finance-screen" data-finance-screen>
+  <div class="finance-snapshot-head">
+    <div><span class="eyebrow">SNAPSHOT</span><h3>${esc(data.title)}</h3></div>
+    <span class="finance-context-pill" style="--c:${data.meta.color}"><i>${data.meta.symbol}</i>${esc(data.meta.name)}</span>
+  </div>
+
   <div class="kpi-grid">
-    ${stat('Income / second', currencyPill(current.currency, income), esc(current.name))}
-    ${stat('Weekly income', currencyPill(current.currency, totalWeekly), 'gross')}
-    ${stat('Weekly leases', currencyPill(current.currency, rent))}
-    ${stat('Net weekly', currencyPill(current.currency, totalWeekly - rent))}
-    ${stat('Buildings owned', `${ownedBusinesses}/${open}`)}
-    ${stat('Total invested', formatNumber(invested))}
-    ${stat('Leases paid', formatNumber(leasePaid))}
-    ${stat('Income / hour', currencyPill(current.currency, incomePerHour))}
-    ${stat('Empire value', formatNumber(empireValue), 'invested + cash value')}
-    ${stat('Offline earned', formatNumber(state.stats.totalOffline))}
+    ${financeStat('Income / second', financeMoney(data.currency, data.income, 'summary-income'), data.contextName)}
+    ${financeStat('Weekly income', financeMoney(data.currency, data.totalWeekly, 'summary-weekly'), 'gross')}
+    ${financeStat('Weekly leases', financeMoney(data.currency, data.rent, 'summary-leases'))}
+    ${financeStat('Net weekly', financeMoney(data.currency, data.totalWeekly - data.rent, 'summary-net'))}
+    ${financeStat('Buildings owned', `<span data-finance-value="summary-owned">${data.ownedBusinesses}/${data.open}</span>`)}
+    ${financeStat('Total invested', financeNumber(data.invested, 'summary-invested'))}
+    ${financeStat('Leases paid', financeNumber(data.leasePaid, 'summary-paid'))}
+    ${financeStat('Income / hour', financeMoney(data.currency, data.incomePerHour, 'summary-hour'))}
+    ${financeStat('Empire value', financeNumber(data.empireValue, 'summary-empire'), 'invested + cash value')}
+    ${financeStat('Offline earned', financeNumber(state.stats.totalOffline, 'summary-offline'))}
   </div>
 
   <div class="finance-grid">
     <div class="card">
-      <div class="card-head"><h3>Income by currency</h3><span class="muted">Per second</span></div>
+      <div class="card-head"><h3>Income by currency</h3><span class="muted">Tap to switch snapshot</span></div>
       <div class="currency-table">
-        ${perCurrency.map(({ currency, rate }) => `<div class="currency-row"><span class="money" style="--c:${CURRENCIES[currency].color}"><i>${CURRENCIES[currency].symbol}</i>${CURRENCIES[currency].name}</span><strong>${formatNumber(rate)}/s</strong></div>`).join('') || '<p class="muted small">Open a business to start earning.</p>'}
+        ${data.perCurrency.map(({ currency, rate }) => `<button type="button" class="currency-row finance-currency-row ${currency === data.currency ? 'is-active' : ''}" data-action="financeCurrency" data-currency="${currency}" aria-pressed="${currency === data.currency}" style="--c:${CURRENCIES[currency].color}">
+          <span class="money" style="--c:${CURRENCIES[currency].color}"><i>${CURRENCIES[currency].symbol}</i>${esc(CURRENCIES[currency].name)}</span>
+          ${currency === 'gems' ? '<span class="premium-tag">Premium Currency</span>' : ''}
+          <strong><span data-finance-value="currency-rate:${currency}">${formatNumber(rate)}</span><small>/s</small></strong>
+        </button>`).join('') || '<p class="muted small">Open a business to start earning.</p>'}
       </div>
+      <p class="muted small finance-note">Premium Gems sit below the passive district currencies. Tap a row to make its district the snapshot above.</p>
     </div>
 
     <div class="card">
       <div class="card-head"><h3>Income by district</h3><span class="muted">Tap to open</span></div>
       <div class="district-bars">
-        ${districts.map(({ district, summary }) => `<button type="button" class="dbar" data-action="focusDistrict" data-id="${district.id}"><span class="dbar-label">${esc(district.name.replace(' District', ''))}</span><span class="dbar-track"><i style="width:${(summary.income / maxDistrict) * 100}%;--c:${district.theme.accent}"></i></span><strong>${money(district.currency, summary.income)}/s</strong></button>`).join('')}
+        ${data.districts.map(({ district, summary, ratio }) => `<button type="button" class="dbar ${district.currency === data.currency ? 'is-active' : ''}" data-action="focusDistrict" data-id="${district.id}" style="--c:${district.theme.accent}">
+          <span class="dbar-main">
+            <span class="dbar-label">${esc(district.name.replace(' District', ''))}</span>
+            <span class="dbar-track"><i data-finance-bar="district:${district.id}" style="width:${ratio * 100}%;--c:${district.theme.accent}"></i></span>
+            <strong>${financeMoney(district.currency, summary.income, `district-income:${district.id}`)}<small>/s</small></strong>
+          </span>
+          <span class="dbar-lease">Lease ${financeMoney(district.currency, summary.rent, `district-lease:${district.id}`)}<span>/week</span></span>
+        </button>`).join('')}
       </div>
-      ${nextInfo ? `<p class="muted small">Next: ${esc(next.name)} — ${nextInfo.checks.filter((check) => check.met).length}/${nextInfo.checks.length} requirements met.</p>` : ''}
-      <div class="currency-table">
-        ${districts.map(({ district, summary }) => `<div class="currency-row"><span style="flex:1;color:var(--muted)">${esc(district.name)} leases</span><strong>${money(district.currency, summary.rent)}/wk</strong></div>`).join('') || '<p class="muted small">No leased buildings yet.</p>'}
-      </div>
+      ${data.nextInfo ? `<p class="muted small">Next: ${esc(data.next.name)} — ${data.nextInfo.checks.filter((check) => check.met).length}/${data.nextInfo.checks.length} requirements met.</p>` : ''}
+      <p class="muted small finance-note">Bars use a log scale, so early districts stay readable next to the top earner.</p>
     </div>
 
     <div class="card wide">
-      <div class="card-head"><h3>Business ledger</h3><span class="muted">${rows.length} open</span></div>
-      <div class="table-wrap">
+      <div class="card-head"><h3>Business ledger</h3><span class="muted">${data.rows.length} open</span></div>
+      <div class="table-wrap" data-scroll-key="finance-ledger">
         <table class="ledger">
           <thead><tr><th>Business</th><th>Income/s</th><th>Weekly</th><th>Lease</th><th>Net</th><th>Stations</th><th></th></tr></thead>
           <tbody>
-            ${rows.map((row) => `<tr>
+            ${data.rows.map((row) => `<tr>
               <td><span class="row-icon small" style="--c:${row.def.color}">${row.def.icon}</span> ${esc(row.def.name)} ${row.owned ? '★' : ''}</td>
-              <td>${money(row.currency, row.income)}</td>
-              <td>${money(row.currency, row.weeklyIncome)}</td>
-              <td>${row.owned ? '—' : money(row.currency, row.rent)}</td>
-              <td class="${row.netWeekly >= 0 ? 'pos' : 'neg'}">${money(row.currency, row.netWeekly)}</td>
-              <td>${row.stationsBuilt}/6</td>
+              <td>${financeMoney(row.currency, row.income, `biz-income:${row.id}`)}</td>
+              <td>${financeMoney(row.currency, row.weeklyIncome, `biz-weekly:${row.id}`)}</td>
+              <td>${row.owned ? '—' : financeMoney(row.currency, row.rent, `biz-lease:${row.id}`)}</td>
+              <td class="${row.netWeekly >= 0 ? 'pos' : 'neg'}">${financeMoney(row.currency, row.netWeekly, `biz-net:${row.id}`)}</td>
+              <td><span data-finance-value="biz-stations:${row.id}">${row.stationsBuilt}/6</span></td>
               <td><button type="button" class="btn tiny ghost" data-action="openBusiness" data-id="${row.id}">View</button></td>
             </tr>`).join('') || '<tr><td colspan="7" class="muted">No income yet.</td></tr>'}
           </tbody>
@@ -1052,25 +1208,26 @@ export function financeScreen(state) {
     <div class="card">
       <div class="card-head"><h3>Upcoming charges</h3><span class="muted">Auto-paid weekly</span></div>
       <div class="upcoming">
-        ${rows.filter((row) => !row.owned).slice(0, 8).map((row) => `<div class="upcoming-row"><span>${esc(row.def.name)}</span><strong>${money(row.currency, row.rent)}</strong><small>${fmtTime(row.nextLeaseAt ? row.nextLeaseAt - Date.now() : 0)}</small></div>`).join('') || '<p class="muted small">No leased buildings.</p>'}
+        ${data.upcoming.map((row) => `<div class="upcoming-row"><span>${esc(row.def.name)}</span><strong>${financeMoney(row.currency, row.rent, `upcoming-rent:${row.id}`)}</strong><small data-finance-value="upcoming-time:${row.id}">${fmtTime(row.nextLeaseAt ? row.nextLeaseAt - Date.now() : 0)}</small></div>`).join('') || '<p class="muted small">No leased buildings.</p>'}
       </div>
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Lease health</h3><span class="muted">${troubled.length ? `${troubled.length} need attention` : 'all current'}</span></div>
-      ${troubled.length
-        ? troubled.map((row) => `<div class="upcoming-row"><span>${esc(row.def.name)}</span>${tag(row.leaseStatus === 'delinquent' ? 'DELINQUENT' : 'GRACE', row.leaseStatus === 'delinquent' ? 'bad' : 'warn')}<button type="button" class="btn tiny warn" data-action="payOverdue" data-id="${row.id}">Pay ${money(row.currency, row.rent)}</button></div>`).join('')
+      <div class="card-head"><h3>Lease health</h3><span class="muted">${data.troubled.length ? `${data.troubled.length} need attention` : 'all current'}</span></div>
+      ${data.troubled.length
+        ? data.troubled.map((row) => `<div class="upcoming-row"><span>${esc(row.def.name)}</span>${tag(row.leaseStatus === 'delinquent' ? 'DELINQUENT' : 'GRACE', row.leaseStatus === 'delinquent' ? 'bad' : 'warn')}<button type="button" class="btn tiny warn" data-action="payOverdue" data-id="${row.id}">Pay ${financeMoney(row.currency, row.rent, `health-rent:${row.id}`)}</button></div>`).join('')
         : '<p class="muted small">No overdue rent. Grace halves output and delinquency suspends it, so this is where a struggling empire shows up.</p>'}
     </div>
 
     <div class="card">
       <div class="card-head"><h3>Ownership</h3><span class="muted">Rent-free buildings</span></div>
-      <div class="ownership-ring" style="--value:${open ? (ownedBusinesses / open) * 100 : 0}">
-        <div class="ring"><span>${open ? Math.round((ownedBusinesses / open) * 100) : 0}%</span></div>
-        <div><strong>${ownedBusinesses} of ${open}</strong><small>owned outright</small><p class="muted small">Buying removes weekly rent and adds a 5% output bonus.</p></div>
+      <div class="ownership-ring" data-finance-ring style="--value:${currentRatio}">
+        <div class="ring"><span data-finance-value="ownership-percent">${data.open ? Math.round(currentRatio) : 0}%</span></div>
+        <div><strong data-finance-value="ownership-count">${data.ownedBusinesses} of ${data.open}</strong><small>owned outright</small><p class="muted small">Buying removes weekly rent and adds a 5% output bonus.</p></div>
       </div>
     </div>
-  </div>`;
+  </div>
+</div>`;
 }
 
 /* ----------------------------------------------------------------- store */

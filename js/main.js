@@ -7,7 +7,7 @@
  */
 
 import { BUSINESS_BY_ID, CURRENCIES, DISTRICT_BY_ID, DISTRICTS, GAME, applyEconomyConfig, formatNumber } from './data/config.js';
-import { addMoney, balanceOf, money } from './core/economy.js';
+import { addMoney, balanceOf, money, unlockedCurrencies } from './core/economy.js';
 import {
   createInitialState,
   eraseSave,
@@ -74,6 +74,8 @@ const game = {
   businessCollapsed: {},
   workerFilter: 'all',
   workerSort: 'rarity',
+  financeCurrency: null,
+  financeSignature: null,
   manageCityId: null,
   // Authoritative save: the server owns the accepted state and revision.
   revision: 0,
@@ -425,8 +427,22 @@ function setHTML(element, html) {
   if (!element) return;
   if (element.innerHTML === html) return;
   const scroll = element.scrollTop;
+  const scrollLeft = element.scrollLeft;
+  const nested = [...element.querySelectorAll('[data-scroll-key]')].map((node) => ({
+    key: node.dataset.scrollKey,
+    top: node.scrollTop,
+    left: node.scrollLeft,
+  }));
   element.innerHTML = html;
   element.scrollTop = scroll;
+  element.scrollLeft = scrollLeft;
+  for (const saved of nested) {
+    const node = [...element.querySelectorAll('[data-scroll-key]')]
+      .find((candidate) => candidate.dataset.scrollKey === saved.key);
+    if (!node) continue;
+    node.scrollTop = saved.top;
+    node.scrollLeft = saved.left;
+  }
 }
 
 /* ------------------------------------------------------------- rendering */
@@ -518,9 +534,17 @@ function refresh(force = false) {
       setHTML($('city-management-body'), UI.cityManagementScreen(state));
       break;
     case 'finance': {
-      const district = DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0];
-      setHTML($('finance-sub'), `${money(district.currency, Biz.incomeForCurrency(state, district.currency))}/s in ${district.name}`);
-      setHTML($('finance-body'), UI.financeScreen(state));
+      const signature = UI.financeStructure(state, game.financeCurrency);
+      if (!force && signature === game.financeSignature && UI.updateFinance(state, game.financeCurrency)) {
+        const sub = $('finance-sub');
+        const next = UI.financeSubtitle(state, game.financeCurrency);
+        if (sub && sub.textContent !== next) sub.textContent = next;
+        break;
+      }
+      game.financeSignature = signature;
+      const sub = $('finance-sub');
+      if (sub) sub.textContent = UI.financeSubtitle(state, game.financeCurrency);
+      setHTML($('finance-body'), UI.financeScreen(state, { currency: game.financeCurrency }));
       break;
     }
     case 'store':
@@ -1419,6 +1443,13 @@ const actions = {
   assignMenu(el) {
     openModal(UI.modalAssign(game.state, el.dataset.id, Number(el.dataset.slot)));
   },
+  financeCurrency(el) {
+    const currency = el.dataset.currency;
+    if (!currency || !unlockedCurrencies(game.state).includes(currency)) return;
+    if (game.financeCurrency === currency) return;
+    game.financeCurrency = currency;
+    refresh(true);
+  },
   workerAssignMenu(el) {
     openModal(UI.modalWorkerAssign(game.state, el.dataset.worker));
   },
@@ -1517,6 +1548,8 @@ const actions = {
     game.selection = null;
     game.businessId = null;
     game.bunkerId = null;
+    game.financeCurrency = null;
+    game.financeSignature = null;
     game.panelOpen = false;
     game.cityMap?.setState(game.state);
     game.cityMap?.overview();
@@ -1847,6 +1880,8 @@ const actions = {
     game.selection = null;
     game.businessId = null;
     game.storePending = null;
+    game.financeCurrency = null;
+    game.financeSignature = null;
     game.cityMap?.setState(game.state);
     closeModal();
     showScreen('city');
@@ -1862,6 +1897,8 @@ const actions = {
     game.storeReturn = 'city';
     game.storePending = null;
     game.actionLock = {};
+    game.financeCurrency = null;
+    game.financeSignature = null;
     game.state = createInitialState();
     addMoney(game.state, 'cash', 1500);
     addMoney(game.state, 'gems', GAME.starterGems);

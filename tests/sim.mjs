@@ -1231,6 +1231,43 @@ check('ui: business management filters, collapses, flags stalls and upgrades in 
   assert(!none.includes('is-stalled') && none.includes('No businesses need attention'), 'empty attention state');
 });
 
+check('ui: finance snapshot selector, currency order and log-scale district bars', () => {
+  const now = Date.now();
+  const state = createInitialState(now);
+  addMoney(state, 'cash', 5_000_000);
+  addMoney(state, 'gold', 5_000_000);
+  addMoney(state, 'gems', 1_000);
+  Biz.openBusiness(state, 'area1-b1', now);
+  for (let index = 0; index < 6; index += 1) Biz.buyStation(state, 'area1-b1', index, now);
+  state.districts.area2.unlocked = true;
+  Biz.openBusiness(state, 'area2-b1', now);
+  for (let index = 0; index < 6; index += 1) Biz.buyStation(state, 'area2-b1', index, now);
+
+  const gold = UI.financeScreen(state, { currency: 'gold' });
+  assert(gold.includes('data-finance-screen'), 'stable finance shell');
+  assert(gold.includes('Commercial District Snapshot'), 'selected district snapshot heading');
+  assert(gold.includes('data-finance-value="summary-income"'), 'keyed live KPI value');
+  assert(gold.includes('data-action="financeCurrency" data-currency="gold"') && gold.includes('aria-pressed="true"'), 'selected currency row');
+  assert(gold.includes('data-scroll-key="finance-ledger"'), 'scroll key for the ledger');
+  assert(gold.includes('Premium Currency') && gold.includes('data-currency="gems"'), 'premium currency tag');
+  assert(gold.includes('class="dbar-lease"'), 'lease merged into district row');
+  assert(!gold.includes('style="flex:1;color:var(--muted)"'), 'separate lease table removed');
+  assert(UI.financeSubtitle(state, 'gold').includes('Gold/s in Commercial District'), 'subtitle follows the snapshot');
+
+  const bar = gold.match(/data-finance-bar="district:area1" style="width:([0-9.]+)%/);
+  assert(bar && Number(bar[1]) >= 5, `area 1 bar is visible: ${bar?.[1]}`);
+  assert(UI.financeBarRatio(1_000_000_000, 1_000_000_000) === 1, 'top district fills the bar');
+  assert(UI.financeBarRatio(2.8, 1_000_000_000) >= 0.05, 'low district stays visible on a log scale');
+
+  const cash = UI.financeScreen(state, { currency: 'cash' });
+  assert(cash.includes('Downtown Snapshot'), 'cash snapshot heading');
+  assert(cash.indexOf('data-currency="gems"') > cash.indexOf('data-currency="cash"'), 'Gems moved to the bottom');
+  assert(UI.financeStructure(state, 'cash') !== UI.financeStructure(state, 'gold'), 'selection changes structure');
+  const signature = UI.financeStructure(state, 'cash');
+  addMoney(state, 'cash', 5_000);
+  assert(UI.financeStructure(state, 'cash') === signature, 'live money does not rebuild the sheet');
+});
+
 check('ui: VIP store, time skip, boost and VP panels expose the required controls', () => {
   const state = vipGame();
   const store = UI.storeScreen(state, 'vip');
