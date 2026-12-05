@@ -120,6 +120,9 @@ const SCENERY = (() => {
   // Roads are drawn under them, so every canopy has to stay off the asphalt —
   // a canopy reaches about 2r above its trunk, and r is at most 17.
   const clear = (x, y) => {
+    // Keep a wide lawn around the Founder's Monolith so no canopy covers the
+    // sky-spire or the pedestal that makes it a landmark.
+    if (Math.hypot(x - FOUNDER_MONUMENT.x, y - FOUNDER_MONUMENT.y) < 160) return false;
     for (const district of DISTRICTS) {
       const r = district.rect;
       if (x > r.x - 20 && x < r.x + r.w + 20 && y > r.y - 20 && y < r.y + r.h + 20) return false;
@@ -350,8 +353,9 @@ export class CityMap {
   }
 
   /**
-   * The Founder's Monolith: an animated golden sky-spire on the central
-   * avenue. Lifetime VIPs see the tower; everyone else sees its locked pedestal.
+   * The Founder's Monolith: an animated golden sky-spire on the open northern
+   * lawn, clear of roads and buildings. Lifetime VIPs see the tower; everyone
+   * else sees its locked pedestal.
    */
   drawMonument(ctx) {
     const lifetime = hasLifetimeVip(this.state);
@@ -572,7 +576,7 @@ export class CityMap {
     }
   }
 
-  /** Golden fireworks over the roundabout after ten monolith taps. */
+  /** Golden fireworks above the Founder's Monolith after ten taps. */
   launchFireworks() {
     const { x, y } = FOUNDER_MONUMENT;
     const at = performance.now();

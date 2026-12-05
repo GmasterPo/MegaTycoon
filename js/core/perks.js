@@ -31,8 +31,11 @@ export const CITY_THEMES = Object.freeze([
 
 const THEME_IDS = new Set(CITY_THEMES.map((theme) => theme.id));
 
-/** The monument sits on the central avenue between Downtown and Area 2. */
-export const FOUNDER_MONUMENT = Object.freeze({ x: 820, y: 900 });
+/**
+ * The monument stands alone on the wide northern lawn: no district, building,
+ * road or park touches it, so the sky-spire is never hidden by traffic.
+ */
+export const FOUNDER_MONUMENT = Object.freeze({ x: 1200, y: 330 });
 
 export const NAME_MAX = 24;
 export const PLAQUE_MAX = 60;
