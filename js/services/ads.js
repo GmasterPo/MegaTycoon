@@ -1,10 +1,11 @@
 /**
  * Rewarded advertising.
  *
- * Zero dependencies, plain ES module. Inside the native Android shell every
- * placement loads Google's official test rewarded unit, so an APK build shows
- * the real AdMob test ad; in a browser (or when the native call fails) the
- * same placement runs the 5-second debug overlay instead.
+ * Zero dependencies, plain ES module: the game never imports Capacitor. Inside
+ * the native Android shell every placement loads a real AdMob rewarded ad
+ * (`USE_TEST_ADS` picks Google's official test unit), and a reward is only
+ * granted after the SDK reports it. A browser, or a native ad that fails to
+ * load/show, falls back to the 5-second on-screen debug overlay.
  *
  * VIP players never watch an ad: `showRewardedAd` resolves immediately with
  * `skippedViaVip`, which is what the "Instant Claim (VIP)" buttons rely on.
@@ -13,7 +14,7 @@
  * imports state, the UI or `main.js` and stays a leaf module.
  */
 
-/** Stable placement keys. Real AdMob ad unit ids map onto these later. */
+/** Stable placement keys. One ad unit id maps onto each of them. */
 export const AD_PLACEMENTS = Object.freeze({
   /** Double the offline earnings shown in the Welcome Back dialog. */
   OFFLINE_DOUBLE: 'offline_double',
@@ -26,22 +27,52 @@ export const AD_PLACEMENTS = Object.freeze({
 });
 
 /**
- * Google's official Android rewarded test unit: it always serves a labelled
- * test ad and never earns revenue, so a debug build may ship it.
- * @see https://developers.google.com/admob/android/test-ads
+ * Test-mode switch.
+ *
+ * True serves Google's official Android test unit on every placement: the real
+ * AdMob rewarded modal, no revenue and no policy risk. Flip it to false once
+ * the live ids in `LIVE_AD_UNITS` are real, and `AdMob.initialize` stops
+ * marking the build as a test client.
  */
+export const USE_TEST_ADS = true;
+
+/** Google's official Android rewarded test unit. */
 const TEST_REWARDED_AD_UNIT = 'ca-app-pub-3940256099942544/5224354917';
 
 /**
- * Ad unit ids per placement. Native Android loads the Google test unit; every
- * placement resolves to '' in a browser, which keeps the debug overlay running.
+ * Live rewarded unit ids, one per placement. Placeholders until the units are
+ * created in the AdMob console; replace each one and set `USE_TEST_ADS` false.
+ */
+const LIVE_AD_UNITS = Object.freeze({
+  [AD_PLACEMENTS.OFFLINE_DOUBLE]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
+  [AD_PLACEMENTS.TEMP_INCOME_BOOST]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
+  [AD_PLACEMENTS.FREE_CASH_CRATE]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
+  [AD_PLACEMENTS.FREE_GEMS]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
+});
+
+/**
+ * Ad unit ids per placement: the test unit while `USE_TEST_ADS` is on, else the
+ * matching live id. A browser still resolves no unit, which keeps the overlay.
  */
 const AD_UNITS = Object.freeze({
-  [AD_PLACEMENTS.OFFLINE_DOUBLE]: TEST_REWARDED_AD_UNIT,
-  [AD_PLACEMENTS.TEMP_INCOME_BOOST]: TEST_REWARDED_AD_UNIT,
-  [AD_PLACEMENTS.FREE_CASH_CRATE]: TEST_REWARDED_AD_UNIT,
-  [AD_PLACEMENTS.FREE_GEMS]: TEST_REWARDED_AD_UNIT,
+  [AD_PLACEMENTS.OFFLINE_DOUBLE]: USE_TEST_ADS ? TEST_REWARDED_AD_UNIT : LIVE_AD_UNITS[AD_PLACEMENTS.OFFLINE_DOUBLE],
+  [AD_PLACEMENTS.TEMP_INCOME_BOOST]: USE_TEST_ADS ? TEST_REWARDED_AD_UNIT : LIVE_AD_UNITS[AD_PLACEMENTS.TEMP_INCOME_BOOST],
+  [AD_PLACEMENTS.FREE_CASH_CRATE]: USE_TEST_ADS ? TEST_REWARDED_AD_UNIT : LIVE_AD_UNITS[AD_PLACEMENTS.FREE_CASH_CRATE],
+  [AD_PLACEMENTS.FREE_GEMS]: USE_TEST_ADS ? TEST_REWARDED_AD_UNIT : LIVE_AD_UNITS[AD_PLACEMENTS.FREE_GEMS],
 });
+
+/** `RewardAdPluginEvents` values, copied so `js/` needs no Capacitor import. */
+const REWARD_EVENTS = Object.freeze({
+  REWARDED: 'onRewardedVideoAdReward',
+  DISMISSED: 'onRewardedVideoAdDismissed',
+  FAILED_TO_SHOW: 'onRewardedVideoAdFailedToShow',
+});
+
+/** How long a native impression may stay unresolved before it is abandoned. */
+const NATIVE_EVENT_TIMEOUT_MS = 60_000;
+
+/** Grace period for a reward event queued right behind the dismissed event. */
+const DISMISS_GRACE_MS = 150;
 
 /** Short, human labels for the mock dialog. */
 const PLACEMENT_LABELS = Object.freeze({
@@ -71,21 +102,9 @@ function isNativeAndroid() {
   }
 }
 
-/** The rewarded unit for a placement: the test unit natively, '' on the web. */
+/** The rewarded unit for a placement: a real id natively, '' on the web. */
 function adUnitFor(placement) {
   return isNativeAndroid() ? AD_UNITS[placement] ?? '' : '';
-}
-
-/**
- * Start the ads SDK once, in test mode. Deliberately not awaited by boot: a
- * slow SDK must never delay the first frame, and Mock Mode has none to start.
- */
-function initializeAdMob(plugin) {
-  initPromise = Promise.resolve()
-    .then(() => plugin.initialize?.({ initializeForTesting: true }))
-    .then(() => console.info('[ads] AdMob initialized in test mode'))
-    .catch((error) => console.warn('[ads] AdMob initialize failed:', error?.message ?? error));
-  return initPromise;
 }
 
 let vipCheck = () => false;
@@ -103,6 +122,18 @@ function isVipActive() {
 }
 
 /**
+ * Start the ads SDK once. Deliberately not awaited by boot: a slow SDK must
+ * never delay the first frame, and Mock Mode has none to start.
+ */
+function initializeAdMob(plugin) {
+  initPromise = Promise.resolve()
+    .then(() => plugin.initialize?.({ initializeForTesting: USE_TEST_ADS }))
+    .then(() => console.info(`[ads] AdMob initialized (test mode: ${USE_TEST_ADS})`))
+    .catch((error) => console.warn('[ads] AdMob initialize failed:', error?.message ?? error));
+  return initPromise;
+}
+
+/**
  * Prepare rewarded ads. `isVip` returns the player's active VIP status; it is
  * read lazily on every ad so a purchase is picked up without a relaunch.
  */
@@ -110,7 +141,7 @@ export function initAds({ isVip } = {}) {
   if (typeof isVip === 'function') vipCheck = isVip;
   const plugin = nativePlugin();
   advertisedMode = plugin ? 'native' : 'mock';
-  // AdMob must be initialized before the first request; it is a no-op on web.
+  // AdMob must be initialized before the first request; a no-op on the web.
   if (plugin) initializeAdMob(plugin);
   console.info(`[ads] rewarded ads ready in ${advertisedMode} mode`);
   return { mode: advertisedMode };
@@ -127,10 +158,79 @@ export function isRewardedAdReady(placement = AD_PLACEMENTS.OFFLINE_DOUBLE) {
 }
 
 /**
+ * Prepare and show one native rewarded ad, resolving only once the SDK reports
+ * the reward (`Rewarded`), an early dismissal, or a show failure.
+ */
+async function showNativeRewardedAd(plugin, adId) {
+  if (initPromise) await initPromise;
+
+  const handles = [];
+  let settled = false;
+  let finish;
+  const impression = new Promise((resolve) => { finish = resolve; });
+  const settle = (result) => {
+    if (settled) return;
+    settled = true;
+    finish(result);
+  };
+  const listen = async (event, handler) => {
+    try {
+      const handle = await plugin.addListener?.(event, handler);
+      if (handle) handles.push(handle);
+    } catch {
+      // An older plugin without events: the show() value is still checked.
+    }
+  };
+  const release = () => {
+    for (const handle of handles) {
+      try {
+        Promise.resolve(handle?.remove?.()).catch(() => {});
+      } catch {
+        /* listener cleanup is best-effort */
+      }
+    }
+    handles.length = 0;
+  };
+
+  // Listen before showing: the reward event can fire the moment the ad ends.
+  await listen(REWARD_EVENTS.REWARDED, (reward) => settle({ rewarded: true, reward, native: true }));
+  await listen(REWARD_EVENTS.FAILED_TO_SHOW, (error) => settle({ rewarded: false, reason: 'failed-to-show', error }));
+  await listen(REWARD_EVENTS.DISMISSED, () => {
+    // A reward event can land right behind the dismissed one: give it a moment
+    // before calling this an early close.
+    setTimeout(() => settle({ rewarded: false, cancelled: true }), DISMISS_GRACE_MS);
+  });
+
+  try {
+    await plugin.prepareRewardVideoAd?.({ adId });
+    const shown = await plugin.showRewardVideoAd?.();
+    // The event is authoritative; the resolved item is a safety net for plugin
+    // versions that resolve before emitting RewardAdPluginEvents.Rewarded.
+    if (shown && (shown.amount !== undefined || shown.type !== undefined)) {
+      settle({ rewarded: true, reward: shown, native: true });
+    }
+  } catch (error) {
+    settle({ rewarded: false, reason: 'failed', error });
+  }
+
+  // Never hang on a device that emits no event at all.
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ rewarded: false, reason: 'event-timeout' }), NATIVE_EVENT_TIMEOUT_MS);
+  });
+  const result = await Promise.race([impression, timeout]);
+  if (timer !== null) clearTimeout(timer);
+  settled = true;
+  release();
+  return result;
+}
+
+/**
  * Show the rewarded ad for `placement` and resolve its outcome:
  * `{ rewarded: true, skippedViaVip: true }` for VIP, `{ rewarded: true,
- * native: true }` for AdMob, `{ rewarded: true, mock: true }` for the debug
- * test ad, or `{ rewarded: false }` when the player cancels.
+ * native: true }` for a completed AdMob impression, `{ rewarded: true,
+ * mock: true }` for the debug overlay, or `{ rewarded: false }` when the
+ * player cancels or the ad cannot be shown.
  */
 export async function showRewardedAd(placement = AD_PLACEMENTS.OFFLINE_DOUBLE) {
   if (!(placement in AD_UNITS)) {
@@ -145,12 +245,11 @@ export async function showRewardedAd(placement = AD_PLACEMENTS.OFFLINE_DOUBLE) {
   const adId = adUnitFor(placement);
   if (plugin && adId) {
     try {
-      // Wait for startup initialization; it is already resolved by the time a
-      // player taps an ad, but the first request must never outrun the SDK.
-      if (initPromise) await initPromise;
-      await plugin.prepareRewardVideoAd?.({ adId });
-      await plugin.showRewardVideoAd?.();
-      return { rewarded: true, native: true, placement };
+      const result = await showNativeRewardedAd(plugin, adId);
+      if (result?.rewarded) return { ...result, placement };
+      // The player closed the ad before earning it: never hand out the reward.
+      if (result?.cancelled) return { rewarded: false, cancelled: true, placement };
+      console.warn('[ads] native rewarded ad did not complete, using the test ad:', result?.reason ?? 'unknown');
     } catch (error) {
       // A missing unit, no fill or a plugin failure must never block the
       // reward in the debug build: fall back to the test ad instead.
