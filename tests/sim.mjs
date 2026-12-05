@@ -626,6 +626,8 @@ check('save: corrupt or empty data is repaired, not fatal', () => {
   assert(repaired.districts.area1.unlocked, 'area1 available');
   assert(balanceOf(repaired, 'cash') === 0, 'invalid balance repaired');
   assert(Array.isArray(repaired.workerOrder), 'worker order array');
+  const claimed = normalizeState({ redeemedCodes: [' admin1 ', 'ADMIN1', '', '  beta2 '] });
+  assert(claimed.redeemedCodes.length === 2 && claimed.redeemedCodes[0] === 'ADMIN1' && claimed.redeemedCodes[1] === 'BETA2', 'promo claims normalized and deduplicated');
 });
 
 check('save: export and import keep the empire intact', () => {
@@ -897,6 +899,11 @@ check('ui: settings disables unsupported alerts, copies IDs and collapses help',
   const guest = UI.settingsScreen(state);
   assert(guest.includes('>Unavailable</button>'), 'unsupported alerts label');
   assert(guest.includes('is-unavailable') && /data-action="requestNotifications"[^>]*disabled/.test(guest), 'unsupported alerts disabled');
+  assert(guest.includes('id="code-status"') && guest.includes('Enter a code to apply it.'), 'neutral code status');
+  assert(Net.normalizePromoCode(' admin1 ') === 'ADMIN1', 'promo codes normalize');
+  const rejected = UI.settingsScreen(state, { isAnonymous: true, userId: null }, { kind: 'bad', text: 'This code has expired' }, true);
+  assert(rejected.includes('class="code-status bad"') && rejected.includes('This code has expired'), 'inline code error');
+  assert(/data-action="redeemCode"[^>]*disabled/.test(rejected) && rejected.includes('>Checking…</button>'), 'redeem disabled in flight');
   assert(guest.includes('<details class="card howto-card" open>'), 'help expanded by default');
   assert(guest.includes('<summary class="card-head">') && guest.includes('collapse-chevron'), 'help header is tappable');
   assert(guest.includes('Link Google Account'), 'guest can link Google');
@@ -915,6 +922,52 @@ check('ui: settings disables unsupported alerts, copies IDs and collapses help',
   assert(reset.includes('Are you sure? This will erase your current save data.'), 'reset warning');
   assert(reset.includes('>Cancel<') && reset.includes('>Confirm Reset<'), 'cancel and confirm');
   assert(reset.includes('class="btn danger" data-action="confirmReset"'), 'red confirm button');
+});
+
+await checkAsync('codes: the promo RPC normalizes, authenticates and returns the reward payload', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    calls.push({ path, options });
+    if (path.includes('/auth/v1/signup')) {
+      return reply({
+        access_token: 'header.payload.signature',
+        refresh_token: 'refresh-token',
+        expires_in: 3600,
+        user: { id: 'promo-player' },
+      });
+    }
+    if (path.endsWith('/rest/v1/rpc/redeem_promo_code')) {
+      const sent = JSON.parse(options.body ?? '{}');
+      if (sent.input_code === 'EXPIRED') return reply({ ok: false, error: 'This code has expired' });
+      return reply({ ok: true, rewards: { gems: 75 }, description: 'Reticulating splines...' });
+    }
+    return reply({ message: 'unexpected request' }, 404);
+  };
+  try {
+    const state = freshGame();
+    state.redeemedCodes = ['ADMIN1'];
+    const duplicate = await Net.redeemPromoCode(' admin1 ', state);
+    assert(duplicate.reason === 'already-redeemed', 'claimed code is rejected locally');
+    assert(calls.length === 0, 'local claim check makes no network call');
+
+    const result = await Net.redeemPromoCode(' promo1 ', state);
+    assert(result.ok && result.code === 'PROMO1' && result.rewards.gems === 75, 'RPC payload returned');
+    assert(result.description === 'Reticulating splines...', 'RPC description returned');
+    assert(calls[0].path.includes('/auth/v1/signup'), 'anonymous auth precedes the RPC');
+    const rpc = calls.find((call) => call.path.endsWith('/rest/v1/rpc/redeem_promo_code'));
+    assert(rpc && rpc.options.method === 'POST', 'promo RPC is a POST');
+    assert(JSON.parse(rpc.options.body).input_code === 'PROMO1', 'RPC input_code is normalized');
+    assert(String(rpc.options.headers.Authorization).startsWith('Bearer '), 'RPC carries the player JWT');
+
+    const expired = await Net.redeemPromoCode('EXPIRED', state);
+    assert(expired.online && !expired.ok && expired.error === 'This code has expired', 'specific RPC error is preserved');
+  } finally {
+    globalThis.fetch = originalFetch;
+    Net.signOutAccount();
+  }
 });
 
 check('ui: store balances compact, tabs stay balanced and insurance opens the desk', () => {
@@ -2810,6 +2863,18 @@ check('ads: the 2× income boost doubles income, caps at 2× and extends on a se
   assert(Math.round(Reward.activeRewardedBoost(state, T0).remainingMs / 60_000) === 60, 'extended to 60 minutes');
   assert(Reward.rewardedIncomeMultiplier(state, T0 + 61 * 60_000) === 1, 'boost expires');
   state.rewardedBoost = null;
+});
+
+check('promo rewards: a payload multiplier and duration activate and extend the boost', () => {
+  const state = freshGame();
+  const first = Reward.grantTimedIncomeBoost(state, 60, 3, T0);
+  assert(first.ok && first.multiplier === 3, 'custom promo multiplier granted');
+  assert(Reward.rewardedIncomeMultiplier(state, T0) === 3, 'promo boost affects income');
+  assert(Math.round(Reward.activeRewardedBoost(state, T0).remainingMs / 1000) === 60, '60 second boost');
+  const extended = Reward.grantTimedIncomeBoost(state, 30, 2, T0);
+  assert(extended.extended && extended.multiplier === 3, 'duration extends and keeps the stronger multiplier');
+  assert(Math.round(Reward.activeRewardedBoost(state, T0).remainingMs / 1000) === 90, 'duration accumulates');
+  assert(Reward.rewardedIncomeMultiplier(state, T0 + 91_000) === 1, 'promo boost expires');
 });
 
 check('ads: five rewarded ads a day, blocked on the sixth, fresh the next day', () => {

@@ -87,6 +87,32 @@ export function normalizeRewardedBoost(raw, now = Date.now()) {
 }
 
 /**
+ * Grant a code-defined timed income boost. An active boost is extended by the
+ * granted seconds, and the stronger of the two multipliers is kept.
+ */
+export function grantTimedIncomeBoost(state, seconds, multiplier = 2, now = Date.now()) {
+  if (!state) return { ok: false, reason: 'no-state' };
+  const durationMs = Math.max(0, Number(seconds) || 0) * 1000;
+  if (!durationMs) return { ok: false, reason: 'no-duration' };
+  const active = activeRewardedBoost(state, now);
+  const factor = Math.max(1, Math.min(Number(multiplier) || 2, 10));
+  const expiresAt = (active?.expiresAt ?? now) + durationMs;
+  state.rewardedBoost = {
+    multiplier: Math.max(active?.multiplier ?? 1, factor),
+    startedAt: now,
+    expiresAt,
+  };
+  return {
+    ok: true,
+    multiplier: state.rewardedBoost.multiplier,
+    durationMs,
+    expiresAt,
+    remainingMs: expiresAt - now,
+    extended: Boolean(active),
+  };
+}
+
+/**
  * Grant the temporary 2× income boost. An active boost is extended by the
  * configured duration instead of being replaced, so a second ad adds time.
  */

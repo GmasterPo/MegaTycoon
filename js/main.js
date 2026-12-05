@@ -151,8 +151,8 @@ function explain(result, fallbackCurrency) {
   return base;
 }
 
-function toast(message, tone = '') {
-  if (!game.state?.settings.notifications) return;
+function toast(message, tone = '', force = false) {
+  if (!force && !game.state?.settings.notifications) return;
   const host = $('toasts');
   if (!host) return;
   const node = document.createElement('div');
@@ -290,41 +290,115 @@ function adoptSave(save, message, revision) {
  *
  * The APK has no backend, so prepare-web gives it its own beta code table
  * (`js/net/nativeCodes.js`, never part of the web package). The browser fails
- * the native check and keeps the server-only codes. Resolves true when a code
- * was accepted.
+ * the native check and keeps the server-only codes. Returns the credited
+ * message when a code was accepted, or null.
  */
 async function redeemOnDevice(code) {
-  if (!isNativePlatform()) return false;
+  if (!isNativePlatform()) return null;
   let table = null;
   try {
     table = await import('./net/nativeCodes.js');
   } catch {
     table = null;
   }
-  if (typeof table?.redeemBetaCode !== 'function') return false;
+  if (typeof table?.redeemBetaCode !== 'function') return null;
   let result = null;
   try {
     result = await table.redeemBetaCode(code, game.state);
   } catch {
     result = null;
   }
-  if (!result?.ok) return false;
+  if (!result?.ok) return null;
 
-  const input = $('code-input');
-  if (input) input.value = '';
   const credited = Object.entries(result.applied ?? {});
   if (credited.length === 0) {
-    toast('Code accepted — wallets are already at the granted balance', 'good');
-    return true;
+    return { ok: true, text: 'Code accepted — wallets are already at the granted balance' };
   }
-  safeSave();
   const granted = credited
     .map(([currency, amount]) => `+${formatNumber(amount)} ${CURRENCIES[currency]?.name ?? currency}`)
     .join(' · ');
-  toast(`Code accepted · ${granted}`, 'gold');
+  return { ok: true, text: `Code accepted · ${granted}` };
+}
+
+/** The currencies a promo reward payload names, in the game's own keys. */
+function promoCurrencyEntries(rewards) {
+  if (!rewards || typeof rewards !== 'object') return [];
+  const entries = [];
+  for (const [key, rawAmount] of Object.entries(rewards)) {
+    if (key === 'boost_seconds' || key === 'boost_multiplier') continue;
+    const currency = key === 'sovereign' ? 'credits' : key;
+    const def = CURRENCIES[currency];
+    const amount = Math.floor(Number(rawAmount));
+    if (!def || !Number.isFinite(amount) || amount <= 0) continue;
+    entries.push({ currency, amount, def });
+  }
+  return entries;
+}
+
+/** Human summary of every supported promo reward. */
+function promoRewardText(rewards) {
+  const labels = promoCurrencyEntries(rewards)
+    .map(({ amount, def }) => `+${formatNumber(amount)} ${def.name}`);
+  const seconds = Math.floor(Number(rewards?.boost_seconds));
+  if (Number.isFinite(seconds) && seconds > 0) {
+    const duration = seconds >= 120 ? `${Math.round(seconds / 60)} min` : `${seconds}s`;
+    const multiplier = Math.max(1, Math.min(Number(rewards.boost_multiplier) || 2, 10));
+    labels.push(`+${duration} ${multiplier}× income boost`);
+  }
+  return labels.join(' · ');
+}
+
+/** Apply one RPC rewards object to the in-memory save. */
+function applyPromoRewards(rewards) {
+  if (!game.state) return;
+  for (const { currency, amount } of promoCurrencyEntries(rewards)) {
+    addMoney(game.state, currency, amount);
+  }
+  const seconds = Math.floor(Number(rewards?.boost_seconds));
+  if (Number.isFinite(seconds) && seconds > 0) {
+    Reward.grantTimedIncomeBoost(game.state, seconds, rewards?.boost_multiplier);
+  }
+}
+
+/** Record the code, save immediately and show the reward summary. */
+function finishPromoRedemption(code, text) {
+  if (game.state) {
+    const codes = Array.isArray(game.state.redeemedCodes) ? game.state.redeemedCodes : [];
+    if (!codes.includes(code)) game.state.redeemedCodes = [...codes, code].slice(-200);
+    safeSave();
+    flushCloudSave().catch(() => {});
+  }
+  game.codeDraft = '';
+  game.codeStatus = { kind: 'good', text };
+  toast(text, 'good', true);
   sound('gold');
   refresh(true);
-  return true;
+}
+
+/** Existing server and on-device code tables, for an offline fallback. */
+async function redeemWithExistingTables(code) {
+  if (game.serverOnline) {
+    let result = null;
+    try {
+      result = await Net.redeemCode(code, game.state, game.revision);
+    } catch {
+      result = null;
+    }
+    if (result?.conflict) {
+      restoreFromServer(result);
+      return { ok: false, text: 'Save changed — try the code again' };
+    }
+    if (result?.online && result.ok && result.save) {
+      adoptSave(result.save, null, result.revision);
+      return { ok: true, text: 'Code accepted · local code table' };
+    }
+    if (result?.online && result.reason === 'rate-limited') {
+      return { ok: false, text: 'Too many codes — try again in a minute' };
+    }
+    if (result && !result.online) game.serverOnline = false;
+  }
+  const device = await redeemOnDevice(code);
+  return device?.ok ? device : { ok: false, text: '' };
 }
 
 /** A rejected save is replaced by the server's last trusted one. */
@@ -574,7 +648,7 @@ function refresh(force = false) {
       if (!force && codeInput && (codeInput.value || document.activeElement === codeInput)) break;
       const howto = $('settings-body')?.querySelector('.howto-card');
       const howtoOpen = howto ? howto.open : null;
-      setHTML($('settings-body'), UI.settingsScreen(state));
+      setHTML($('settings-body'), UI.settingsScreen(state, accountStatus(), game.codeStatus, Boolean(game.codeBusy), game.codeDraft ?? ''));
       if (howtoOpen !== null) {
         const nextHowto = $('settings-body')?.querySelector('.howto-card');
         if (nextHowto) nextHowto.open = howtoOpen;
@@ -1804,47 +1878,73 @@ const actions = {
     }
   },
   async redeemCode() {
+    if (game.codeBusy) return;
     const input = $('code-input');
-    const code = input?.value?.trim();
-    if (!code) return;
-    if (!game.serverOnline) {
-      if (await redeemOnDevice(code)) return;
-      toast('Codes need a connection', 'bad');
+    const code = Net.normalizePromoCode(input?.value);
+    if (!code) {
+      game.codeDraft = '';
+      game.codeStatus = { kind: 'info', text: 'Enter a code first' };
+      refresh(true);
       return;
     }
-    let result;
+    game.codeDraft = code;
+    const redeemed = (Array.isArray(game.state?.redeemedCodes) ? game.state.redeemedCodes : [])
+      .map(Net.normalizePromoCode);
+    if (redeemed.includes(code)) {
+      game.codeStatus = { kind: 'info', text: 'Code already redeemed' };
+      refresh(true);
+      return;
+    }
+
+    game.codeBusy = true;
+    game.codeStatus = { kind: 'info', text: 'Checking code…' };
+    refresh(true);
+
+    let result = null;
     try {
-      result = await Net.redeemCode(code, game.state, game.revision);
+      result = await Net.redeemPromoCode(code, game.state);
     } catch {
-      result = { online: false };
+      result = { online: false, ok: false };
     }
-    if (!result.online) {
-      game.serverOnline = false;
-      if (await redeemOnDevice(code)) return;
-      toast('Codes need a connection', 'bad');
+
+    if (result?.ok) {
+      applyPromoRewards(result.rewards);
+      if (input) input.value = '';
+      const description = String(result.description ?? '').trim();
+      const rewardText = promoRewardText(result.rewards);
+      const text = `${description ? `${description} ` : ''}${rewardText}`.trim() || 'Code accepted';
+      game.codeBusy = false;
+      finishPromoRedemption(code, text);
       return;
     }
-    if (result.conflict) {
-      restoreFromServer(result);
-      return;
-    }
-    if (!result.ok) {
-      if (result.reason === 'unknown-code' && (await redeemOnDevice(code))) return;
-      toast(result.reason === 'rate-limited' ? 'Too many codes — try again in a minute' : 'Code not recognized', 'bad');
+
+    if (result?.online) {
+      const error = String(result.error ?? 'Code not redeemed');
+      game.codeBusy = false;
+      game.codeStatus = {
+        kind: /already redeemed/i.test(error) ? 'info' : 'bad',
+        text: error,
+      };
+      refresh(true);
       input?.focus();
       return;
     }
-    if (!result.save) {
-      // A host that answers without a save (the Android asset server) has no
-      // code authority; the on-device table is the only one left.
-      if (await redeemOnDevice(code)) return;
-      toast('Code not recognized', 'bad');
-      input?.focus();
+
+    // Supabase did not answer (offline or a network error): the existing
+    // server and on-device tables remain the fallback authority.
+    const local = await redeemWithExistingTables(code);
+    game.codeBusy = false;
+    if (local.ok) {
+      if (input) input.value = '';
+      finishPromoRedemption(code, local.text || 'Code accepted');
       return;
     }
-    if (input) input.value = '';
-    adoptSave(result.save, 'Code accepted', result.revision);
-    sound('gold');
+    game.codeStatus = {
+      kind: 'bad',
+      text: local.text || 'Connect to internet to redeem promo codes',
+    };
+    refresh(true);
+    input?.focus();
   },
   toggleNotifications() {
     game.state.settings.notifications = !game.state.settings.notifications;

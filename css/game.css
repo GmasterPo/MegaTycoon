@@ -4106,6 +4106,11 @@ button.block-head {
 }
 .code-input::placeholder { color: var(--muted); }
 .code-input:focus { outline: none; border-color: var(--gold); }
+.code-status { min-height: 18px; margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+.code-status.good { color: var(--good, #62c98a); }
+.code-status.bad { color: var(--bad, #f2685f); }
+.code-status.info { color: var(--gold); }
+
 
 /* --------------------------------------------- lifetime VIP perk controls */
 .field { display: grid; gap: 4px; margin: 10px 0; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }

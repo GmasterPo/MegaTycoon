@@ -1688,7 +1688,7 @@ export function modalVp(state, businessId) {
 
 /* -------------------------------------------------------------- settings */
 
-export function settingsScreen(state, account = accountStatus()) {
+export function settingsScreen(state, account = accountStatus(), codeFeedback = null, codeBusy = false, codeDraft = '') {
   // The standard cap follows the `economy` row, so it may be hours, not minutes.
   const standardCapLabel = GAME.offlineCapMs >= 3_600_000
     ? `${Math.round(GAME.offlineCapMs / 3_600_000)}h`
@@ -1711,10 +1711,10 @@ export function settingsScreen(state, account = accountStatus()) {
     <div class="card">
       <div class="card-head"><h3>Codes</h3><span class="muted">Typed input</span></div>
       <div class="code-entry">
-        <input id="code-input" class="code-input" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="32" placeholder="Enter code" aria-label="Code">
-        <button type="button" class="btn primary" data-action="redeemCode">Redeem</button>
+        <input id="code-input" class="code-input" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="64" placeholder="Enter code" aria-label="Code" value="${esc(codeDraft)}">
+        <button type="button" class="btn primary" data-action="redeemCode" ${codeBusy ? 'disabled' : ''}>${codeBusy ? 'Checking…' : 'Redeem'}</button>
       </div>
-      <p class="muted small">Enter a code to apply it.</p>
+      <p id="code-status" class="code-status ${['good', 'bad', 'info'].includes(codeFeedback?.kind) ? codeFeedback.kind : ''}" role="status" aria-live="polite">${esc(codeFeedback?.text ?? 'Enter a code to apply it.')}</p>
     </div>
 
     <div class="card">

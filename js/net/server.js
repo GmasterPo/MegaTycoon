@@ -89,6 +89,107 @@ export async function pushSave(save, revision) {
   return { online: true, ok: true, revision: Number(result.body?.revision) || 0 };
 }
 
+export function normalizePromoCode(code) {
+  return String(code ?? '').trim().toUpperCase();
+}
+
+/**
+ * Redeem a promo code through the server-side `redeem_promo_code` RPC.
+ *
+ * The local save is checked before any network work, and a definitive answer
+ * from the RPC (`{ok:false,error}`) is returned as-is. A missing session or
+ * a network/service failure returns `online:false` so the caller can fall back
+ * to the existing server or on-device code table.
+ */
+export async function redeemPromoCode(code, state = null) {
+  const normalizedCode = normalizePromoCode(code);
+  if (!normalizedCode) {
+    return { online: false, ok: false, reason: 'empty-code', error: 'Enter a promo code' };
+  }
+  const redeemed = Array.isArray(state?.redeemedCodes)
+    ? state.redeemedCodes.map(normalizePromoCode)
+    : [];
+  if (redeemed.includes(normalizedCode)) {
+    return { online: true, ok: false, reason: 'already-redeemed', error: 'Code already redeemed' };
+  }
+
+  if (reportsOffline()) console.info('Cloud: the platform reports offline, trying the promo RPC anyway');
+  const { response, body, error, auth } = await restCall(
+    'redeem_promo_code',
+    `${REST_URL}/rpc/redeem_promo_code`,
+    {
+      method: 'POST',
+      body: () => ({ input_code: normalizedCode }),
+    },
+  );
+
+  if (auth || error) {
+    return {
+      online: false,
+      ok: false,
+      code: normalizedCode,
+      reason: reasonOf(error),
+    };
+  }
+
+  const payload = Array.isArray(body) ? body[0] : body;
+  const errorText = typeof payload?.error === 'string'
+    ? payload.error
+    : typeof payload?.error?.message === 'string'
+      ? payload.error.message
+      : typeof payload?.message === 'string'
+        ? payload.message
+        : '';
+  const specificError = errorText.trim();
+
+  // A 5xx/404 is the RPC being unavailable, not a rejected code: fall back.
+  if (!response.ok) {
+    if (response.status === 429) {
+      return { online: true, ok: false, reason: 'rate-limited', error: 'Too many codes — try again in a minute' };
+    }
+    if (response.status >= 500 || response.status === 404 || response.status === 401) {
+      return {
+        online: false,
+        ok: false,
+        code: normalizedCode,
+        reason: specificError || `redeem_promo_code-${response.status}`,
+      };
+    }
+    return {
+      online: true,
+      ok: false,
+      code: normalizedCode,
+      reason: 'rpc-rejected',
+      error: specificError || 'Promo code service unavailable',
+    };
+  }
+
+  if (!payload || typeof payload !== 'object') {
+    return {
+      online: false,
+      ok: false,
+      code: normalizedCode,
+      reason: 'empty-rpc-response',
+    };
+  }
+  if (payload.ok !== true) {
+    return {
+      online: true,
+      ok: false,
+      code: normalizedCode,
+      reason: 'rejected',
+      error: specificError || 'Invalid or inactive code',
+    };
+  }
+  return {
+    online: true,
+    ok: true,
+    code: normalizedCode,
+    rewards: payload.rewards && typeof payload.rewards === 'object' ? payload.rewards : {},
+    description: typeof payload.description === 'string' ? payload.description : '',
+  };
+}
+
 export async function redeemCode(code, save, revision) {
   const result = await request('/api/codes', {
     method: 'POST',

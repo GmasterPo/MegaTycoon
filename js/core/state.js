@@ -101,6 +101,7 @@ export function createInitialState(now = Date.now()) {
     workers: {},
     workerOrder: [],
     fragments: 0,
+    redeemedCodes: [],
     wallets: createWalletSet(),
     vip: createVipState(),
     perks: createPerksState(),
@@ -454,6 +455,11 @@ export function normalizeState(raw = {}) {
     state.currentDistrictId = DISTRICTS.find((district) => state.districts[district.id]?.unlocked)?.id ?? 'area1';
   }
   state.fragments = Math.max(0, Math.floor(numberOr(raw.fragments, 0)));
+  state.redeemedCodes = Array.isArray(raw.redeemedCodes)
+    ? [...new Set(raw.redeemedCodes
+      .map((code) => String(code ?? '').trim().toUpperCase())
+      .filter(Boolean))].slice(-200)
+    : [];
   state.districtFounded = {};
   for (const district of DISTRICTS) {
     const saved = raw.districtFounded?.[district.id];
