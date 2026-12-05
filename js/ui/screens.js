@@ -1694,8 +1694,8 @@ export function modalVipUnlock(kind = 'pass') {
       <span class="vip-price">${esc(lifetime ? VIP.lifetimePrice : VIP.price)}</span>
     </div>
     <ul class="vip-benefits">${VIP.benefits.map((benefit) => `<li>${esc(benefit)}</li>`).join('')}</ul>
-    <p class="notice">This is a storefront preview. Confirming does not contact a payment provider, charge money or grant VIP.</p>
-    <div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Cancel</button><button type="button" class="btn gold" data-action="confirmVipPurchase">Continue</button></div></div>`;
+    <p class="notice">Test build: this purchase runs in Mock Mode, so no store is contacted and nothing is charged. Live billing starts once a RevenueCat key is configured.</p>
+    <div class="modal-actions"><button type="button" class="btn ghost" data-action="closeModal">Cancel</button><button type="button" class="btn gold" data-action="confirmVipPurchase" data-id="${lifetime ? 'lifetime' : 'pass'}">Continue</button></div></div>`;
 }
 
 export function modalBuildingLabel(state, businessId) {

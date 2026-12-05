@@ -1211,7 +1211,8 @@ check('vip: locked by default and the storefront preview cannot grant it', () =>
   assert(vipHtml.includes('data-action="buyVip"'), 'placeholder purchase button exists');
   assert(vipHtml.includes('OPEN TO ALL') && !vipHtml.includes('VIP required'), 'Gem sinks are open to everyone');
   assert(UI.modalVipUnavailable().includes('VIP purchases are currently unavailable. This feature is a storefront preview.'), 'exact unavailable notice');
-  assert(UI.modalVipUnlock().includes('does not contact a payment provider'), 'preview warning');
+  assert(UI.modalVipUnlock().includes('Mock Mode'), 'mock-mode warning');
+  assert(UI.modalVipUnlock('lifetime').includes('data-id="lifetime"'), 'lifetime dialog targets its own product');
   assert(!vipHtml.includes('http://') && !vipHtml.includes('https://'), 'no external payment links');
   assert(stateSnapshot(state) === before, 'rendering never grants VIP');
 });

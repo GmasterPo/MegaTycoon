@@ -33,7 +33,7 @@ import * as Biz from './core/business.js';
 import * as Workers from './core/workers.js';
 import * as Store from './core/store.js';
 import * as Exchange from './core/exchange.js';
-import { billing } from './services/billing.js';
+import { billing, isVipSku, vipSkuForKind } from './services/billing.js';
 import { AD_PLACEMENTS, initAds, showRewardedAd } from './services/ads.js';
 import * as Reward from './core/rewardedAds.js';
 import { applyPromoRewards } from './core/promoCodes.js';
@@ -76,6 +76,7 @@ const game = {
   storeReturn: 'city',
   storePending: null,
   storePurchasing: false,
+  vipPurchasing: false,
   actionLock: {},
   leaseWarnedAt: {},
   cityMap: null,
@@ -1082,9 +1083,53 @@ const actions = {
     }
     openModal(UI.modalVipUnlock('lifetime'));
   },
-  confirmVipPurchase() {
-    openModal(UI.modalVipUnavailable());
-    toast('VIP was not granted — storefront preview only', 'bad');
+  async confirmVipPurchase(el) {
+    if (game.vipPurchasing) {
+      toast('A purchase is already in progress', 'warn');
+      return;
+    }
+    const kind = el?.dataset?.id === 'lifetime' ? 'lifetime' : 'pass';
+    if (Vip.vipEntitlement(game.state).lifetime) {
+      toast('Lifetime founder VIP is already active', 'good');
+      closeModal();
+      return;
+    }
+    const sku = vipSkuForKind(kind);
+    game.vipPurchasing = true;
+    let result;
+    try {
+      result = await billing.purchase(sku);
+    } catch {
+      result = { success: false, sku };
+    } finally {
+      game.vipPurchasing = false;
+    }
+    if (!result?.success) {
+      toast(
+        result?.cancelled ? 'Purchase cancelled — nothing was charged.' : 'Purchase failed — nothing was charged.',
+        result?.cancelled ? '' : 'bad',
+      );
+      refresh(true);
+      return;
+    }
+    // The provider reported a completed purchase: grant the tier it buys.
+    const granted = kind === 'lifetime'
+      ? Vip.grantVipLifetime(game.state, { source: 'billing' })
+      : Vip.grantVipPass(game.state, { source: 'billing' });
+    safeSave();
+    flushCloudSave();
+    closeModal();
+    if (!granted?.ok) {
+      toast(`Purchase completed, but VIP did not change (${granted?.reason ?? 'already active'}).`, 'warn');
+      refresh(true);
+      return;
+    }
+    toast(
+      kind === 'lifetime'
+        ? 'Lifetime Founder unlocked — every founder perk is permanent.'
+        : `Velocity Pass active for ${granted.days} days.`,
+      'gold',
+    );
     refresh(true);
   },
   toggleVipTesting() {
@@ -1204,6 +1249,11 @@ const actions = {
         return;
       }
       const count = Array.isArray(result.activeEntitlements) ? result.activeEntitlements.length : 0;
+      // A restored VIP tier lives in the save, so persist the grant at once.
+      if (Array.isArray(result.granted) && result.granted.length > 0) {
+        safeSave();
+        flushCloudSave();
+      }
       toast(
         count ? `${count} purchase${count === 1 ? '' : 's'} restored.` : 'No purchases to restore on this device.',
         count ? 'good' : '',
@@ -2377,7 +2427,11 @@ function billingUserId() {
 
 async function initBilling() {
   try {
-    const result = await billing.init({ userId: billingUserId(), onPurchaseSuccess: handlePurchaseSuccess });
+    const result = await billing.init({
+      userId: billingUserId(),
+      onPurchaseSuccess: handlePurchaseSuccess,
+      getState: () => game.state,
+    });
     if (result?.mode === 'mock') console.info('Billing: Mock Mode — purchases are simulated and never charge.');
   } catch (error) {
     console.warn('Billing: init failed, the storefront stays in Mock Mode', error);
@@ -2388,6 +2442,9 @@ async function initBilling() {
 function handlePurchaseSuccess({ sku, transactionId } = {}) {
   game.storePending = null;
   game.storePurchasing = false;
+  // VIP tiers are granted by the flow that buys them (`confirmVipPurchase`) or
+  // by `restorePurchases`, never as store currency.
+  if (isVipSku(sku)) return;
   if (!Store.BETA_GRANT_STORE_PURCHASES) {
     const refused = Store.completeStorePurchase(game.state, sku);
     safeSave();
