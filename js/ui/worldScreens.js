@@ -212,7 +212,7 @@ export function worldScreen(state, now = Date.now(), options = {}) {
         ${tag(`${info.unlockedCount}/25 CITIES`, '')}
       </div>
       <div class="world-hero-actions">
-        <button type="button" class="btn tiny ghost" data-action="openIncidentDesk" data-id="${deskCityId}">🛡 Global incidents · ${attention.needsAttention}</button>
+        <button type="button" class="btn tiny ghost" data-action="openIncidentDesk" data-id="${deskCityId}" aria-label="Global incident desk · ${attention.needsAttention} needing attention">🛡 Global incident desk · <span class="world-desk-badge">${attention.needsAttention}</span></button>
         ${sirens.active ? tag(`🛰 SIRENS ${fmtDuration(sirens.remainingMs)}`, 'good') : ''}
       </div>
     </div>
@@ -238,7 +238,7 @@ export function worldScreen(state, now = Date.now(), options = {}) {
     <div class="prestige-action">
       <span class="prestige-multiplier">×${info.multiplier.toFixed(2)}</span>
       <small>current multiplier</small>
-      <button type="button" class="btn gold" data-action="openPrestige" ${info.maxed || !info.eligible ? 'disabled' : ''}>${info.maxed ? 'Maxed' : info.eligible ? 'Prestige' : 'Locked'}</button>
+      <button type="button" class="btn gold" data-action="openPrestige" aria-haspopup="dialog" ${info.maxed || !info.eligible ? 'disabled' : ''}>${info.maxed ? 'Maxed' : info.eligible ? 'Prestige' : 'Locked'}</button>
     </div>
   </section>
 
@@ -625,8 +625,8 @@ export function modalPrestige(state) {
   const current = cityById(state.world?.activeCityId);
   return `<div class="modal-card prestige-modal">
     <div class="modal-head"><h2>Confirm Prestige Reset</h2>${tag(info.maxed ? 'MAXED' : `PRESTIGE ${info.level} → ${info.nextLevel}`, 'gold')}</div>
-    <p class="notice strong">This cannot be undone. Prestige resets every unlocked city, not only ${esc(current?.name ?? 'the city you are in')}.</p>
-    <p class="notice">City unlocks, prestige level, bunker progress, shop upgrades, Gems and settings are kept.</p>
+    <p class="notice strong">Reset empire progress for permanent ×${info.nextMultiplier.toFixed(2)} income multiplier?</p>
+    <p class="notice">This cannot be undone. Prestige resets every unlocked city, not only ${esc(current?.name ?? 'the city you are in')}. City unlocks, prestige level, bunker progress, shop upgrades, Gems and settings are kept.</p>
     <div class="prestige-compare">
       <div><small>Current multiplier</small><strong>×${info.multiplier.toFixed(2)}</strong></div>
       <div><small>New multiplier</small><strong>×${info.nextMultiplier.toFixed(2)}</strong></div>
@@ -641,7 +641,7 @@ export function modalPrestige(state) {
     ${info.eligible ? '' : `<p class="notice">Earn ${formatNumber(info.remaining)} more in ${esc(current?.name ?? 'this city')} or any city to unlock this prestige.</p>`}
     <div class="modal-actions">
       <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
-      <button type="button" class="btn gold" data-action="confirmPrestige" ${info.eligible ? '' : 'disabled'}>${info.maxed ? 'Maxed' : `Confirm Prestige → ${info.nextLevel}`}</button>
+      <button type="button" class="btn gold" data-action="confirmPrestige" ${info.eligible ? '' : 'disabled'}>${info.maxed ? 'Maxed' : 'Confirm Prestige'}</button>
     </div>
   </div>`;
 }

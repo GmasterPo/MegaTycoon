@@ -70,6 +70,8 @@ const game = {
   interior: null,
   bunkerId: null,
   worldFilter: 'all',
+  businessFilter: 'all',
+  businessCollapsed: {},
   manageCityId: null,
   // Authoritative save: the server owns the accepted state and revision.
   revision: 0,
@@ -495,7 +497,7 @@ function refresh(force = false) {
     }
     case 'businesses':
       setHTML($('businesses-sub'), `${Object.values(state.businesses).filter((business) => business.unlocked).length} open · ${DISTRICTS.filter((district) => state.districts[district.id]?.unlocked).length}/7 districts`);
-      setHTML($('businesses-body'), UI.businessesScreen(state));
+      setHTML($('businesses-body'), UI.businessesScreen(state, { filter: game.businessFilter, collapsed: game.businessCollapsed }));
       break;
     case 'business': {
       if (!game.businessId) break;
@@ -1074,6 +1076,31 @@ const actions = {
   focusDistrict(el) {
     focusDistrict(el.dataset.id);
   },
+  setBusinessFilter(el) {
+    game.businessFilter = el.dataset.filter === 'attention' ? 'attention' : 'all';
+    const body = $('businesses-body');
+    if (body) body.scrollTop = 0;
+    refresh(true);
+  },
+  toggleBusinessDistrict(el) {
+    const id = el.dataset.id;
+    if (!id) return;
+    game.businessCollapsed[id] = !game.businessCollapsed[id];
+    refresh(true);
+  },
+  jumpBusinessDistrict(el) {
+    const id = el.dataset.id;
+    if (!game.state?.districts?.[id]?.unlocked) return;
+    const scroll = () => document.getElementById(`business-district-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (game.businessFilter === 'attention' || game.businessCollapsed[id]) {
+      game.businessFilter = 'all';
+      game.businessCollapsed[id] = false;
+      refresh(true);
+      requestAnimationFrame(scroll);
+      return;
+    }
+    scroll();
+  },
   selectBusiness(el) {
     game.selection = { type: 'business', id: el.dataset.id };
     game.panelOpen = true;
@@ -1134,6 +1161,7 @@ const actions = {
     refresh(true);
   },
   levelBusiness(el) {
+    if (!brieflyLock(`level:${el.dataset.id}`, 300)) return;
     const result = Biz.upgradeBusinessLevel(game.state, el.dataset.id);
     if (!result.ok) {
       toast(explain(result, Biz.currencyOfBusiness(el.dataset.id)), 'bad');

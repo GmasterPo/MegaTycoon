@@ -346,20 +346,71 @@ function districtPanel(state, districtId) {
 
 /* --------------------------------------------------------- business list */
 
-export function businessesScreen(state) {
-  const sections = DISTRICTS.filter((district) => state.districts[district.id]?.unlocked).map((district) => {
+function businessStalled(snapshot) {
+  if (!snapshot?.unlocked || snapshot.crisisStatus !== 'normal') return false;
+  return snapshot.stationsBuilt === 0 || formatNumber(snapshot.income) === '0';
+}
+
+function businessNeedsAttention(snapshot) {
+  if (!snapshot?.unlocked) return false;
+  return businessStalled(snapshot)
+    || snapshot.crisisStatus !== 'normal'
+    || snapshot.damage?.status === 'damaged';
+}
+
+function districtShortName(district) {
+  return district.name.replace(/ District$/, '');
+}
+
+export function businessesScreen(state, options = {}) {
+  const filter = options.filter === 'attention' ? 'attention' : 'all';
+  const collapsed = options.collapsed ?? {};
+  const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+  const snapshots = new Map(Object.values(state.businesses).map((business) => [business.id, businessSnapshot(state, business.id, now)]));
+  const open = Object.values(state.businesses).filter((business) => business.unlocked);
+  const attentionCount = open.filter((business) => businessNeedsAttention(snapshots.get(business.id))).length;
+  const unlockedDistricts = DISTRICTS.filter((district) => state.districts[district.id]?.unlocked);
+
+  const toolbar = `<div class="business-toolbar">
+    <div class="business-pills" role="group" aria-label="Business filters and district shortcuts">
+      <button type="button" class="business-pill is-attention ${filter === 'attention' ? 'is-active' : ''}" data-action="setBusinessFilter" data-filter="attention" aria-pressed="${filter === 'attention'}">
+        Needs Attention <strong>${attentionCount}</strong>
+      </button>
+      <button type="button" class="business-pill ${filter === 'all' ? 'is-active' : ''}" data-action="setBusinessFilter" data-filter="all" aria-pressed="${filter === 'all'}">All</button>
+      <span class="business-pill-sep" aria-hidden="true"></span>
+      ${DISTRICTS.map((district) => {
+        const unlocked = Boolean(state.districts[district.id]?.unlocked);
+        return `<button type="button" class="business-pill is-jump" data-action="jumpBusinessDistrict" data-id="${district.id}" style="--c:${district.theme.accent}" ${unlocked ? '' : 'disabled'} title="${unlocked ? `Jump to ${esc(district.name)}` : 'Unlock this district in City Management'}">
+          ${unlocked ? esc(districtShortName(district)) : `🔒 ${esc(districtShortName(district))}`}
+        </button>`;
+      }).join('')}
+    </div>
+  </div>`;
+
+  const sections = unlockedDistricts.map((district) => {
     const businesses = Object.values(state.businesses).filter((business) => business.districtId === district.id);
-    const open = businesses.filter((business) => business.unlocked);
-    return `<section class="district-block">
-      <div class="block-head">
-        <h3 style="--c:${district.theme.accent}">${esc(district.name)}</h3>
-        <span class="muted">${open.length}/${businesses.length} open · ${currencyPill(district.currency, incomeForCurrency(state, district.currency))}/s</span>
-      </div>
-      <div class="business-grid">
-        ${businesses
+    const openBusinesses = businesses.filter((business) => business.unlocked);
+    const cards = filter === 'attention'
+      ? businesses.filter((business) => businessNeedsAttention(snapshots.get(business.id)))
+      : businesses;
+    if (filter === 'attention' && cards.length === 0) return '';
+    const isCollapsed = Boolean(collapsed[district.id]);
+    return `<section class="district-block" id="business-district-${district.id}">
+      <button type="button" class="block-head" data-action="toggleBusinessDistrict" data-id="${district.id}" aria-expanded="${!isCollapsed}" aria-controls="business-grid-${district.id}">
+        <h3 style="--c:${district.theme.accent}"><span class="block-chevron" aria-hidden="true">▾</span>${esc(district.name)}</h3>
+        <span class="muted">${openBusinesses.length}/${businesses.length} open · ${currencyPill(district.currency, incomeForCurrency(state, district.currency, now))}/s</span>
+      </button>
+      <div class="business-grid" id="business-grid-${district.id}" ${isCollapsed ? 'hidden' : ''}>
+        ${cards
           .map((business) => {
             const def = BUSINESS_BY_ID[business.id];
-            const snapshot = businessSnapshot(state, business.id);
+            const snapshot = snapshots.get(business.id);
+            const stalled = businessStalled(snapshot);
+            const stallLabel = stalled ? (snapshot.stationsBuilt === 0 ? '0 Stations' : '$0/s') : '';
+            const upgradeCost = business.unlocked ? businessUpgradeCost(state, business.id) : 0;
+            const canUpgrade = business.unlocked
+              && !['destroyed', 'foreclosed'].includes(snapshot.crisisStatus)
+              && canPay(state, snapshot.currency, upgradeCost);
             const status = !business.unlocked
               ? tag('LOCKED')
               : snapshot.crisisStatus === 'destroyed'
@@ -375,22 +426,23 @@ export function businessesScreen(state) {
                         : snapshot.leaseStatus === 'grace'
                           ? tag('GRACE', 'warn')
                           : tag('OPEN', 'good');
-            return `<article class="business-card ${business.unlocked ? '' : 'is-locked'}" style="--c:${def.color}">
+            return `<article class="business-card ${business.unlocked ? '' : 'is-locked'} ${stalled ? 'is-stalled' : ''}" style="--c:${def.color}">
               <div class="bc-head">
                 <span class="bc-icon">${def.icon}</span>
                 <div class="bc-title"><strong>${esc(def.name)}</strong><small>${business.unlocked ? `Level ${business.level}${business.vp?.level ? ` · VP ${business.vp.level}` : ''}${snapshot.boost ? ' · ⚡ Boosted' : ''}` : 'Not opened'}</small></div>
-                ${status}
+                <div class="bc-status">${status}${stallLabel ? tag(stallLabel, 'warn') : ''}</div>
               </div>
               ${business.unlocked
                 ? `<div class="bc-stats">
                     <span>${currencyPill(district.currency, snapshot.income)}<small>/s</small></span>
                     <span>Lease ${business.owned ? '—' : money(district.currency, snapshot.rent)}</span>
-                    <span>${snapshot.stationsBuilt}/6 stations</span>
                   </div>
+                  <div class="bc-progress-label"><span>Station Capacity</span><span>${snapshot.stationsBuilt}/${snapshot.stationsTotal}</span></div>
                   ${bar(snapshot.stationRatio, snapshot.stationRatio >= 0.75 ? 'gold' : '')}
                   <div class="bc-actions">
                     <button type="button" class="btn small primary" data-action="enterInterior" data-id="${business.id}">Interior</button>
                     <button type="button" class="btn small ghost" data-action="openBusiness" data-id="${business.id}">Details</button>
+                    <button type="button" class="btn small" data-action="levelBusiness" data-id="${business.id}" ${canUpgrade ? '' : 'disabled'} title="Upgrade this business without opening Details" aria-label="Upgrade ${esc(def.name)} to level ${business.level + 1}">⏫ Upgrade · ${money(snapshot.currency, upgradeCost)}</button>
                   </div>`
                 : `<div class="bc-stats"><span>${money(district.currency, def.unlockCost)} to open</span><span>${money(district.currency, def.leaseBase)}/week lease</span></div>
                   <button type="button" class="btn small" data-action="openBusinessNow" data-id="${business.id}" ${!state.districtFounded?.[district.id] ? '' : canPay(state, district.currency, def.unlockCost) ? '' : 'disabled'}>
@@ -403,13 +455,15 @@ export function businessesScreen(state) {
     </section>`;
   });
 
-  return `${sections.join('')}
-    ${DISTRICTS.filter((district) => !state.districts[district.id]?.unlocked).length
-      ? `<section class="district-block"><div class="block-head"><h3>Locked districts</h3><span class="muted">Unlock in City Management</span></div>
-        <div class="locked-list">${DISTRICTS.filter((district) => !state.districts[district.id]?.unlocked)
-          .map((district) => `<button type="button" class="list-row dim" data-action="focusDistrict" data-id="${district.id}"><span class="row-icon">🔒</span><span class="row-main"><strong>${esc(district.name)}</strong><small>${esc(district.description)}</small></span><span class="row-end">${money(district.unlockCurrency, district.unlockCost)}</span></button>`)
-          .join('')}</div></section>`
-      : ''}`;
+  const noAttention = filter === 'attention' && sections.every((section) => !section);
+  const locked = filter === 'all' && DISTRICTS.some((district) => !state.districts[district.id]?.unlocked)
+    ? `<section class="district-block"><div class="block-head"><h3>Locked districts</h3><span class="muted">Unlock in City Management</span></div>
+      <div class="locked-list">${DISTRICTS.filter((district) => !state.districts[district.id]?.unlocked)
+        .map((district) => `<button type="button" class="list-row dim" data-action="focusDistrict" data-id="${district.id}"><span class="row-icon">🔒</span><span class="row-main"><strong>${esc(district.name)}</strong><small>${esc(district.description)}</small></span><span class="row-end">${money(district.unlockCurrency, district.unlockCost)}</span></button>`)
+        .join('')}</div></section>`
+    : '';
+
+  return `${toolbar}${sections.join('')}${noAttention ? '<div class="card empty-state" role="status"><strong>No businesses need attention</strong><p class="muted small">Every open business has staffed stations and income.</p></div>' : ''}${locked}`;
 }
 
 /* ------------------------------------------------------ business detail */

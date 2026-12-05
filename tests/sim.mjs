@@ -1110,6 +1110,32 @@ check('vip: legacy saves without VIP fields normalize without losing progress', 
 
 /* ------------------------------------------------------------- VIP panels */
 
+check('ui: business management filters, collapses, flags stalls and upgrades in place', () => {
+  const state = createInitialState(T0);
+  addMoney(state, 'cash', 5_000_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  const all = UI.businessesScreen(state, { now: T0 });
+  assert(all.includes('data-action="setBusinessFilter" data-filter="attention"'), 'attention filter');
+  assert(all.includes('data-action="setBusinessFilter" data-filter="all"'), 'all filter');
+  assert(all.includes('data-action="jumpBusinessDistrict" data-id="area1"'), 'district jump');
+  assert(all.includes('data-action="toggleBusinessDistrict" data-id="area1" aria-expanded="true"'), 'district toggle');
+  assert(all.includes('Station Capacity') && all.includes('data-action="levelBusiness" data-id="area1-b1"'), 'progress label and quick upgrade');
+  assert(all.includes('0 Stations') && all.includes('is-stalled'), 'stalled warning');
+  const collapsed = UI.businessesScreen(state, { now: T0, collapsed: { area1: true } });
+  assert(collapsed.includes('aria-expanded="false"') && collapsed.includes('id="business-grid-area1" hidden'), 'collapsed section');
+  const attention = UI.businessesScreen(state, { now: T0, filter: 'attention' });
+  assert(attention.includes('is-active') && attention.includes('Needs Attention <strong>1</strong>'), 'attention selected and counted');
+  assert(attention.includes('0 Stations'), 'stalled business kept by attention');
+  assert(!attention.includes('Locked districts'), 'locked districts hidden by attention');
+
+  const healthy = createInitialState(T0);
+  addMoney(healthy, 'cash', 5_000_000);
+  Biz.openBusiness(healthy, 'area1-b1', T0);
+  for (let index = 0; index < 6; index += 1) Biz.buyStation(healthy, 'area1-b1', index, T0);
+  const none = UI.businessesScreen(healthy, { now: T0, filter: 'attention' });
+  assert(!none.includes('is-stalled') && none.includes('No businesses need attention'), 'empty attention state');
+});
+
 check('ui: VIP store, time skip, boost and VP panels expose the required controls', () => {
   const state = vipGame();
   const store = UI.storeScreen(state, 'vip');
@@ -1942,7 +1968,7 @@ check('world: attention totals include live incidents and match city badges', ()
   const summary = World.worldAttention(state, T0);
   assert(summary.incidents === 1 && summary.needsAttention === damaged + 1, 'world total matches');
   const html = UIWorld.worldScreen(state, T0);
-  assert(html.includes(`Global incidents · ${damaged + 1}`), 'global desk badge');
+  assert(html.includes(`Global incident desk · <span class="world-desk-badge">${damaged + 1}</span>`), 'global desk badge');
   assert(html.includes(`⚠ ${damaged + 1} attention`), 'city attention badge');
   assert(html.includes(`Incident desk · ${damaged + 1}`), 'city desk count');
   const filtered = UIWorld.worldScreen(state, T0, { filter: 'attention' });
@@ -2179,14 +2205,16 @@ check('world: prestige and bunker UI expose the required controls', () => {
   Bunkers.startBunker(state, 'alpha', T0);
   const worldHtml = UIWorld.worldScreen(state, T0);
   assert(worldHtml.includes('Empire Cities') && worldHtml.includes('Emberfall') && worldHtml.includes('Crisis Bunkers'), 'world map content');
-  assert(!worldHtml.includes('<h3>World Map</h3>') && worldHtml.includes('Global incidents · 0'), 'one World Map header and a global desk');
+  assert(!worldHtml.includes('<h3>World Map</h3>') && worldHtml.includes('Global incident desk · <span class="world-desk-badge">0</span>'), 'one World Map header and a global desk');
   assert(worldHtml.includes('data-action="openPrestige"'), 'prestige control');
   const bunkerHtml = UIWorld.bunkerScreen(state, 'alpha', T0);
   assert(bunkerHtml.includes('15-Building') && bunkerHtml.includes('Stabilization Credits'), 'bunker challenge UI');
   assert(bunkerHtml.includes('data-action="buyBunkerBuilding"') && bunkerHtml.includes('data-action="buyBunkerUpgrade"'), 'bunker shop controls');
   const prestigeModal = UIWorld.modalPrestige(state);
   assert(prestigeModal.includes('Confirm Prestige Reset') && prestigeModal.includes('This cannot be undone'), 'prestige confirmation');
-  assert(prestigeModal.includes('data-action="confirmPrestige"'), 'confirmation button');
+  const resetMultiplier = prestigeInfo(state).nextMultiplier.toFixed(2);
+  assert(prestigeModal.includes(`Reset empire progress for permanent ×${resetMultiplier} income multiplier?`), 'prestige question');
+  assert(prestigeModal.includes('data-action="confirmPrestige"') && prestigeModal.includes('>Cancel</button>'), 'confirm and cancel buttons');
 });
 
 /* ------------------------------------------------ incident support */
