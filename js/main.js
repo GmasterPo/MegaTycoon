@@ -629,7 +629,7 @@ function refresh(force = false) {
       if (!force && codeInput && (codeInput.value || document.activeElement === codeInput)) break;
       const howto = $('settings-body')?.querySelector('.howto-card');
       const howtoOpen = howto ? howto.open : null;
-      setHTML($('settings-body'), UI.settingsScreen(state, accountStatus(), game.codeStatus, Boolean(game.codeBusy), game.codeDraft ?? ''));
+      setHTML($('settings-body'), UI.settingsScreen(state, Net.accountStatus(), game.codeStatus, Boolean(game.codeBusy), game.codeDraft ?? ''));
       if (howtoOpen !== null) {
         const nextHowto = $('settings-body')?.querySelector('.howto-card');
         if (nextHowto) nextHowto.open = howtoOpen;
