@@ -250,6 +250,7 @@ await check('api: server-owned save, refused edits and a working Admin1 code', a
     // balance is never accepted into the reset.
     const granted = redeemed.body.save;
     granted.world.runEarned = 25_000;
+    granted.world.runEarnedByDistrict = { area1: 25_000 };
     const prep = await call('/api/save', { method: 'PUT', headers: { 'If-Match': '2' }, body: JSON.stringify(granted) });
     assert(prep.status === 200 && prep.body.revision === 3, `prestige prep status ${prep.status}`);
 

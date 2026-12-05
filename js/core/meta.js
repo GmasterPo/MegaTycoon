@@ -14,6 +14,7 @@ import {
   activeCity,
   cityById,
   createWorldMeta,
+  districtRequirement,
   prestigeMultiplier,
   prestigeRequirement,
 } from '../data/world.js';
@@ -71,12 +72,52 @@ export function citiesAtPrestige(level) {
   return CITIES.filter((city) => city.prestigeRequirement === level);
 }
 
+/**
+ * Add money credited in the current run to its district's running total.
+ * Every prestige clears the map, so the totals never carry a run across.
+ */
+export function addDistrictRunEarnings(state, districtId, amount) {
+  if (!state?.world || !(amount > 0) || !DISTRICT_BY_ID[districtId]) return 0;
+  const map = state.world.runEarnedByDistrict ?? (state.world.runEarnedByDistrict = {});
+  const current = Math.max(0, Number(map[districtId]) || 0);
+  map[districtId] = current + amount;
+  return amount;
+}
+
+/**
+ * Current-run earnings one district still needs before prestiging.
+ * `pending.districts` is the checklist shown in the prestige modal.
+ */
 export function prestigeInfo(state) {
   const level = clampLevel(state.world?.prestigeLevel);
   const nextLevel = Math.min(PRESTIGE.maxLevel, level + 1);
-  const requirement = prestigeRequirement(nextLevel);
-  const earned = Math.max(0, Number(state.world?.runEarned) || 0);
   const maxed = level >= PRESTIGE.maxLevel;
+  // Only districts unlocked in the current city can be funded this run. The
+  // starting district is always part of it, so the list is never empty.
+  const unlockedDistricts = DISTRICTS.filter((district) => state.districts?.[district.id]?.unlocked);
+  // Every area past Downtown is a prestige-locked expansion, and each one
+  // raises the whole requirement for this run.
+  const unlockedAreas = Math.max(0, unlockedDistricts.length - 1);
+  const runEarnedByDistrict = state.world?.runEarnedByDistrict ?? {};
+  const districts = unlockedDistricts.map((district) => {
+    const earned = Math.max(0, Number(runEarnedByDistrict[district.id]) || 0);
+    const target = maxed ? 0 : districtRequirement(district, level, unlockedAreas);
+    return {
+      id: district.id,
+      order: district.order,
+      name: district.name,
+      currency: district.currency,
+      accent: district.theme?.accent ?? '#f5c451',
+      earned,
+      target,
+      remaining: Math.max(0, target - earned),
+      met: maxed || earned >= target,
+      progress: target > 0 ? Math.min(1, earned / target) : 1,
+    };
+  });
+  const requirement = districts.reduce((sum, district) => sum + district.target, 0);
+  const earned = districts.reduce((sum, district) => sum + district.earned, 0);
+  const districtsMet = districts.filter((district) => district.met).length;
   // One progress target for both the stat grid and the bar. It is the real
   // requirement until that is met, then the 100% point, so the displayed
   // fraction can never exceed its denominator.
@@ -90,7 +131,7 @@ export function prestigeInfo(state) {
     progressTarget,
     progress: maxed ? 1 : Math.min(1, earned / progressTarget),
     remaining: Math.max(0, requirement - earned),
-    eligible: !maxed && earned >= requirement,
+    eligible: !maxed && districtsMet === districts.length,
     multiplier: prestigeMultiplier(level),
     nextMultiplier: maxed ? prestigeMultiplier(level) : prestigeMultiplier(nextLevel),
     unlockCities: citiesAtPrestige(nextLevel).filter((city) => !state.world?.cities?.[city.id]?.unlocked),
@@ -98,12 +139,31 @@ export function prestigeInfo(state) {
     unlockedCount: unlockedCities(state).length,
     totalCities: CITIES.length,
     offlineBonus: 1 + level * PRESTIGE.offlinePerLevel,
+    /** Per-district checklist: earned, target, remaining and met this run. */
+    districts,
+    districtsMet,
+    districtsRequired: districts.length,
+    unlockedAreas,
+    /** 0–100, the weighted sum of district earnings over the requirement. */
+    pendingPoints: maxed || requirement <= 0 ? 0 : Math.min(100, (earned / requirement) * 100),
   };
 }
 
 /** Prestige income multiplier used by every production pipeline exactly once. */
 export function prestigeIncomeFactor(state) {
   return prestigeMultiplier(state?.world?.prestigeLevel ?? 0);
+}
+
+/** Keep only known districts with a positive current-run total. */
+function normalizeDistrictRunEarnings(raw) {
+  const map = {};
+  const saved = raw && typeof raw === 'object' ? raw : {};
+  for (const [districtId, value] of Object.entries(saved)) {
+    if (!DISTRICT_BY_ID[districtId]) continue;
+    const amount = Number(value);
+    if (Number.isFinite(amount) && amount > 0) map[districtId] = amount;
+  }
+  return map;
 }
 
 /** Normalize the permanent world meta after load/migration. */
@@ -116,6 +176,7 @@ export function normalizeWorld(raw, now = Date.now()) {
     version: 1,
     prestigeLevel: clampLevel(saved.prestigeLevel),
     runEarned: Math.max(0, Number(saved.runEarned) || 0),
+    runEarnedByDistrict: normalizeDistrictRunEarnings(saved.runEarnedByDistrict),
     lifetimeEarned: Math.max(0, Number(saved.lifetimeEarned) || 0),
     inactiveTickAt: Math.max(0, Number(saved.inactiveTickAt) || 0),
     gemBalance: Math.max(0, Number(saved.gemBalance) || 0),

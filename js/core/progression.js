@@ -32,6 +32,15 @@ import {
 } from './business.js';
 import { captureCitySnapshot } from './state.js';
 import { CITIES, CITY_BY_ID } from '../data/world.js';
+import { addDistrictRunEarnings } from './meta.js';
+
+/** District whose local currency is `currency` (the first mirrors the city). */
+export function districtIdForCurrency(state, currency) {
+  const unlocked = DISTRICTS.find((district) => (
+    state?.districts?.[district.id]?.unlocked && district.currency === currency
+  ));
+  return unlocked?.id ?? DISTRICTS.find((district) => district.currency === currency)?.id ?? null;
+}
 
 /** District that must be unlocked before `districtId` (null for Area 1). */
 export function previousDistrict(districtId) {
@@ -150,21 +159,26 @@ export function tick(state, dtMs, now = Date.now()) {
   const seconds = Math.max(0, dtMs) / 1000;
   if (seconds <= 0) return { earned: {}, leases: [], events: [] };
 
+  // Income is grouped per district, not only per currency, so the prestige
+  // check can require progress in every unlocked district of this run.
   const totals = {};
   for (const business of Object.values(state.businesses)) {
     if (!business.unlocked) continue;
     const income = incomeOf(state, business, now);
     if (income <= 0) continue;
-    const currency = DISTRICT_BY_ID[business.districtId].currency;
+    const districtId = business.districtId;
     const amount = income * seconds;
-    totals[currency] = (totals[currency] ?? 0) + amount;
+    const currency = DISTRICT_BY_ID[districtId].currency;
+    const row = totals[districtId] ?? { currency, amount: 0 };
+    row.amount += amount;
+    totals[districtId] = row;
     business.history.earned += amount;
   }
 
   const earned = {};
-  for (const [currency, amount] of Object.entries(totals)) {
-    const credited = creditWithCarry(state, currency, amount);
-    if (credited > 0) earned[currency] = credited;
+  for (const [districtId, row] of Object.entries(totals)) {
+    const credited = creditWithCarry(state, row.currency, row.amount, districtId);
+    if (credited > 0) earned[row.currency] = (earned[row.currency] ?? 0) + credited;
   }
 
   pruneBoosts(state, now);
@@ -181,7 +195,7 @@ export function tick(state, dtMs, now = Date.now()) {
  * Wallets reject sub-unit transactions, so fractions are carried in
  * `state.pendingIncome` instead of being lost on very small income rates.
  */
-export function creditWithCarry(state, currency, amount) {
+export function creditWithCarry(state, currency, amount, districtId = null) {
   if (!(amount > 0)) return 0;
   state.pendingIncome = state.pendingIncome ?? {};
   const total = (state.pendingIncome[currency] ?? 0) + amount;
@@ -192,6 +206,9 @@ export function creditWithCarry(state, currency, amount) {
   if (credited > 0 && state.world) {
     state.world.runEarned = (state.world.runEarned ?? 0) + credited;
     state.world.lifetimeEarned = (state.world.lifetimeEarned ?? 0) + credited;
+    // Which district earned this run is tracked too: every unlocked district
+    // must hit its own target before prestige unlocks.
+    if (districtId) addDistrictRunEarnings(state, districtId, credited);
   }
   return credited;
 }
@@ -262,7 +279,12 @@ export function applyOfflineIncome(state, offlineMs, now = Date.now()) {
       config: { ...TOOLKIT_CONFIG, offline: { ...TOOLKIT_CONFIG.offline, capMs } },
     });
     if (report.amount <= 0) continue;
-    const credited = creditWithCarry(state, currency, report.amount * offlineBonus * founderBonus);
+    const credited = creditWithCarry(
+      state,
+      currency,
+      report.amount * offlineBonus * founderBonus,
+      districtIdForCurrency(state, currency),
+    );
     if (credited > 0) {
       amounts[currency] = credited;
       total += credited;
@@ -340,7 +362,7 @@ export function accrueInactiveCity(state, city, record, now = Date.now()) {
     bunkers: state.bunkers,
     vip: state.vip,
     settings: state.settings,
-    world: { ...state.world, activeCityId: city.id, runEarned: 0, lifetimeEarned: 0 },
+    world: { ...state.world, activeCityId: city.id, runEarned: 0, runEarnedByDistrict: {}, lifetimeEarned: 0 },
   };
   working.pendingIncome = { ...(snapshot.pendingIncome ?? {}) };
   working.stats = structuredClone(snapshot.stats ?? {});
@@ -406,7 +428,7 @@ export function accrueInactiveCity(state, city, record, now = Date.now()) {
       });
       const gross = report.amount * offlineBonus;
       const upkeep = gross * manager.upkeepShare;
-      const credited = creditWithCarry(working, currency, gross - upkeep);
+      const credited = creditWithCarry(working, currency, gross - upkeep, districtIdForCurrency(working, currency));
       grossTotal += gross;
       upkeepTotal += upkeep;
       if (credited > 0) {
@@ -486,6 +508,8 @@ export function accrueInactiveCity(state, city, record, now = Date.now()) {
     capped: rawElapsed > elapsed,
     total,
     amounts,
+    // Per-district run earnings from this city's absence, merged by the caller.
+    districts: { ...(working.world?.runEarnedByDistrict ?? {}) },
     changed: true,
     leases,
     crisisEvents: [...crisis.events, ...idleEvents],
@@ -527,6 +551,15 @@ export function accrueInactiveCities(state, now = Date.now(), { force = false, c
   if (total > 0) {
     world.runEarned = Math.max(0, Number(world.runEarned) || 0) + total;
     world.lifetimeEarned = Math.max(0, Number(world.lifetimeEarned) || 0) + total;
+    // Idle earnings in another city still count toward that district's run
+    // target, exactly like live income in the active city.
+    for (const entry of cities) {
+      for (const [districtId, amount] of Object.entries(entry.districts ?? {})) {
+        if (!(amount > 0)) continue;
+        world.runEarnedByDistrict = world.runEarnedByDistrict ?? {};
+        world.runEarnedByDistrict[districtId] = (Number(world.runEarnedByDistrict[districtId]) || 0) + amount;
+      }
+    }
   }
   return { cities, total, processed, skipped: false };
 }

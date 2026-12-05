@@ -95,12 +95,44 @@ export const PRESTIGE = Object.freeze({
   /** Every level also grants a small additive quality-of-life bonus. */
   offlinePerLevel: 0.02,
   maxMultiplier: 1e9,
+  /** Each district past Downtown needs more, since it earns more. */
+  districtGrowth: 2.5,
+  /** Every prestige level triples what each district must fund this run. */
+  districtPrestigeGrowth: 3,
+  /** Every extra unlocked area raises the whole multi-district target. */
+  districtUnlockGrowth: 1.5,
 });
 
-/** Earnings required in the current run to reach the next prestige level. */
+/**
+ * Legacy single-target requirement, kept for save compatibility and other
+ * callers that only know a prestige level. Prestiging itself now uses
+ * `districtRequirement` for every unlocked district.
+ */
 export function prestigeRequirement(nextLevel = 1) {
   const level = Math.max(1, Math.min(PRESTIGE.maxLevel, Math.floor(nextLevel)));
   return Math.round(PRESTIGE.baseRequirement * Math.pow(PRESTIGE.requirementGrowth, level - 1));
+}
+
+/** Run earnings one district needs before prestige, before level/area scaling. */
+export function districtBaseRequirement(district) {
+  const order = Math.max(0, Math.floor(Number(district?.order) || 0));
+  return Math.round(PRESTIGE.baseRequirement * Math.pow(PRESTIGE.districtGrowth, order));
+}
+
+/**
+ * Run earnings one district must earn this run to prestige.
+ * Scales with the prestige count (`3^prestige`) and with every consecutive
+ * prestige-locked area already unlocked (`1.5^unlockedAreas`), so expanding
+ * the map permanently raises the whole multi-district requirement.
+ */
+export function districtRequirement(district, prestigeCount = 0, unlockedAreas = 0) {
+  const level = Math.max(0, Math.min(PRESTIGE.maxLevel, Math.floor(Number(prestigeCount) || 0)));
+  const areas = Math.max(0, Math.floor(Number(unlockedAreas) || 0));
+  return Math.round(
+    districtBaseRequirement(district)
+      * Math.pow(PRESTIGE.districtPrestigeGrowth, level)
+      * Math.pow(PRESTIGE.districtUnlockGrowth, areas),
+  );
 }
 
 export function prestigeMultiplier(level = 0) {
@@ -118,6 +150,8 @@ export function createWorldMeta(now = Date.now()) {
     activeCityId: FIRST_CITY_ID,
     prestigeLevel: 0,
     runEarned: 0,
+    /** Current-run earnings per district id; reset by every prestige. */
+    runEarnedByDistrict: {},
     lifetimeEarned: 0,
     inactiveTickAt: 0,
     prestigeHistory: [],

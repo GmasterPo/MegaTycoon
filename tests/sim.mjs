@@ -75,7 +75,7 @@ import { incidentAlerts } from '../js/core/events.js';
 import * as Trade from '../js/core/trade.js';
 import * as Bunkers from '../js/core/bunkers.js';
 import * as Net from '../js/net/server.js';
-import { CITIES, CITY_BY_ID, PRESTIGE, prestigeMultiplier, prestigeRequirement } from '../js/data/world.js';
+import { CITIES, CITY_BY_ID, PRESTIGE, prestigeMultiplier } from '../js/data/world.js';
 import { BUNKERS, BUNKER_CHALLENGE_MS, BUNKER_COOLDOWN_MS } from '../js/data/bunkers.js';
 import { prestigeInfo } from '../js/core/meta.js';
 
@@ -2131,6 +2131,16 @@ function setPrestige(state, level, now = T0) {
   Bunkers.syncBunkerUnlocks(state, now);
 }
 
+/** Fill every unlocked district's current-run earnings to its target. */
+function fundRun(state, scale = 1) {
+  const info = prestigeInfo(state);
+  state.world.runEarnedByDistrict = state.world.runEarnedByDistrict ?? {};
+  for (const district of info.districts) {
+    state.world.runEarnedByDistrict[district.id] = district.target * scale;
+  }
+  return info;
+}
+
 check('world: exactly 25 configured cities and 25 distinct local currencies', () => {
   assert(CITIES.length === 25, `cities ${CITIES.length}`);
   const currencies = new Set(CITIES.map((city) => city.currency));
@@ -2491,7 +2501,7 @@ check('world: city unlocks are permanent across a prestige reset', () => {
   const state = worldGame();
   setPrestige(state, 2);
   assert(state.world.cities.copperfield.unlocked, 'city 2 unlocked');
-  state.world.runEarned = prestigeRequirement(3);
+  fundRun(state);
   const result = World.prestigeReset(state, T0);
   assert(result.ok && result.level === 3, 'prestige succeeded');
   assert(state.world.cities.copperfield.unlocked, 'city unlock survives reset');
@@ -2499,21 +2509,59 @@ check('world: city unlocks are permanent across a prestige reset', () => {
   assert(state.world.cities.ironhaven.unlocked === false, 'future city still locked');
 });
 
-check('prestige: eligibility requires run earnings and is blocked otherwise', () => {
+check('prestige: eligibility requires every unlocked district and is blocked otherwise', () => {
   const state = worldGame();
-  state.world.runEarned = prestigeRequirement(1) - 1;
+  fundRun(state, 0.99);
   assert(!prestigeInfo(state).eligible, 'not eligible below requirement');
   assert(!World.prestigeReset(state, T0).ok, 'reset refused');
   assert(state.world.prestigeLevel === 0, 'level unchanged');
-  state.world.runEarned = prestigeRequirement(1);
+  fundRun(state, 1);
   assert(prestigeInfo(state).eligible, 'eligible at requirement');
   const met = prestigeInfo(state);
   assert(met.progressTarget === met.requirement, 'target is the requirement at the threshold');
   assert(met.progress === 1, 'bar is full at the threshold');
-  state.world.runEarned = prestigeRequirement(1) * 2;
+  assert(met.districtsMet === met.districtsRequired, 'every district is met');
+  fundRun(state, 2);
   const over = prestigeInfo(state);
   assert(over.progressTarget === over.earned, 'target matches the bar once met');
   assert(over.progress === 1, 'bar never exceeds full');
+});
+
+check('prestige: every unlocked district needs its own run earnings', () => {
+  const state = worldGame();
+  assert(prestigeInfo(state).districtsRequired === 1, 'one district at the start');
+  state.districts.area2 = { id: 'area2', currency: 'gold', unlocked: true, unlockedAt: T0 };
+  const two = prestigeInfo(state);
+  assert(two.districtsRequired === 2, 'two districts counted');
+  assert(two.districts[1].id === 'area2' && two.districts[1].currency === 'gold', 'second district row');
+  state.world.runEarnedByDistrict = { area1: two.districts[0].target };
+  assert(!prestigeInfo(state).eligible, 'a single funded district is not enough');
+  fundRun(state);
+  const funded = prestigeInfo(state);
+  assert(funded.eligible && funded.districtsMet === 2, 'both districts funded');
+  const spare = funded.districts.filter((district) => district.met).length;
+  assert(spare === 2, 'both rows met');
+});
+
+check('prestige: live income is credited to its own district this run', () => {
+  const state = worldGame();
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 5; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  tick(state, 60_000, T0);
+  assert((state.world.runEarnedByDistrict.area1 ?? 0) > 0, 'Downtown credited');
+  assert(!state.world.runEarnedByDistrict.area2, 'no other district credited');
+});
+
+check('prestige: district targets scale with prestige and unlocked areas', () => {
+  const state = worldGame();
+  const base = prestigeInfo(state).districts[0].target;
+  setPrestige(state, 1);
+  const tripled = prestigeInfo(state).districts[0].target;
+  assert(tripled === base * PRESTIGE.districtPrestigeGrowth, 'prestige triples every target');
+  state.districts.area2 = { id: 'area2', currency: 'gold', unlocked: true, unlockedAt: T0 };
+  const scaled = prestigeInfo(state).districts[0].target;
+  assert(scaled === Math.round(tripled * PRESTIGE.districtUnlockGrowth), 'another area raises the target');
+  assert(scaled > tripled, 'more areas demand more');
 });
 
 check('prestige: reset wipes city gameplay but preserves meta, Gems and settings', () => {
@@ -2522,7 +2570,7 @@ check('prestige: reset wipes city gameplay but preserves meta, Gems and settings
   Biz.buyStation(state, 'area1-b1', 0, T0);
   state.settings.sound = false;
   const gems = balanceOf(state, 'gems');
-  state.world.runEarned = prestigeRequirement(1);
+  fundRun(state);
   const result = World.prestigeReset(state, T0);
   assert(result.ok && result.level === 1, 'prestige applied');
   assert(state.businesses['area1-b1'].unlocked === false, 'business progress reset');
@@ -2532,6 +2580,7 @@ check('prestige: reset wipes city gameplay but preserves meta, Gems and settings
   assert(state.settings.sound === false, 'settings preserved');
   assert(state.world.prestigeHistory.length === 1, 'prestige history recorded');
   assert(state.world.cities['founders-row'].unlocked, 'city unlock preserved');
+  assert(Object.keys(state.world.runEarnedByDistrict).length === 0, 'district run earnings reset');
 });
 
 check('prestige: exponential multiplier applies exactly once to income', () => {
@@ -2557,7 +2606,7 @@ check('prestige: high levels stay finite and formatted', () => {
 check('prestige: all 25 cities unlock at prestige 25 and stay unlocked', () => {
   const state = worldGame();
   setPrestige(state, 24);
-  state.world.runEarned = prestigeRequirement(25);
+  fundRun(state);
   const result = World.prestigeReset(state, T0);
   assert(result.ok && result.level === 25, 'max prestige');
   assert(World.CITIES.every((city) => state.world.cities[city.id].unlocked), 'all cities unlocked');
@@ -2674,7 +2723,7 @@ check('bunkers: hidden shop upgrades are permanent and increase currency generat
   assert(result.ok, 'shop purchase');
   assert(Bunkers.bunkerCurrencyMultiplier(state, 'cash') > before, 'cash boost applied');
   const saved = state.bunkers.alpha.shop['alpha-cash-flow'];
-  state.world.runEarned = prestigeRequirement(state.world.prestigeLevel + 1);
+  fundRun(state);
   assert(World.prestigeReset(state, T0).ok, 'prestige after shop purchase');
   assert(state.bunkers.alpha.shop['alpha-cash-flow'] === saved, 'shop survives prestige');
 });
@@ -2704,8 +2753,10 @@ check('world: prestige and bunker UI expose the required controls', () => {
   const bunkerHtml = UIWorld.bunkerScreen(state, 'alpha', T0);
   assert(bunkerHtml.includes('15-Building') && bunkerHtml.includes('Stabilization Credits'), 'bunker challenge UI');
   assert(bunkerHtml.includes('data-action="buyBunkerBuilding"') && bunkerHtml.includes('data-action="buyBunkerUpgrade"'), 'bunker shop controls');
+  assert(worldHtml.includes('prestige-district-chips'), 'district chips on the prestige panel');
   const prestigeModal = UIWorld.modalPrestige(state);
   assert(prestigeModal.includes('Confirm Prestige Reset') && prestigeModal.includes('This cannot be undone'), 'prestige confirmation');
+  assert(prestigeModal.includes('District run targets') && prestigeModal.includes('prestige-district'), 'per-district progress checklist');
   const resetMultiplier = prestigeInfo(state).nextMultiplier.toFixed(2);
   assert(prestigeModal.includes(`Reset empire progress for permanent ×${resetMultiplier} income multiplier?`), 'prestige question');
   assert(prestigeModal.includes('data-action="confirmPrestige"') && prestigeModal.includes('>Cancel</button>'), 'confirm and cancel buttons');

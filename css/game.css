@@ -4308,6 +4308,9 @@ button.block-head {
 .prestige-copy h3 { margin: 3px 0 4px; font-size: 18px; }
 .prestige-copy p { margin: 0 0 10px; color: var(--muted); font-size: 11px; }
 .prestige-next { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; color: var(--muted); font-size: 10px; }
+.prestige-district-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.prestige-district-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 999px; background: rgba(255, 255, 255, 0.03); color: var(--muted); font-size: 9px; white-space: nowrap; }
+.prestige-district-chip.is-met { border-color: rgba(245, 196, 81, 0.5); background: rgba(245, 196, 81, 0.1); color: var(--gold); }
 .prestige-action { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 120px; }
 .prestige-multiplier { font-size: 32px; font-weight: 800; color: var(--gold); letter-spacing: -0.05em; }
 .world-map-head, .world-bunker-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-top: 2px; }
@@ -4463,6 +4466,15 @@ button.block-head {
 .prestige-compare > div { padding: 10px; border-radius: 9px; background: rgba(255, 255, 255, 0.04); }
 .prestige-compare small { display: block; color: var(--muted); font-size: 9px; }
 .prestige-compare strong { display: block; margin-top: 3px; font-size: 14px; color: var(--gold); }
+.prestige-districts-head { margin: 14px 0 4px; font-size: 12px; }
+.prestige-districts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.prestige-district { padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255, 255, 255, 0.03); }
+.prestige-district.is-met { border-color: rgba(245, 196, 81, 0.45); background: rgba(245, 196, 81, 0.05); }
+.pd-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 10px; }
+.pd-head strong { flex: 1; min-width: 0; font-size: 11px; }
+.pd-head small { color: var(--muted); font-size: 9px; }
+.pd-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c); box-shadow: 0 0 8px var(--c); }
+.pd-stats { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; color: var(--muted); font-size: 9px; }
 .prestige-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .prestige-columns h4 { margin: 0 0 6px; font-size: 12px; }
 .prestige-columns ul { margin: 0; padding-left: 16px; color: var(--muted); font-size: 10px; line-height: 1.7; }
@@ -4564,7 +4576,7 @@ button.block-head {
   .bunker-timer { grid-column: 1 / -1; text-align: left; }
   .bunker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bunker-shop-grid { grid-template-columns: 1fr; }
-  .prestige-compare, .bunker-reward-grid, .bunker-success-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .prestige-compare, .bunker-reward-grid, .bunker-success-stats, .prestige-districts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .prestige-columns { grid-template-columns: 1fr; }
 }
 @media (max-width: 480px) {

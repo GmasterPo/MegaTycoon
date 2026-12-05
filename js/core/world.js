@@ -297,6 +297,9 @@ export function prestigeReset(state, now = Date.now()) {
   ].slice(-100);
   state.world.prestigeLevel = newLevel;
   state.world.runEarned = 0;
+  // Strictly reset every district's current-run total, so a previous run can
+  // never carry progress into the next prestige check.
+  state.world.runEarnedByDistrict = {};
 
   // Every city is reset, including cities not yet visited. Their permanent
   // unlock records stay. The active city gets a fresh root immediately.

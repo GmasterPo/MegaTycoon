@@ -46,13 +46,14 @@ export function timeSkipQuote(state, durationMs, now = Date.now()) {
     const proRataRent = business.owned ? 0 : Math.min(gross, weeklyRent(state, business, now) * weeks * boostWeight);
     const rent = Math.min(proRataRent, gross * TIME_SKIP_LEASE_CAP);
     const net = Math.max(0, gross - rent);
+    const districtId = business.districtId;
     const currency = currencyOfBusiness(business.id);
-    const row = rows.get(currency) ?? { currency, gross: 0, rent: 0, net: 0, businesses: 0 };
+    const row = rows.get(districtId) ?? { districtId, currency, gross: 0, rent: 0, net: 0, businesses: 0 };
     row.gross += gross;
     row.rent += rent;
     row.net += net;
     row.businesses += 1;
-    rows.set(currency, row);
+    rows.set(districtId, row);
     totalGross += gross;
     totalRent += rent;
     businesses += 1;
@@ -97,8 +98,8 @@ export function applyTimeSkip(state, { durationMs, requestId, now = Date.now() }
 
   const earned = {};
   for (const row of quote.rows) {
-    const credited = creditWithCarry(state, row.currency, row.net);
-    if (credited > 0) earned[row.currency] = credited;
+    const credited = creditWithCarry(state, row.currency, row.net, row.districtId);
+    if (credited > 0) earned[row.currency] = (earned[row.currency] ?? 0) + credited;
   }
 
   state.vip.timeSkipHistory = [
