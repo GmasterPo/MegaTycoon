@@ -14,6 +14,7 @@ import {
   GAME,
   applyCurrencyExchangeConfig,
   applyEconomyConfig,
+  applySupplyChainConfig,
   formatNumber,
 } from './data/config.js';
 import { addMoney, balanceOf, money, unlockedCurrencies } from './core/economy.js';
@@ -157,6 +158,10 @@ const REASONS = {
   'unsupported-currency': 'That currency is not in the upward exchange ladder',
   'base-currency': 'Start the exchange from Gold or higher',
   'daily-cap': 'Daily exchange cap reached — resets at 00:00 UTC',
+  'route-missing': 'That supply route no longer exists',
+  'supplier-missing': 'This route has no upstream supplier yet',
+  'tier-maxed': 'This supply route is already at Tier 5',
+  'supply-disabled': 'Supply-chain routes are paused',
 };
 
 function explain(result, fallbackCurrency) {
@@ -1712,8 +1717,9 @@ const actions = {
     openModal(WorldUI.modalCityManage(game.state, el.dataset.id));
     refresh(true);
   },
-  openTradeRoutes() {
-    openModal(WorldUI.modalTradeRoutes(game.state));
+  openTradeRoutes(el) {
+    game.tradeFocus = el?.dataset?.route ?? null;
+    openModal(WorldUI.modalTradeRoutes(game.state, game.tradeFocus));
   },
   createTradeRoute(el) {
     if (!brieflyLock(`trade:${el.dataset.id}`, 500)) return;
@@ -1723,8 +1729,23 @@ const actions = {
       return;
     }
     safeSave();
-    toast(`Trade route connected · ${formatNumber(result.cost)} ${result.currency}`, 'good');
-    openModal(WorldUI.modalTradeRoutes(game.state));
+    const supply = result.route?.supply;
+    toast(`Trade route connected · ${formatNumber(result.cost)} ${result.currency}${supply ? ` · ${supply.cargo} auto-paired` : ''}`, 'good');
+    game.tradeFocus = result.route.id;
+    openModal(WorldUI.modalTradeRoutes(game.state, result.route.id));
+    refresh(true);
+  },
+  fulfillSupplyContract(el) {
+    if (!brieflyLock(`supply:${el.dataset.id}`, 700)) return;
+    const result = Trade.fulfillSupplyContract(game.state, el.dataset.id);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Could not fulfill that supply contract', 'bad');
+      return;
+    }
+    safeSave();
+    toast(`Supply Tier ${result.tier} · +${Math.round(result.bonusPct)}% · +${formatNumber(result.gems)} Gems`, 'good');
+    game.tradeFocus = result.route.id;
+    openModal(WorldUI.modalTradeRoutes(game.state, result.route.id));
     refresh(true);
   },
   openPrestige() {
@@ -2384,9 +2405,10 @@ function refreshGameConfig() {
       game.cloudConfig = config;
       const economy = applyEconomyConfig(config?.economy);
       const currencyExchange = applyCurrencyExchangeConfig(config?.currencyExchange);
+      const supplyChain = applySupplyChainConfig(config?.supplyChain);
       console.log(
-        `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000} · exchange_enabled=${currencyExchange.enabled}`,
-        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange },
+        `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000} · exchange_enabled=${currencyExchange.enabled} · supply_chain_enabled=${supplyChain.enabled}`,
+        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain },
       );
       return config;
     })
@@ -2395,6 +2417,7 @@ function refreshGameConfig() {
       game.cloudConfig = cached;
       applyEconomyConfig(cached.economy);
       applyCurrencyExchangeConfig(cached.currencyExchange);
+      applySupplyChainConfig(cached.supplyChain);
       console.warn('Remote game_config unavailable, using the cached tuning:', error?.message ?? error);
       return null;
     });
@@ -2406,6 +2429,7 @@ async function start() {
   const cachedConfig = Net.cachedGameConfig();
   applyEconomyConfig(cachedConfig.economy);
   applyCurrencyExchangeConfig(cachedConfig.currencyExchange);
+  applySupplyChainConfig(cachedConfig.supplyChain);
   // The server is authoritative when reachable: its save wins over the local
   // cache, which only exists for offline play and recovery.
   let server = null;

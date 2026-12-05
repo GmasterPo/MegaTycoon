@@ -54,6 +54,10 @@ import {
   EXCHANGE_TIERS,
   GAME,
   STANDARD_ODDS,
+  SUPPLY_CHAIN_DEFAULTS,
+  applySupplyChainConfig,
+  normalizeSupplyChainConfig,
+  supplyChainFromRows,
   SYNERGY_BY_BUSINESS,
   SYNERGY_BY_ROLE,
   TOOLKIT_CONFIG,
@@ -1084,6 +1088,35 @@ check('exchange: live tuning changes the time-warp windows, escalation and cap',
   applyCurrencyExchangeConfig({ enabled: false });
   assert(Exchange.exchangeQuote(state, 'gold', T0).reason === 'exchange-disabled', 'live pause');
   applyCurrencyExchangeConfig(CURRENCY_EXCHANGE_DEFAULTS);
+});
+
+check('supply chains: live game_config defaults parse, merge and clamp', () => {
+  const defaults = normalizeSupplyChainConfig(SUPPLY_CHAIN_DEFAULTS);
+  assert(defaults.enabled === true && defaults.baseBonusPct === 15, 'safe defaults');
+  assert(defaults.bonusPerTierPct === 10 && defaults.maxTier === 5, 'tier defaults');
+  assert(defaults.contractMinutesRequired === 15 && defaults.contractGemReward === 10, 'contract defaults');
+  const row = normalizeSupplyChainConfig({
+    enabled: 'false',
+    base_bonus_pct: '20',
+    bonus_per_tier_pct: 6,
+    max_tier: 3,
+    contract_minutes_required: '20',
+    contract_gem_reward: 12,
+  });
+  assert(row.enabled === false && row.baseBonusPct === 20 && row.bonusPerTierPct === 6, 'snake_case object');
+  assert(row.maxTier === 3 && row.contractMinutesRequired === 20 && row.contractGemReward === 12, 'live contract tuning');
+  const rows = supplyChainFromRows([
+    { key: 'supply_chain_routes', value: { base_bonus_pct: 18, max_tier: 4 } },
+    { key: 'supply_chain_bonus_per_tier_pct', value: 7 },
+    { key: 'supply_chain_contract_gem_reward', value: 14 },
+  ]);
+  assert(rows.baseBonusPct === 18 && rows.bonusPerTierPct === 7, 'mixed rows merge');
+  assert(rows.maxTier === 4 && rows.contractGemReward === 14, 'specific rows win');
+  const applied = applySupplyChainConfig({ ...row, maxTier: 2, contractGemReward: 8 });
+  assert(applied.baseBonusPct === 20 && applied.maxTier === 2 && applied.contractGemReward === 8, 'live tuning');
+  applySupplyChainConfig(SUPPLY_CHAIN_DEFAULTS);
+  assert(normalizeSupplyChainConfig({ max_tier: 9 }).maxTier === 5, 'tier cap clamps');
+  assert(normalizeSupplyChainConfig({ contract_minutes_required: 0 }).contractMinutesRequired === undefined, 'invalid duration');
 });
 
 check('exchange: buying escalates that target cost, increments today and stops at the daily cap', () => {
@@ -2232,6 +2265,83 @@ check('world: trade routes connect cities, cost once and boost both ends', () =>
   assert(World.switchCity(state, 'founders-row', T0 + 600).ok, 'return to origin');
   assert(Trade.tradeMultiplier(state, 'founders-row') > 1, 'other endpoint is boosted');
   assert(!Trade.createTradeRoute(state, 'copperfield', T0 + 700).ok, 'duplicate route is refused');
+});
+
+check('supply chains: routes auto-pair businesses, ship cargo and upgrade tiers', () => {
+  const state = worldGame();
+  addMoney(state, 'cash', 100_000_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  setPrestige(state, 2);
+  assert(World.switchCity(state, 'copperfield', T0 + 100).ok, 'enter supplier city');
+  addMoney(state, 'copper', 100_000_000);
+  Biz.openBusiness(state, 'area1-b1', T0 + 200);
+  Biz.buyStation(state, 'area1-b1', 0, T0 + 200);
+  const created = Trade.createTradeRoute(state, 'founders-row', T0 + 1000);
+  assert(created.ok, created.reason);
+  const route = created.route;
+  assert(route.supply && route.supply.supplierBusinessId && route.supply.consumerBusinessId, 'auto-paired businesses');
+  assert(route.supply.supplierBusinessId === 'area1-b1', 'upstream supplier');
+  assert(route.supply.consumerBusinessId === 'area1-b1', 'downstream consumer');
+  assert(route.supply.tier === 1 && route.supplyBonusPct === 15, 'starts at tier 1 and 15%');
+  assert(route.supply.cargo === 'Fresh Produce', `cargo ${route.supply.cargo}`);
+  assert(Trade.supplyCargoFor('area4', 'area5', 1) === 'Raw Materials', 'industrial tier 1');
+  assert(Trade.supplyCargoFor('area4', 'area5', 2) === 'Refined Alloys', 'industrial tier 2');
+  assert(Trade.supplyCargoFor('area4', 'area7', 4) === 'Microchips', 'industrial tier 4');
+  assert(Trade.supplyCargoFor('area6', 'area3', 1) === 'Luxury Goods', 'luxury cargo');
+
+  const quote = Trade.supplyContractQuote(state, route.id, T0 + 2000);
+  assert(quote.ok && quote.tier === 1 && quote.cost > 0, 'contract quote');
+  assert(quote.waiting && quote.canFulfill, 'can pay before the shipment completes');
+  const done = Trade.supplyContractQuote(state, route.id, T0 + 2000 + 16 * 60_000);
+  assert(done.shipmentComplete && done.cost === 0, 'waiting completes the shipment');
+  const gems = balanceOf(state, 'gems');
+  const fulfilled = Trade.fulfillSupplyContract(state, route.id, T0 + 2000);
+  assert(fulfilled.ok && fulfilled.tier === 2 && fulfilled.bonusPct === 25, 'tier 2 and +25%');
+  assert(fulfilled.gems === 10 && balanceOf(state, 'gems') === gems + 10, 'contract Gems paid');
+  assert(route.supply.contractStartedAt === T0 + 2000, 'shipment timer resets');
+  for (let tier = 2; tier < 5; tier += 1) {
+    assert(Trade.fulfillSupplyContract(state, route.id, T0 + 3000).ok, `tier ${tier + 1}`);
+  }
+  assert(route.supply.tier === 5 && route.supplyBonusPct === 55, 'caps at tier 5 and +55%');
+  assert(!Trade.fulfillSupplyContract(state, route.id, T0 + 4000).ok, 'max tier refuses');
+
+  assert(World.switchCity(state, 'founders-row', T0 + 5000).ok, 'return to consumer city');
+  const supplierSnapshot = state.world.cities.copperfield.snapshot.businesses['area1-b1'];
+  const active = Trade.supplyBonusForBusiness(state, 'area1-b1', T0 + 5000);
+  assert(active.role === 'consumer' && active.active, 'consumer bonus active');
+  const boosted = Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0 + 5000);
+  supplierSnapshot.damage = { status: 'damaged', penalty: 0.2 };
+  const paused = Trade.supplyBonusForBusiness(state, 'area1-b1', T0 + 5000);
+  assert(!paused.active && paused.bonusPct === 0, 'damaged upstream pauses the bonus');
+  const base = Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0 + 5000);
+  assert(base > 0 && near(boosted / base, 1.55), `downstream multiplier ${boosted / base}`);
+  const badge = UI.interiorPanel(state, 'area1-b1', 0);
+  assert(badge.includes('Receiving') && badge.includes('BONUS PAUSED'), 'interior route badge');
+});
+
+check('supply chains: pairings, tiers, cargo and contract timers survive save/load', () => {
+  const state = worldGame();
+  addMoney(state, 'cash', 100_000_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.buyStation(state, 'area1-b1', 0, T0);
+  setPrestige(state, 2);
+  World.switchCity(state, 'copperfield', T0 + 100);
+  addMoney(state, 'copper', 100_000_000);
+  Biz.openBusiness(state, 'area1-b1', T0 + 200);
+  Biz.buyStation(state, 'area1-b1', 0, T0 + 200);
+  const route = Trade.createTradeRoute(state, 'founders-row', T0 + 1000).route;
+  assert(Trade.fulfillSupplyContract(state, route.id, T0 + 1000).ok, 'tier before save');
+  saveState(state, T0 + 1500);
+  const loaded = loadState();
+  const saved = Trade.tradeRoutes(loaded.state)[0];
+  assert(saved.supply.supplierBusinessId === 'area1-b1' && saved.supply.tier === 2, 'pairing and tier survive');
+  assert(saved.supply.cargo === 'Fresh Produce' && saved.supply.contractGemReward === undefined, 'cargo survives');
+  assert(saved.supply.contractStartedAt === T0 + 1000, 'contract timer survives');
+  assert(saved.supplyTier === 2 && saved.supplyBonusPct === 25, 'route aliases survive');
+  const modal = UIWorld.modalTradeRoutes(loaded.state, saved.id);
+  assert(modal.includes('Supply Contracts') && modal.includes('TIER 2/5'), 'supply contract panel');
+  assert(modal.includes('data-action="fulfillSupplyContract"') || modal.includes('Maxed'), 'contract action');
 });
 
 check('world: managers are city-local, improve idle policy and take upkeep', () => {

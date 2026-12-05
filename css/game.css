@@ -4699,3 +4699,67 @@ button.block-head {
 .ad-reward small { font-size: 11px; color: var(--muted); }
 .reward-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
 .reward-grid .btn { white-space: normal; line-height: 1.35; text-align: center; }
+
+/* Supply-chain routes: contracts in the trade panel and the interior badge. */
+.drawer-supply-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  padding: 3px 7px;
+  border: 1px solid rgba(245, 196, 81, 0.32);
+  border-radius: 999px;
+  background: rgba(245, 196, 81, 0.07);
+  color: var(--gold);
+  font: inherit;
+  font-size: 9px;
+  cursor: pointer;
+}
+.drawer-supply-badge small { color: var(--muted); font-size: 7px; letter-spacing: 0.04em; }
+.drawer-supply-badge.is-paused { border-color: rgba(224, 87, 79, 0.36); color: #f09a94; background: rgba(224, 87, 79, 0.07); }
+
+.supply-contracts-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 9px 0 5px;
+}
+.supply-contracts-head h3 { margin: 2px 0 0; font-size: 14px; }
+.supply-contracts { display: grid; gap: 7px; max-height: 38dvh; overflow-y: auto; padding-right: 2px; }
+.supply-contract {
+  display: grid;
+  gap: 6px;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+}
+.supply-contract.is-focused { border-color: rgba(245, 196, 81, 0.65); box-shadow: 0 0 0 1px rgba(245, 196, 81, 0.22); }
+.supply-contract.is-paused { border-color: rgba(224, 87, 79, 0.28); }
+.supply-contract-head { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 7px; }
+.supply-contract-head > div { min-width: 0; }
+.supply-contract-head strong, .supply-contract-head small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.supply-contract-head strong { font-size: 11px; }
+.supply-contract-head small { color: var(--muted); font-size: 8px; }
+.supply-cargo-icon {
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  border: 1px solid rgba(245, 196, 81, 0.28);
+  border-radius: 9px;
+  background: rgba(245, 196, 81, 0.06);
+  font-size: 15px;
+}
+.supply-contract-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; color: var(--muted); font-size: 8px; }
+.supply-contract-meta .tag { font-size: 7px; }
+.supply-contract-action { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.supply-contract-action small { color: var(--muted); font-size: 8px; line-height: 1.35; }
+.supply-contract-action .btn { flex: 0 0 auto; white-space: nowrap; }
+@media (max-width: 520px) {
+  .supply-contract-head { grid-template-columns: auto 1fr; }
+  .supply-contract-head > .tag { grid-column: 2; justify-self: start; }
+  .supply-contract-action { align-items: stretch; flex-direction: column; }
+  .supply-contract-action .btn { width: 100%; }
+}

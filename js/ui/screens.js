@@ -36,6 +36,7 @@ import {
 } from '../core/business.js';
 import { districtUnlockInfo, objectiveFor } from '../core/progression.js';
 import { exchangeQuote, exchangeSource, starterSeedFloor } from '../core/exchange.js';
+import { supplyBonusForBusiness } from '../core/trade.js';
 import * as Crisis from '../core/crisis.js';
 import { LEASE_CRISIS, STRIKE } from '../data/crisis.js';
 import { clockLabel, gameDayOf } from '../core/events.js';
@@ -798,6 +799,13 @@ export function interiorPanel(state, businessId, selectedIndex = 0) {
   const showExchange = row.unlocked && !canPay(state, snapshot.currency, row.cost);
   const quote = Crisis.damageQuote(state, businessId);
   const repairAffordable = quote ? canPay(state, quote.currency, quote.payable) : false;
+  const supply = supplyBonusForBusiness(state, businessId);
+  const supplyBadge = supply.route && supply.info
+    ? `<button type="button" class="drawer-supply-badge ${supply.info.active ? '' : 'is-paused'}" data-action="openTradeRoutes" data-route="${supply.route.id}" title="Inspect this supply-chain route">
+        <span>${supply.role === 'supplier' ? 'Shipping' : 'Receiving'} ${esc(supply.info.cargo)}${supply.role === 'consumer' ? ` (+${Math.round(supply.info.bonusPct)}%)` : ''}</span>
+        <small>${supply.info.active ? 'SUPPLY ACTIVE' : 'BONUS PAUSED'}</small>
+      </button>`
+    : '';
   const overdrive = tapOverdriveOf(business);
   const workerButton = !canWork
     ? '<span class="drawer-slot-empty">Workers unavailable while this business is closed</span>'
@@ -812,7 +820,7 @@ export function interiorPanel(state, businessId, selectedIndex = 0) {
       ${roles.map((entry) => `<span class="drawer-pipe-node ${rows[entry.index]?.built ? 'is-built' : ''} ${entry.index === index ? 'is-selected' : ''}">${entry.code}<i>${entry.icon}</i></span>`).join('<b class="drawer-pipe-line"></b>')}
     </div>
     <div class="drawer-head">
-      <div class="drawer-title"><span>STATION ${role.code} · ${esc(snapshot.def.name.toUpperCase())}</span><h3>${role.icon} ${esc(role.name)}</h3><small>${row.built ? `${esc(row.name)} · Lv ${level}` : row.unlocked ? 'Blueprint ready to build' : 'Locked behind the previous station'}</small></div>
+      <div class="drawer-title"><span>STATION ${role.code} · ${esc(snapshot.def.name.toUpperCase())}</span><h3>${role.icon} ${esc(role.name)}</h3><small>${row.built ? `${esc(row.name)} · Lv ${level}` : row.unlocked ? 'Blueprint ready to build' : 'Locked behind the previous station'}</small>${supplyBadge}</div>
       <div class="drawer-level-wrap">
         ${overdrive?.index === index ? '<span class="drawer-overdrive">⚡ 2×</span>' : ''}
         <span class="drawer-level">${row.built ? `Lv ${level}` : 'LOCKED'}</span>

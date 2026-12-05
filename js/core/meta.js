@@ -130,12 +130,43 @@ export function normalizeWorld(raw, now = Date.now()) {
         ? saved.trade.routes
           .filter((route) => route && CITY_IDS.has(route.from) && CITY_IDS.has(route.to) && route.from !== route.to)
           .slice(0, TRADE.maxRoutes)
-          .map((route, index) => ({
-            id: typeof route.id === 'string' ? route.id : `route-${index + 1}`,
-            from: route.from,
-            to: route.to,
-            createdAt: Number.isFinite(Number(route.createdAt)) ? Number(route.createdAt) : now,
-          }))
+          .map((route, index) => {
+            const savedSupply = route.supply && typeof route.supply === 'object'
+              && typeof route.supply.supplierBusinessId === 'string'
+              && typeof route.supply.consumerBusinessId === 'string'
+              ? route.supply
+              : null;
+            return {
+              id: typeof route.id === 'string' ? route.id : `route-${index + 1}`,
+              from: route.from,
+              to: route.to,
+              createdAt: Number.isFinite(Number(route.createdAt)) ? Number(route.createdAt) : now,
+              ...(savedSupply ? {
+                supply: {
+                  supplierBusinessId: savedSupply.supplierBusinessId,
+                  consumerBusinessId: savedSupply.consumerBusinessId,
+                  supplierDistrictId: typeof savedSupply.supplierDistrictId === 'string' ? savedSupply.supplierDistrictId : undefined,
+                  consumerDistrictId: typeof savedSupply.consumerDistrictId === 'string' ? savedSupply.consumerDistrictId : undefined,
+                  cargo: typeof savedSupply.cargo === 'string' ? savedSupply.cargo : 'Raw Materials',
+                  tier: Math.max(1, Math.min(5, Math.floor(Number(savedSupply.tier) || 1))),
+                  contracts: Math.max(0, Math.floor(Number(savedSupply.contracts) || 0)),
+                  contractStartedAt: Number.isFinite(Number(savedSupply.contractStartedAt))
+                    ? Number(savedSupply.contractStartedAt)
+                    : Number(route.createdAt) || now,
+                  lastContractAt: Number.isFinite(Number(savedSupply.lastContractAt))
+                    ? Number(savedSupply.lastContractAt)
+                    : null,
+                },
+                supplierBusinessId: savedSupply.supplierBusinessId,
+                consumerBusinessId: savedSupply.consumerBusinessId,
+                supplyTier: Math.max(1, Math.min(5, Math.floor(Number(savedSupply.tier) || 1))),
+                cargo: typeof savedSupply.cargo === 'string' ? savedSupply.cargo : 'Raw Materials',
+                supplyBonusPct: Number.isFinite(Number(route.supplyBonusPct))
+                  ? Number(route.supplyBonusPct)
+                  : undefined,
+              } : {}),
+            };
+          })
           .filter((route, index, routes) => routes.findIndex((other) => (
             other.from === route.from && other.to === route.to
           ) || (

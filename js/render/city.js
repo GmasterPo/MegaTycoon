@@ -6,6 +6,7 @@
 
 import { DISTRICTS, DISTRICT_BY_ID, BUSINESS_BY_ID } from '../data/config.js';
 import { CITY_BY_ID } from '../data/world.js';
+import { supplyRoutesForCity } from '../core/trade.js';
 import { hasLifetimeVip } from '../core/vip.js';
 import { ENVIRONMENT_BY_ID, FOUNDER_MONUMENT } from '../core/perks.js';
 import {
@@ -178,6 +179,33 @@ function roundRect(ctx, x, y, w, h, r) {
 
 function truncate(text, max) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function businessPoint(businessId) {
+  const def = BUSINESS_BY_ID[businessId];
+  const district = def ? DISTRICT_BY_ID[def.districtId] : null;
+  if (!district) return null;
+  const rect = buildingRects(district)[def.index];
+  return rect ? { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 } : null;
+}
+
+function cargoTheme(cargo) {
+  if (/microchip/i.test(cargo)) return { icon: '🛩️', color: '#6fd8f5' };
+  if (/alloy/i.test(cargo)) return { icon: '🚚', color: '#cfd6e2' };
+  if (/raw|material/i.test(cargo)) return { icon: '🚚', color: '#d9a06b' };
+  if (/capital/i.test(cargo)) return { icon: '📦', color: '#f5c451' };
+  if (/luxury/i.test(cargo)) return { icon: '📦', color: '#d16bf0' };
+  if (/prepared/i.test(cargo)) return { icon: '🚚', color: '#62c98a' };
+  return { icon: '📦', color: '#9ed36a' };
+}
+
+function routeHash(text) {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
 }
 
 export class CityMap {
@@ -887,6 +915,7 @@ export class CityMap {
     for (const district of DISTRICTS) {
       if (this.state.districts[district.id]?.unlocked && visible(district)) this.drawDistrict(ctx, district, true);
     }
+    this.drawSupplyRoutes(ctx);
     this.drawTraffic(ctx, dtMs);
     for (const district of DISTRICTS) {
       if (!this.state.districts[district.id]?.unlocked && visible(district)) this.drawDistrict(ctx, district, false);
@@ -1449,6 +1478,87 @@ export class CityMap {
       if (abs >= unit) return `${symbols[currency] ?? ''}${(value / unit).toFixed(abs / unit >= 10 ? 0 : 1)}${suffix}`;
     }
     return `${symbols[currency] ?? ''}${Math.round(value)}`;
+  }
+
+  /**
+   * Canvas cargo animation for the active city's supply-chain routes. The truck,
+   * crate or drone leaves the upstream business toward the target-city gate, or
+   * arrives through that gate at the downstream business.
+   */
+  drawSupplyRoutes(ctx) {
+    if (!this.state || !this.city) return;
+    const infos = supplyRoutesForCity(this.state, this.city.id);
+    for (const info of infos) {
+      const outgoing = info.route.from === this.city.id;
+      const endpoint = businessPoint(outgoing ? info.supplierBusinessId : info.consumerBusinessId);
+      if (!endpoint) continue;
+      const hash = routeHash(`${info.route.id}:${this.city.id}`);
+      const edge = hash % 4;
+      const margin = 34;
+      const gate = edge === 0
+        ? { x: margin, y: Math.max(margin, Math.min(WORLD.h - margin, endpoint.y)) }
+        : edge === 1
+          ? { x: WORLD.w - margin, y: Math.max(margin, Math.min(WORLD.h - margin, endpoint.y)) }
+          : edge === 2
+            ? { x: Math.max(margin, Math.min(WORLD.w - margin, endpoint.x)), y: margin }
+            : { x: Math.max(margin, Math.min(WORLD.w - margin, endpoint.x)), y: WORLD.h - margin };
+      const start = outgoing ? endpoint : gate;
+      const end = outgoing ? gate : endpoint;
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const length = Math.max(1, Math.hypot(dx, dy));
+      const control = {
+        x: (start.x + end.x) / 2 - dy / length * Math.min(170, length * 0.18) * (hash % 2 ? 1 : -1),
+        y: (start.y + end.y) / 2 + dx / length * Math.min(170, length * 0.18) * (hash % 2 ? 1 : -1),
+      };
+      const cargo = cargoTheme(info.cargo);
+      const alpha = info.active ? 0.9 : 0.36;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(4, 8, 12, 0.72)';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.quadraticCurveTo(control.x, control.y, end.x, end.y);
+      ctx.stroke();
+      ctx.strokeStyle = cargo.color;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([10, 8]);
+      ctx.lineDashOffset = -(this.time * 24) % 18;
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.quadraticCurveTo(control.x, control.y, end.x, end.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const phase = (this.time * 0.045 + (hash % 997) / 997) % 1;
+      for (const tail of [0.08, 0]) {
+        const t = Math.max(0, Math.min(1, phase - tail));
+        const oneMinus = 1 - t;
+        const x = oneMinus * oneMinus * start.x + 2 * oneMinus * t * control.x + t * t * end.x;
+        const y = oneMinus * oneMinus * start.y + 2 * oneMinus * t * control.y + t * t * end.y;
+        ctx.globalAlpha = tail ? alpha * 0.24 : alpha;
+        ctx.fillStyle = 'rgba(7, 10, 16, 0.9)';
+        ctx.beginPath();
+        ctx.arc(x, y, tail ? 8 : 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = cargo.color;
+        ctx.lineWidth = tail ? 1 : 1.5;
+        ctx.stroke();
+        ctx.font = `${tail ? 10 : 14}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cargo.icon, x, y + 0.5);
+      }
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = cargo.color;
+      ctx.font = '700 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${info.cargo} ${outgoing ? 'SHIPPING' : 'RECEIVING'}`, end.x + (outgoing ? -56 : 58), end.y + (outgoing ? -18 : 18));
+      ctx.restore();
+    }
   }
 
   drawTraffic(ctx, dtMs) {

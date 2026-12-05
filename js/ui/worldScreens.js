@@ -4,7 +4,7 @@
  * without touching business panels.
  */
 
-import { CURRENCIES, DISTRICT_BY_ID, formatNumber } from '../data/config.js';
+import { BUSINESS_BY_ID, CURRENCIES, DISTRICT_BY_ID, formatNumber } from '../data/config.js';
 import { CITIES, PRESTIGE, cityById } from '../data/world.js';
 import { BUNKERS } from '../data/bunkers.js';
 import { MANAGER_TIERS, managerTierDef } from '../data/managers.js';
@@ -20,7 +20,14 @@ import {
 import { bunkerInfo, bunkerShop, buildingCost } from '../core/bunkers.js';
 import { balanceOf, money } from '../core/economy.js';
 import { managerSummary, managerOf } from '../core/managers.js';
-import { tradeMultiplier, tradeRouteCost, canCreateTradeRoute, tradeRoutes } from '../core/trade.js';
+import {
+  supplyContractQuote,
+  supplyRoutesForCity,
+  tradeMultiplier,
+  tradeRouteCost,
+  canCreateTradeRoute,
+  tradeRoutes,
+} from '../core/trade.js';
 
 const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
@@ -597,14 +604,56 @@ export function modalCityManage(state, cityId) {
   </div>`;
 }
 
-export function modalTradeRoutes(state) {
+function cargoVehicle(cargo) {
+  if (/microchip|capital/i.test(cargo)) return { icon: '🛩️', label: 'drone' };
+  if (/raw|alloy|material/i.test(cargo)) return { icon: '🚚', label: 'truck' };
+  return { icon: '📦', label: 'crate' };
+}
+
+export function modalTradeRoutes(state, focusRouteId = null) {
   const active = cityById(state.world?.activeCityId) ?? CITIES[0];
   const routes = tradeRoutes(state);
+  const supplyRoutes = supplyRoutesForCity(state, active.id);
   const targets = CITIES.filter((city) => city.id !== active.id && state.world?.cities?.[city.id]?.unlocked);
+  const contractCards = supplyRoutes.map((info) => {
+    const quote = supplyContractQuote(state, info.route.id);
+    if (!quote.ok) return '';
+    const supplier = BUSINESS_BY_ID[info.supplierBusinessId]?.name ?? info.supplierBusinessId;
+    const consumer = BUSINESS_BY_ID[info.consumerBusinessId]?.name ?? info.consumerBusinessId;
+    const vehicle = cargoVehicle(info.cargo);
+    const progress = quote.maxed ? 1 : Math.min(1, quote.elapsedMs / Math.max(1, quote.requiredMs));
+    const status = quote.maxed
+      ? 'MAX TIER'
+      : quote.shipmentComplete
+        ? 'SHIPMENT READY'
+        : `${fmtDuration(Math.max(0, quote.requiredMs - quote.elapsedMs))} TO SHIP`;
+    const bonus = info.active ? `+${Math.round(quote.bonusPct)}%` : `+${Math.round(quote.bonusPct)}% (paused)`;
+    const buttonLabel = quote.maxed
+      ? 'Maxed'
+      : quote.cost > 0
+        ? `Fulfill · ${money(quote.currency, quote.cost)}`
+        : 'Complete shipment';
+    const focused = focusRouteId && info.route.id === focusRouteId ? ' is-focused' : '';
+    return `<article class="supply-contract${focused} ${info.active ? '' : 'is-paused'}" style="--c:${active.color}">
+      <div class="supply-contract-head">
+        <span class="supply-cargo-icon" title="${esc(info.cargo)} ${vehicle.label}">${vehicle.icon}</span>
+        <div><span class="eyebrow">SUPPLIER → CONSUMER</span><strong>${esc(supplier)} → ${esc(consumer)}</strong><small>${esc(cityById(info.route.from)?.name ?? info.route.from)} → ${esc(cityById(info.route.to)?.name ?? info.route.to)}</small></div>
+        <span class="tag ${info.active ? 'good' : 'warn'}">TIER ${quote.tier}/${quote.maxTier}</span>
+      </div>
+      <div class="supply-contract-meta"><span>${vehicle.icon} ${esc(info.cargo)}</span><span class="tag ${info.active ? 'gold' : 'warn'}">${bonus}</span><span>${status}</span></div>
+      ${bar(quote.maxed ? 1 : progress, quote.maxed ? 'gold' : info.active ? '' : 'warn')}
+      <div class="supply-contract-action">
+        <small>${quote.maxed ? 'This route has reached its permanent maximum.' : quote.shipmentComplete ? `Shipment arrived — complete for free. Next: Tier ${quote.tier + 1} +${Math.round(quote.nextBonusPct)}% permanent.` : `Pay ${money(quote.currency, quote.cost)} now, or wait for the shipment. Next: +${Math.round(quote.nextBonusPct)}% permanent.`}</small>
+        <button type="button" class="btn small ${quote.canFulfill ? 'primary' : 'ghost'}" data-action="fulfillSupplyContract" data-id="${info.route.id}" ${quote.canFulfill ? '' : 'disabled'}>${buttonLabel}</button>
+      </div>
+    </article>`;
+  }).filter(Boolean).join('');
   return `<div class="modal-card trade-modal" style="--c:${active.color}">
-    <div class="modal-head"><h2>Trade Network</h2>${tag(`${routes.length}/${TRADE.maxRoutes} ROUTES`, routes.length ? 'gold' : '')}</div>
-    <p class="notice">Routes permanently connect two unlocked cities. Each endpoint gains +${Math.round(TRADE.bonusPerRoute * 100)}% gross income per route, up to +${Math.round(TRADE.maxBonus * 100)}%. Costs are paid in ${esc(currencyMeta(active.currency).name)}.</p>
+    <div class="modal-head"><div><span class="eyebrow">SUPPLY-CHAIN TRADE ROUTES</span><h2>Trade Network</h2></div>${tag(`${routes.length}/${TRADE.maxRoutes} ROUTES`, routes.length ? 'gold' : '')}</div>
+    <p class="notice">Routes permanently connect two unlocked cities. Each endpoint gains +${Math.round(TRADE.bonusPerRoute * 100)}% gross income per route, up to +${Math.round(TRADE.maxBonus * 100)}%. Each route also auto-pairs an upstream supplier with a downstream consumer: the consumer gains +${Math.round(TRADE.bonusPerRoute * 100)}% only while upstream stations are active.</p>
     <div class="trade-active"><span class="world-city-icon">${active.icon}</span><div><small>ACTIVE HUB</small><strong>${esc(active.name)}</strong></div><span class="tag good">+${Math.round((tradeMultiplier(state, active.id) - 1) * 100)}% trade</span></div>
+    <div class="supply-contracts-head"><div><span class="eyebrow">AUTO-PAIRED CARGO</span><h3>Supply Contracts</h3></div><span class="muted small">${supplyRoutes.length}/${routes.length} live</span></div>
+    <div class="supply-contracts">${contractCards || '<p class="muted small">No supply contracts yet. Connect your first two cities below to auto-pair supplier and consumer businesses.</p>'}</div>
     <div class="trade-list">
       ${routes.length ? routes.map((route) => `<div class="trade-row"><span>${esc(cityById(route.from)?.name ?? route.from)}</span><strong>⇄</strong><span>${esc(cityById(route.to)?.name ?? route.to)}</span><small>+${Math.round(TRADE.bonusPerRoute * 100)}% both ends</small></div>`).join('') : '<p class="muted small">No routes yet. Connect your first two cities below.</p>'}
     </div>

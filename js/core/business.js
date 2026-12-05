@@ -41,7 +41,7 @@ import { balanceOf, spendMoney } from './economy.js';
 import { founderMonumentMultiplier } from './perks.js';
 import { prestigeIncomeFactor } from './meta.js';
 import { bunkerCurrencyMultiplier } from './bunkers.js';
-import { tradeMultiplier } from './trade.js';
+import { supplyBonusForBusiness, tradeMultiplier } from './trade.js';
 
 const typeCache = new Map();
 
@@ -180,14 +180,20 @@ export function damageFactor(business) {
 }
 
 /** Gross income per second, before lease suspension; includes VP and boosts. */
-export function grossIncomeOf(state, business, now = Date.now()) {
+export function grossIncomeOf(state, business, now = Date.now(), options = {}) {
   if (!business?.unlocked) return 0;
   const vp = vpMultiplierForBusiness(business);
   const boost = boostMultiplier(state, business.id, now);
   const prestige = prestigeIncomeFactor(state);
   const currency = currencyOfBusiness(business.id);
   const bunkerShop = bunkerCurrencyMultiplier(state, currency);
-  return productivityOf(state, business, now) * GAME.ratePerProductivity * vp * boost * prestige * rewardedIncomeMultiplier(state, now) * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business) * founderMonumentMultiplier(state);
+  // Supply-chain bonuses are additive to the normal route bonus and never
+  // replace production: an idle or damaged upstream simply contributes 0%.
+  const supply = options.supply === false
+    ? { bonusPct: 0 }
+    : supplyBonusForBusiness(state, business.id, now);
+  const supplyMultiplier = 1 + (Number(supply?.bonusPct) || 0) / 100;
+  return productivityOf(state, business, now) * GAME.ratePerProductivity * vp * boost * prestige * rewardedIncomeMultiplier(state, now) * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business) * founderMonumentMultiplier(state) * supplyMultiplier;
 }
 
 /**

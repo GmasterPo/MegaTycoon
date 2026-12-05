@@ -97,6 +97,16 @@ export const CURRENCY_EXCHANGE_DEFAULTS = Object.freeze({
   dailyCap: 5,
 });
 
+/** Safe `game_config.supply_chain_routes` defaults. */
+export const SUPPLY_CHAIN_DEFAULTS = Object.freeze({
+  enabled: true,
+  baseBonusPct: 15,
+  bonusPerTierPct: 10,
+  maxTier: 5,
+  contractMinutesRequired: 15,
+  contractGemReward: 10,
+});
+
 /** Live exchange tuning after `game_config.currency_exchange` is applied. */
 const LIVE_CURRENCY_EXCHANGE = { ...CURRENCY_EXCHANGE_DEFAULTS };
 
@@ -175,6 +185,7 @@ export const GAME_CONFIG_DEFAULTS = Object.freeze({
     incomeMultiplier: 1,
   }),
   currencyExchange: CURRENCY_EXCHANGE_DEFAULTS,
+  supplyChain: SUPPLY_CHAIN_DEFAULTS,
 });
 
 /**
@@ -932,4 +943,55 @@ export function formatNumber(value, decimals = 0) {
 
 export function currencyLabel(id) {
   return CURRENCIES[id] ?? CURRENCIES.cash;
+}
+
+/** Live supply-chain tuning after `game_config.supply_chain_routes`. */
+const LIVE_SUPPLY_CHAIN = { ...SUPPLY_CHAIN_DEFAULTS };
+
+export function supplyChainConfig() {
+  return { ...LIVE_SUPPLY_CHAIN };
+}
+
+export function normalizeSupplyChainConfig(value) {
+  const config = {};
+  const source = configObject(value);
+  if (!source) return config;
+  const enabled = configBoolean(source.enabled);
+  if (enabled !== undefined) config.enabled = enabled;
+  const baseBonus = configNumber(source.baseBonusPct ?? source.base_bonus_pct);
+  if (baseBonus !== undefined && baseBonus >= 0) config.baseBonusPct = Math.min(500, baseBonus);
+  const tierBonus = configNumber(source.bonusPerTierPct ?? source.bonus_per_tier_pct);
+  if (tierBonus !== undefined && tierBonus >= 0) config.bonusPerTierPct = Math.min(100, tierBonus);
+  const maxTier = configNumber(source.maxTier ?? source.max_tier);
+  if (maxTier !== undefined && maxTier >= 1) config.maxTier = Math.min(5, Math.floor(maxTier));
+  const contractMinutes = configNumber(source.contractMinutesRequired ?? source.contract_minutes_required);
+  if (contractMinutes !== undefined && contractMinutes >= 1) config.contractMinutesRequired = Math.min(10_080, contractMinutes);
+  const gemReward = configNumber(source.contractGemReward ?? source.contract_gem_reward);
+  if (gemReward !== undefined && gemReward >= 0) config.contractGemReward = Math.min(10_000, Math.floor(gemReward));
+  return config;
+}
+
+/** Merge the `supply_chain_routes` row and its individual tuning rows. */
+export function supplyChainFromRows(rows) {
+  const config = {};
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object' || !row.key) continue;
+    if (row.key === 'supply_chain_routes') {
+      Object.assign(config, normalizeSupplyChainConfig(row.value));
+      continue;
+    }
+    const key = String(row.key);
+    if (!key.startsWith('supply_chain_')) continue;
+    const field = key.slice('supply_chain_'.length);
+    Object.assign(config, normalizeSupplyChainConfig({ [field]: row.value }));
+  }
+  return config;
+}
+
+export function applySupplyChainConfig(value) {
+  const values = normalizeSupplyChainConfig(value);
+  for (const key of ['enabled', 'baseBonusPct', 'bonusPerTierPct', 'maxTier', 'contractMinutesRequired', 'contractGemReward']) {
+    if (values[key] !== undefined) LIVE_SUPPLY_CHAIN[key] = values[key];
+  }
+  return supplyChainConfig();
 }
