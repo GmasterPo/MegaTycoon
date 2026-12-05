@@ -69,6 +69,7 @@ const game = {
   leaseWarnedAt: {},
   cityMap: null,
   interior: null,
+  interiorStation: 0,
   bunkerId: null,
   worldFilter: 'all',
   businessFilter: 'all',
@@ -561,7 +562,7 @@ function refresh(force = false) {
         if (manage) manage.dataset.id = game.businessId;
         $('screen-interior')?.classList.toggle('is-vip-boosted', Boolean(snapshot.boost));
       }
-      setHTML($('interior-panel'), UI.interiorPanel(state, game.businessId));
+      setHTML($('interior-panel'), UI.interiorPanel(state, game.businessId, game.interiorStation));
       break;
     }
     case 'businesses':
@@ -668,7 +669,10 @@ function enterBusiness(businessId) {
     return;
   }
   game.businessId = businessId;
+  const rows = Biz.stationRows(game.state, businessId);
+  game.interiorStation = rows.find((row) => row.built)?.index ?? 0;
   game.interior?.setBusiness(game.state, businessId);
+  game.interior?.select(game.interiorStation);
   showScreen('interior');
 }
 
@@ -1219,27 +1223,47 @@ const actions = {
     enterBusiness(id);
   },
   buyStation(el) {
-    const result = Biz.buyStation(game.state, el.dataset.id, Number(el.dataset.index));
+    const index = Number(el.dataset.index);
+    const result = Biz.buyStation(game.state, el.dataset.id, index);
     if (!result.ok) {
       toast(explain(result, Biz.currencyOfBusiness(el.dataset.id)), 'bad');
       return;
     }
-    game.interior?.pulse(Number(el.dataset.index));
+    game.interiorStation = index;
+    game.interior?.select(index);
+    game.interior?.pulse(index);
     sound('good');
     toast(`Station built · ${money(result.currency, result.cost)}`, 'good');
     safeSave();
     refresh(true);
   },
   upgradeStation(el) {
+    const businessId = el.dataset.id;
     const index = Number(el.dataset.index);
-    const result = Biz.upgradeStationAt(game.state, el.dataset.id, index);
-    if (!result.ok) {
-      toast(explain(result, Biz.currencyOfBusiness(el.dataset.id)), 'bad');
-      return;
+    const mode = el.dataset.count ?? '1';
+    const limit = mode === 'max' ? 500 : Math.max(1, Math.min(100, Number(mode) || 1));
+    let purchased = 0;
+    let totalCost = 0;
+    let level = 0;
+    for (let step = 0; step < limit; step += 1) {
+      const result = Biz.upgradeStationAt(game.state, businessId, index);
+      if (!result.ok) {
+        if (purchased === 0) {
+          toast(explain(result, Biz.currencyOfBusiness(businessId)), 'bad');
+          return;
+        }
+        break;
+      }
+      purchased += 1;
+      totalCost += result.cost;
+      level = result.level;
     }
+    if (!purchased) return;
+    game.interiorStation = index;
+    game.interior?.select(index);
     game.interior?.pulse(index);
     sound('good');
-    toast(`Station upgraded to level ${result.level} · ${money(result.currency, result.cost)}`, 'good');
+    toast(`Station ${index + 1} upgraded ${purchased}× to level ${level} · ${money(Biz.currencyOfBusiness(businessId), totalCost)}`, 'good');
     safeSave();
     refresh(true);
   },
@@ -2437,8 +2461,16 @@ async function start() {
       const rows = Biz.stationRows(game.state, game.businessId);
       const row = rows[index];
       if (!row) return;
-      const action = row.built ? actions.upgradeStation : actions.buyStation;
-      action({ dataset: { id: game.businessId, index: String(index) } });
+      game.interiorStation = index;
+      game.interior?.select(index);
+      if (row.built) {
+        const result = Biz.activateTapOverdrive(game.state, game.businessId, index);
+        if (result.ok) {
+          game.interior?.overdrive(index);
+          sound('good');
+        }
+      }
+      refresh(true);
     },
   });
 

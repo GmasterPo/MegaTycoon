@@ -106,19 +106,44 @@ export function crisisStatusOf(business) {
 }
 
 /** Unmodified productivity (uses the toolkit station maths + all multipliers). */
-export function productivityOf(state, business) {
+export function productivityOf(state, business, now = Date.now()) {
   if (!business?.unlocked) return 0;
   const crisis = crisisStatusOf(business);
   if (crisis === 'destroyed' || crisis === 'foreclosed' || crisis === 'strike') return 0;
   const district = districtOf(business.id);
   const levelMultiplier = GAME.businessLevelMultiplier ** (business.level - 1);
   const ownershipMultiplier = business.owned ? 1 + GAME.ownershipBonus : 1;
-  const { total } = toolkitBusinessProductivity(business.stations, stationTypes(business.id), {
+  const { total, byStation } = toolkitBusinessProductivity(business.stations, stationTypes(business.id), {
     workerBonus: teamBonus(state, business),
     multipliers: [levelMultiplier, ownershipMultiplier, district.costScale],
     config: TOOLKIT_CONFIG,
   });
-  return total;
+  const tap = tapOverdriveOf(business, now);
+  const station = tap ? byStation[tap.index] : null;
+  return station ? total + station.productivity * (tap.multiplier - 1) : total;
+}
+
+/** A short station-local tap overdrive, or null when expired. */
+export function tapOverdriveOf(business, now = Date.now()) {
+  const boost = business?.tapOverdrive;
+  if (!boost || !Number.isFinite(boost.expiresAt) || boost.expiresAt <= now) return null;
+  if (!(business.stations?.[boost.index]?.units > 0)) return null;
+  return boost;
+}
+
+/**
+ * A tap on a built station gives that station a brief 2x surge. Tapping again
+ * renews the same local timer instead of stacking another multiplier.
+ */
+export function activateTapOverdrive(state, businessId, stationIndex, now = Date.now()) {
+  const business = state?.businesses?.[businessId];
+  const index = Math.floor(Number(stationIndex));
+  if (!business?.unlocked) return { ok: false, reason: 'business-locked' };
+  if (!business.stations?.[index]?.units) return { ok: false, reason: 'station-locked' };
+  const multiplier = 2;
+  const expiresAt = now + 3000;
+  business.tapOverdrive = { index, multiplier, startedAt: now, expiresAt };
+  return { ok: true, businessId, index, multiplier, expiresAt };
 }
 
 /** Lease status for a business ('current' | 'grace' | 'delinquent' | 'owned'). */
@@ -162,7 +187,7 @@ export function grossIncomeOf(state, business, now = Date.now()) {
   const prestige = prestigeIncomeFactor(state);
   const currency = currencyOfBusiness(business.id);
   const bunkerShop = bunkerCurrencyMultiplier(state, currency);
-  return productivityOf(state, business) * GAME.ratePerProductivity * vp * boost * prestige * rewardedIncomeMultiplier(state, now) * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business) * founderMonumentMultiplier(state);
+  return productivityOf(state, business, now) * GAME.ratePerProductivity * vp * boost * prestige * rewardedIncomeMultiplier(state, now) * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business) * founderMonumentMultiplier(state);
 }
 
 /**
@@ -362,13 +387,14 @@ export function upgradeStationAt(state, businessId, stationIndex, now = Date.now
 }
 
 /** Per-station rows for the interior and management UI. */
-export function stationRows(state, businessId) {
+export function stationRows(state, businessId, now = Date.now()) {
   const business = state.businesses[businessId];
   const types = stationTypes(businessId);
   const district = districtOf(businessId);
   const levelMultiplier = GAME.businessLevelMultiplier ** (business.level - 1);
   const ownershipMultiplier = business.owned ? 1 + GAME.ownershipBonus : 1;
   const bonus = teamBonus(state, business);
+  const tap = tapOverdriveOf(business, now);
 
   return types.map((type, index) => {
     const station = business.stations[index];
@@ -380,7 +406,7 @@ export function stationRows(state, businessId) {
           workerBonus: bonus,
           multipliers: [levelMultiplier, ownershipMultiplier, district.costScale],
           config: TOOLKIT_CONFIG,
-        })
+        }) * (tap?.index === index ? Math.max(1, Number(tap.multiplier) || 2) : 1)
       : 0;
     return {
       index,
@@ -641,7 +667,7 @@ export function businessSnapshot(state, businessId, now = Date.now()) {
   const weeklyIncome = income * (GAME.weekMs / 1000);
   const vp = vpSummary(business);
   const boost = activeBoost(state, businessId, now);
-  const baseProductivity = productivityOf(state, business);
+  const baseProductivity = productivityOf(state, business, now);
   return {
     id: businessId,
     def,

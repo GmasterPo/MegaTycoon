@@ -2866,6 +2866,37 @@ check('ads: the 2× income boost doubles income, caps at 2× and extends on a se
   state.rewardedBoost = null;
 });
 
+check('interior: a station tap triggers a 3-second local 2x overdrive only on that station', () => {
+  const state = freshGame();
+  addMoney(state, 'cash', 2_000_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 6; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  const before = Biz.stationRows(state, 'area1-b1', T0);
+  const result = Biz.activateTapOverdrive(state, 'area1-b1', 1, T0);
+  assert(result.ok && result.multiplier === 2, 'overdrive activated');
+  const during = Biz.stationRows(state, 'area1-b1', T0 + 1000);
+  assert(Math.abs(during[1].income - before[1].income * 2) < 1e-9, 'selected station doubles');
+  assert(Math.abs(during[0].income - before[0].income) < 1e-9, 'other stations unchanged');
+  assert(Biz.tapOverdriveOf(state.businesses['area1-b1'], T0 + 3001) === null, 'overdrive expires');
+  const expired = Biz.stationRows(state, 'area1-b1', T0 + 3001);
+  assert(Math.abs(expired[1].income - before[1].income) < 1e-9, 'income returns after the surge');
+});
+
+check('interior: drawer names the selected station and exposes 1x/10x/Max upgrades', () => {
+  const state = freshGame();
+  addMoney(state, 'cash', 2_000_000);
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 6; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  const html = UI.interiorPanel(state, 'area1-b1', 1);
+  assert(html.includes('STATION 02') && html.includes('Roast Deck'), 'themed selected station');
+  assert(html.includes('data-action="upgradeStation"') && html.includes('data-count="1"'), '1x upgrade');
+  assert(html.includes('data-count="10"') && html.includes('data-count="max"'), '10x and Max upgrades');
+  assert(html.includes('ASSIGNED WORKER') && html.includes('data-action="assignMenu"'), 'worker slot action');
+  assert(html.includes('Milestone 25'), 'milestone progress');
+  const locked = UI.interiorPanel(state, 'area1-b1', 5);
+  assert(locked.includes('Dispatch Vault'), 'dispatch vault role');
+});
+
 check('promo rewards: gross time-warp cash and the highest district scale dynamically', () => {
   const state = freshGame();
   addMoney(state, 'cash', 20_000_000);

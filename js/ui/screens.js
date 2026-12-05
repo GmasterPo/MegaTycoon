@@ -29,6 +29,7 @@ import {
   leaseStateOf,
   slotUpgradeCost,
   stationRows,
+  tapOverdriveOf,
   cashCrateValue,
 } from '../core/business.js';
 import { districtUnlockInfo, objectiveFor } from '../core/progression.js';
@@ -48,6 +49,7 @@ import { STORAGE } from '../core/state.js';
 import { accountStatus } from '../net/server.js';
 import { CITY_BY_ID } from '../data/world.js';
 import { STORE_CATEGORIES } from '../data/store.js';
+import { facilityRole, facilityRoles } from '../data/facilities.js';
 import { BOOST_TIERS, STACKING_NOTE, TIME_SKIPS, VIP, VP } from '../data/vip.js';
 import { boostTier, hasLifetimeVip, isVipTesting, isVipUnlocked, vipEntitlement } from '../core/vip.js';
 import { CITY_THEMES, ENVIRONMENTS } from '../core/perks.js';
@@ -752,37 +754,78 @@ export function businessScreen(state, businessId) {
 
 /* --------------------------------------------------------- interior panel */
 
-export function interiorPanel(state, businessId) {
+function stationMilestone(level) {
+  const next = level < 25 ? 25 : level < 50 ? 50 : level < 100 ? 100 : 100;
+  const previous = level >= 100 ? 100 : level >= 50 ? 50 : level >= 25 ? 25 : 1;
+  return { next, previous, progress: level >= 100 ? 1 : Math.max(0, Math.min(1, (level - previous) / (next - previous))) };
+}
+
+export function interiorPanel(state, businessId, selectedIndex = 0) {
   const snapshot = businessSnapshot(state, businessId);
   if (!snapshot) return '';
   const rows = stationRows(state, businessId);
   const business = snapshot.business;
-  const workers = business.assignments.map((workerId) => (workerId ? state.workers[workerId] : null));
-  return `<div class="interior-cards">
-    ${crisisCards(state, businessId)}
-    <div class="card compact">
-      <div class="card-head"><h3>Stations</h3><span class="muted">${snapshot.stationsBuilt}/6</span></div>
-      <div class="station-list">
-        ${rows
-          .map((row) => `<div class="station-item ${row.built ? '' : 'locked'}">
-            <span class="si-name"><strong>${esc(row.name)}</strong><small>${row.built ? `Lv ${row.level} · ${money(snapshot.currency, row.income)}/s` : row.unlocked ? 'Not built' : 'Locked'}</small></span>
-            <button type="button" class="btn tiny ${row.built ? 'ghost' : 'primary'}" data-action="${row.built ? 'upgradeStation' : 'buyStation'}" data-id="${businessId}" data-index="${row.index}" ${row.unlocked && canPay(state, snapshot.currency, row.cost) ? '' : 'disabled'}>
-              ${row.built ? money(snapshot.currency, row.cost) : `Build ${money(snapshot.currency, row.cost)}`}
-            </button>
-          </div>`)
-          .join('')}
+  const index = Math.max(0, Math.min(rows.length - 1, Math.floor(Number(selectedIndex) || 0)));
+  const row = rows[index];
+  const role = facilityRole(snapshot.def, index);
+  const roles = facilityRoles(snapshot.def);
+  const level = row.built ? row.level + 1 : 0;
+  const milestone = stationMilestone(level);
+  const worker = index < business.slots && business.assignments[index]
+    ? state.workers[business.assignments[index]]
+    : null;
+  const slotAvailable = index < business.slots;
+  const canWork = businessTakesWorkers(business);
+  const canUpgrade = row.built && canPay(state, snapshot.currency, row.cost);
+  const canBuild = !row.built && row.unlocked && canPay(state, snapshot.currency, row.cost);
+  const quote = Crisis.damageQuote(state, businessId);
+  const repairAffordable = quote ? canPay(state, quote.currency, quote.payable) : false;
+  const overdrive = tapOverdriveOf(business);
+  const workerButton = !canWork
+    ? '<span class="drawer-slot-empty">Workers unavailable while this business is closed</span>'
+    : worker
+      ? `<div class="drawer-worker-chip"><span class="slot-portrait rarity-${worker.rarity}">${worker.portrait}</span><span><strong>${esc(worker.name)}</strong><small>${esc(worker.role)} · Lv ${worker.level}</small></span><button type="button" class="btn tiny ghost" data-action="unassignWorker" data-worker="${worker.id}">Remove</button></div>`
+      : slotAvailable
+        ? `<button type="button" class="btn ghost small" data-action="assignMenu" data-id="${businessId}" data-slot="${index}">Assign worker · slot ${index + 1}</button>`
+        : `<button type="button" class="btn ghost small" data-action="addSlot" data-id="${businessId}" ${business.slots >= GAME.maxWorkerSlots ? 'disabled' : ''}>${business.slots >= GAME.maxWorkerSlots ? 'No worker slot here' : `Add worker slot · ${money(snapshot.currency, slotUpgradeCost(state, businessId))}`}</button>`;
+
+  return `<div class="interior-drawer ${quote ? 'is-hazard' : ''}">
+    <div class="drawer-pipeline" aria-label="Facility pipeline">
+      ${roles.map((entry) => `<span class="drawer-pipe-node ${rows[entry.index]?.built ? 'is-built' : ''} ${entry.index === index ? 'is-selected' : ''}">${entry.code}<i>${entry.icon}</i></span>`).join('<b class="drawer-pipe-line"></b>')}
+    </div>
+    <div class="drawer-head">
+      <div class="drawer-title"><span>STATION ${role.code} · ${esc(snapshot.def.name.toUpperCase())}</span><h3>${role.icon} ${esc(role.name)}</h3><small>${row.built ? `${esc(row.name)} · Lv ${level}` : row.unlocked ? 'Blueprint ready to build' : 'Locked behind the previous station'}</small></div>
+      <div class="drawer-level-wrap">
+        ${overdrive?.index === index ? '<span class="drawer-overdrive">⚡ 2×</span>' : ''}
+        <span class="drawer-level">${row.built ? `Lv ${level}` : 'LOCKED'}</span>
       </div>
     </div>
-    <div class="card compact">
-      <div class="card-head"><h3>Team</h3><span class="muted">+${(snapshot.workerBonus * 100).toFixed(0)}%</span></div>
-      <div class="slot-list">
-        ${workers
-          .map((worker, index) => `<div class="slot-row">${worker ? `<span class="slot-portrait rarity-${worker.rarity}">${worker.portrait}</span><span><strong>${esc(worker.name)}</strong><small>Lv ${worker.level}</small></span>` : `<span class="slot-portrait empty">＋</span><span><small>Empty slot ${index + 1}</small></span>`}
-            <button type="button" class="btn tiny ghost" data-action="${worker ? 'unassignWorker' : 'assignMenu'}" ${worker ? `data-worker="${worker.id}"` : `data-id="${businessId}" data-slot="${index}"`}>${worker ? 'Remove' : 'Assign'}</button>
-          </div>`)
-          .join('')}
-      </div>
-      <div class="kv"><span>Income</span><strong>${money(snapshot.currency, snapshot.income)}/s</strong><span>Lease</span><strong>${business.owned ? 'None' : `${money(snapshot.currency, snapshot.rent)}/wk`}</strong></div>
+    <div class="drawer-kpis">
+      <div><small>OUTPUT</small><strong>${row.built ? `${money(snapshot.currency, row.income)}/s` : '—'}</strong></div>
+      <div><small>FACILITY</small><strong>${snapshot.stationsBuilt}/6 online</strong></div>
+      <div><small>TEAM BONUS</small><strong>+${Math.round(snapshot.workerBonus * 100)}%</strong></div>
+    </div>
+    <div class="drawer-milestone">
+      <div class="drawer-milestone-head"><span>${row.built ? `Milestone ${milestone.next}` : 'Blueprint'}</span><strong>${row.built ? `${Math.round(milestone.progress * 100)}%` : '—'}</strong></div>
+      ${bar(row.built ? milestone.progress : 0, level >= 100 ? 'gold' : '')}
+      <small>${row.built ? (level >= 100 ? 'Gold-trimmed core reached' : `Next visual tier at Lv ${milestone.next}`) : 'Build this station to begin production.'}</small>
+    </div>
+    <div class="drawer-worker">
+      <div class="drawer-label">ASSIGNED WORKER</div>
+      ${workerButton}
+    </div>
+    ${quote ? `<div class="drawer-hazard">
+      <div class="drawer-hazard-head"><span>${quote.icon ?? '⚠️'} ${esc(quote.label ?? 'Facility hazard')}</span><strong>${quote.insured ? `${Math.round(quote.coverage * 100)}% INSURED` : 'UNINSURED'}</strong></div>
+      <small>Output is down ${Math.round(quote.penalty * 100)}% until repairs are paid${quote.insured ? '' : ' · no policy covers this district'}.</small>
+      <button type="button" class="btn warn small" data-action="repairDamage" data-id="${businessId}">Repair for ${money(quote.currency, quote.payable)}${repairAffordable ? '' : ` · need ${money(quote.currency, Math.max(0, quote.payable - balanceOf(state, quote.currency)))} more`}</button>
+    </div>` : ''}
+    <div class="drawer-upgrade-head"><span>UPGRADE ${role.code}</span><small>${row.built ? `Next · ${money(snapshot.currency, row.cost)}` : row.unlocked ? `Build · ${money(snapshot.currency, row.cost)}` : 'Unlock previous station first'}</small></div>
+    <div class="drawer-upgrades">
+      ${row.built
+        ? `<button type="button" class="btn tiny primary" data-action="upgradeStation" data-id="${businessId}" data-index="${index}" data-count="1" ${canUpgrade ? '' : 'disabled'}>1×</button>
+           <button type="button" class="btn tiny ghost" data-action="upgradeStation" data-id="${businessId}" data-index="${index}" data-count="10" ${canUpgrade ? '' : 'disabled'}>10×</button>
+           <button type="button" class="btn tiny gold" data-action="upgradeStation" data-id="${businessId}" data-index="${index}" data-count="max" ${canUpgrade ? '' : 'disabled'}>Max</button>`
+        : `<button type="button" class="btn small primary" data-action="buyStation" data-id="${businessId}" data-index="${index}" ${canBuild ? '' : 'disabled'}>Build station ${role.code}</button>`}
     </div>
   </div>${vipBusinessCard(state, businessId)}`;
 }

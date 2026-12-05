@@ -65,6 +65,7 @@ export function createBusinessState(def) {
     strike: createBusinessCrisis().strike,
     destruction: createBusinessCrisis().destruction,
     damage: createDamageState(),
+    tapOverdrive: null,
     vp: createVpState(),
     history: { earned: 0, leases: 0, invested: 0, purchases: 0 },
   };
@@ -156,6 +157,20 @@ export function createInitialState(now = Date.now()) {
 function numberOr(value, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
+}
+
+function normalizeTapOverdrive(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const index = Math.floor(Number(raw.index));
+  const expiresAt = Number(raw.expiresAt);
+  if (!Number.isInteger(index) || index < 0 || index >= STATION_COUNT) return null;
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+  return {
+    index,
+    multiplier: Math.max(1, Math.min(2, numberOr(raw.multiplier, 2))),
+    startedAt: Math.max(0, numberOr(raw.startedAt, Date.now())),
+    expiresAt,
+  };
 }
 
 function normalizeDamage(raw) {
@@ -319,6 +334,7 @@ export function normalizeState(raw = {}) {
           : [],
       },
       damage: normalizeDamage(saved.damage),
+      tapOverdrive: normalizeTapOverdrive(saved.tapOverdrive),
       vp: {
         level: vpLevel,
         invested: Math.max(0, numberOr(saved.vp?.invested, 0)),

@@ -8,7 +8,7 @@
  * or module graph changes.
  */
 
-const CACHE_VERSION = 'mct-pwa-2026-12-05-49';
+const CACHE_VERSION = 'mct-pwa-2026-12-05-51';
 const CACHE_NAME = `mega-city-tycoon-${CACHE_VERSION}`;
 
 const APP_SHELL = [
@@ -47,6 +47,7 @@ const APP_SHELL = [
   './js/data/bunkers.js',
   './js/data/config.js',
   './js/data/crisis.js',
+  './js/data/facilities.js',
   './js/data/idleEvents.js',
   './js/data/managers.js',
   './js/data/specializations.js',
