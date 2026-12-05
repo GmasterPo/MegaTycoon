@@ -6,7 +6,16 @@
  * Every number comes from `js/core/*`; nothing is faked in the UI.
  */
 
-import { BUSINESS_BY_ID, CURRENCIES, DISTRICT_BY_ID, DISTRICTS, GAME, applyEconomyConfig, formatNumber } from './data/config.js';
+import {
+  BUSINESS_BY_ID,
+  CURRENCIES,
+  DISTRICT_BY_ID,
+  DISTRICTS,
+  GAME,
+  applyCurrencyExchangeConfig,
+  applyEconomyConfig,
+  formatNumber,
+} from './data/config.js';
 import { addMoney, balanceOf, money, unlockedCurrencies } from './core/economy.js';
 import {
   createInitialState,
@@ -22,6 +31,7 @@ import { applyOfflineIncome, accrueInactiveCities, tick, unlockDistrict as unloc
 import * as Biz from './core/business.js';
 import * as Workers from './core/workers.js';
 import * as Store from './core/store.js';
+import * as Exchange from './core/exchange.js';
 import { billing } from './services/billing.js';
 import { AD_PLACEMENTS, initAds, showRewardedAd } from './services/ads.js';
 import * as Reward from './core/rewardedAds.js';
@@ -143,6 +153,10 @@ const REASONS = {
   'unknown-policy': 'Unknown insurance policy',
   'unknown-city': 'Unknown city',
   'unknown-district': 'Unknown district',
+  'exchange-disabled': 'Currency exchange is paused',
+  'unsupported-currency': 'That currency is not in the upward exchange ladder',
+  'base-currency': 'Start the exchange from Gold or higher',
+  'daily-cap': 'Daily exchange cap reached — resets at 00:00 UTC',
 };
 
 function explain(result, fallbackCurrency) {
@@ -1000,6 +1014,31 @@ const actions = {
     game.storeSection = 'currencies';
     game.storeCategory = category.id;
     game.storePending = null;
+    refresh(true);
+  },
+  openCurrencyExchange(el) {
+    const target = el.dataset.currency;
+    if (!Exchange.exchangeSource(target)) return;
+    if (game.screen !== 'store') game.storeReturn = game.screen;
+    game.storeSection = 'currencies';
+    game.storeCategory = target;
+    game.storePending = null;
+    showScreen('store');
+    refreshStorePrices();
+  },
+  exchangeCurrency(el) {
+    const target = el.dataset.target;
+    const key = `exchange:${target}`;
+    if (!brieflyLock(key, 800)) return;
+    const result = Exchange.executeExchange(game.state, target);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'Exchange failed', 'bad');
+      refresh(true);
+      return;
+    }
+    safeSave();
+    sound('gold');
+    toast(`Exchanged ${money(result.quote.source, result.spent)} → ${money(target, result.received)}`, 'gold');
     refresh(true);
   },
   buyVip() {
@@ -2344,15 +2383,19 @@ function refreshGameConfig() {
     .then((config) => {
       game.cloudConfig = config;
       const economy = applyEconomyConfig(config?.economy);
+      const currencyExchange = applyCurrencyExchangeConfig(config?.currencyExchange);
       console.log(
-        `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000}`,
-        { economy: config?.economy ?? null, applied: economy },
+        `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000} · exchange_enabled=${currencyExchange.enabled}`,
+        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange },
       );
       return config;
     })
     .catch((error) => {
-      game.cloudConfig = Net.cachedGameConfig();
-      console.warn('Remote game_config unavailable:', error?.message ?? error);
+      const cached = Net.cachedGameConfig();
+      game.cloudConfig = cached;
+      applyEconomyConfig(cached.economy);
+      applyCurrencyExchangeConfig(cached.currencyExchange);
+      console.warn('Remote game_config unavailable, using the cached tuning:', error?.message ?? error);
       return null;
     });
 }
@@ -2360,7 +2403,9 @@ function refreshGameConfig() {
 async function start() {
   // The cached tuning applies before the first offline payout, so a returning
   // player is paid on the cap from the last fetch; the live fetch follows.
-  applyEconomyConfig(Net.cachedGameConfig().economy);
+  const cachedConfig = Net.cachedGameConfig();
+  applyEconomyConfig(cachedConfig.economy);
+  applyCurrencyExchangeConfig(cachedConfig.currencyExchange);
   // The server is authoritative when reachable: its save wins over the local
   // cache, which only exists for offline play and recovery.
   let server = null;

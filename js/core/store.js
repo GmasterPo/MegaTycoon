@@ -1,7 +1,7 @@
 /**
  * Store domain logic.
  *
- * Deliberately separate from payments and from the internal exchange system:
+ * Deliberately separate from payments and from the upward exchange system:
  * this module only resolves catalog data, reads balances and reports that a
  * purchase is unavailable. It never credits, debits or writes game state.
  */

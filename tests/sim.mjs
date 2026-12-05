@@ -50,13 +50,18 @@ import {
   CURRENCIES,
   DISTRICT_BY_ID,
   DISTRICTS,
+  CURRENCY_EXCHANGE_DEFAULTS,
+  EXCHANGE_TIERS,
   GAME,
   STANDARD_ODDS,
   SYNERGY_BY_BUSINESS,
   SYNERGY_BY_ROLE,
   TOOLKIT_CONFIG,
+  applyCurrencyExchangeConfig,
   applyEconomyConfig,
+  currencyExchangeFromRows,
   economyFromRows,
+  normalizeCurrencyExchangeConfig,
   normalizeEconomyConfig,
 } from '../js/data/config.js';
 import * as World from '../js/core/world.js';
@@ -1000,16 +1005,160 @@ check('store: the Gem wallet exists, persists and starts empty', () => {
   assert(loaded.state.wallets.rubies.balance === state.wallets.rubies.balance, 'other wallets intact');
 });
 
-check('exchange: internal Gem exchange is disabled and read-only', () => {
-  assert(Exchange.EXCHANGE_ENABLED === false, 'must ship disabled');
-  assert(Exchange.exchangeTargets().length === 7, 'seven destinations defined');
-  const quote = Exchange.exchangeQuote({ target: 'cash', gems: 100 });
-  assert(!quote.ok && quote.reason === 'exchange-disabled', 'quote refuses');
+check('exchange: the one-way ladder is strict and remote tuning falls back safely', () => {
+  assert(EXCHANGE_TIERS.join('>') === 'cash>gold>rubies>tokens>platinum>diamonds>credits', 'strict order');
+  assert(Exchange.exchangeSource('cash') === null, 'cash has no source');
+  assert(Exchange.exchangeSource('gold') === 'cash', 'gold comes from cash');
+  assert(Exchange.exchangeSource('credits') === 'diamonds', 'credits comes from diamonds');
+  assert(Exchange.exchangeTargets().join(',') === 'gold,rubies,tokens,platinum,diamonds,credits', 'six upward targets');
+  const parsed = normalizeCurrencyExchangeConfig({
+    enabled: 'false',
+    source_minutes: '60',
+    target_minutes: '15',
+    cost_escalation: '1.8',
+    daily_cap: '3',
+  });
+  assert(parsed.enabled === false, 'boolean parsed');
+  assert(parsed.sourceMinutes === 60 && parsed.targetMinutes === 15, 'minutes parsed');
+  assert(parsed.costEscalation === 1.8 && parsed.dailyCap === 3, 'escalation and cap parsed');
+  assert(normalizeCurrencyExchangeConfig({ source_minutes: 0 }).sourceMinutes === undefined, 'zero minutes ignored');
+  const rows = currencyExchangeFromRows([
+    { key: 'currency_exchange', value: { enabled: true, source_minutes: 90, target_minutes: 30 } },
+    { key: 'currency_exchange_daily_cap', value: 2 },
+    { key: 'currency_exchange_cost_escalation', value: 2 },
+  ]);
+  assert(rows.sourceMinutes === 90 && rows.dailyCap === 2 && rows.costEscalation === 2, 'row merge');
+  applyCurrencyExchangeConfig({ source_minutes: 60, daily_cap: 2 });
+  assert(GAME && Exchange.exchangeQuote(freshGame(), 'gold').reason === 'district-locked', 'live defaults still gate districts');
+  applyCurrencyExchangeConfig(CURRENCY_EXCHANGE_DEFAULTS);
+});
+
+function exchangeGame({ targetProduction = true, targetBuilt = true } = {}) {
   const state = freshGame();
-  const before = stateSnapshot(state);
-  const result = Exchange.executeExchange(state, { target: 'cash', gems: 100 });
-  assert(!result.ok && result.reason === 'exchange-disabled', 'execution refuses');
-  assert(stateSnapshot(state) === before, 'no balances changed');
+  addMoney(state, 'cash', 5_000_000);
+  addMoney(state, 'gold', 5_000_000);
+  state.districts.area2.unlocked = true;
+  Biz.openBusiness(state, 'area1-b1', T0);
+  for (let index = 0; index < 6; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
+  if (!targetBuilt) return state;
+  Biz.openBusiness(state, 'area2-b1', T0);
+  if (targetProduction) {
+    for (let index = 0; index < 6; index += 1) Biz.buyStation(state, 'area2-b1', index, T0);
+  }
+  return state;
+}
+
+check('exchange: cost is prior-tier 120m, payout is target-tier 30m and seed floors cover new districts', () => {
+  const state = exchangeGame({ targetProduction: false });
+  const sourceRate = Exchange.grossDistrictIncome(state, 'area1', T0);
+  const quote = Exchange.exchangeQuote(state, 'gold', T0);
+  assert(quote.ok, quote.reason);
+  assert(quote.source === 'cash' && quote.target === 'gold', 'cash to gold');
+  assert(quote.kind === 'seed', 'no target production gives a seed');
+  assert(quote.payout === Exchange.starterSeedFloor('gold'), 'starter seed floor equals the first business and station');
+  assert(quote.payout >= 540, `seed ${quote.payout}`);
+  assert(near(quote.baseSourceCost, Math.max(sourceRate * 60 * 120, 1260), 1e-9), `base ${quote.baseSourceCost}`);
+  assert(quote.cost >= quote.baseSourceCost, 'rounded cost');
+  assert(quote.tradesUsed === 0 && quote.dailyCap === 5, 'fresh daily ledger');
+
+  const built = exchangeGame();
+  const targetRate = Exchange.grossDistrictIncome(built, 'area2', T0);
+  const paid = Exchange.exchangeQuote(built, 'gold', T0);
+  assert(paid.kind === 'production', 'production payout');
+  assert(paid.payout === Math.max(1, Math.floor(targetRate * 60 * 30)), '30m target production');
+});
+
+check('exchange: live tuning changes the time-warp windows, escalation and cap', () => {
+  const state = exchangeGame();
+  const sourceRate = Exchange.grossDistrictIncome(state, 'area1', T0);
+  const targetRate = Exchange.grossDistrictIncome(state, 'area2', T0);
+  applyCurrencyExchangeConfig({ source_minutes: 60, target_minutes: 15, cost_escalation: 2, daily_cap: 2 });
+  const quote = Exchange.exchangeQuote(state, 'gold', T0);
+  assert(quote.ok, quote.reason);
+  assert(near(quote.baseSourceCost, Math.max(sourceRate * 60 * 60, 1260), 1e-9), '60m source window');
+  assert(quote.payout === Math.max(1, Math.floor(targetRate * 60 * 15)), '15m target window');
+  assert(quote.dailyCap === 2, 'live daily cap');
+  state.currencyExchangeTrades.gold = { date: Exchange.utcDateKey(T0), count: 1 };
+  const escalated = Exchange.exchangeQuote(state, 'gold', T0);
+  assert(near(escalated.cost, Math.ceil(escalated.baseSourceCost * 2), 1e-9), 'live 2x escalation');
+  applyCurrencyExchangeConfig({ enabled: false });
+  assert(Exchange.exchangeQuote(state, 'gold', T0).reason === 'exchange-disabled', 'live pause');
+  applyCurrencyExchangeConfig(CURRENCY_EXCHANGE_DEFAULTS);
+});
+
+check('exchange: buying escalates that target cost, increments today and stops at the daily cap', () => {
+  const state = exchangeGame();
+  const first = Exchange.exchangeQuote(state, 'gold', T0);
+  const beforeSource = balanceOf(state, 'cash');
+  const beforeTarget = balanceOf(state, 'gold');
+  const result = Exchange.executeExchange(state, 'gold', T0);
+  assert(result.ok, result.reason);
+  assert(balanceOf(state, 'cash') === beforeSource - first.cost, 'source debited');
+  assert(balanceOf(state, 'gold') === beforeTarget + first.payout, 'target credited');
+  assert(state.currencyExchangeTrades.gold.count === 1, 'daily count incremented');
+  const second = Exchange.exchangeQuote(state, 'gold', T0);
+  assert(second.tradesUsed === 1, 'second sees one trade');
+  assert(near(second.cost, Math.ceil(second.baseSourceCost * 1.5), 1e-9), `escalated ${second.cost}`);
+  state.currencyExchangeTrades.gold.count = 5;
+  const capped = Exchange.exchangeQuote(state, 'gold', T0);
+  assert(capped.atCap, 'cap reached');
+  assert(Exchange.executeExchange(state, 'gold', T0).reason === 'daily-cap', 'execution refused at cap');
+  state.currencyExchangeTrades.gold = { date: '2000-01-01', count: 5 };
+  const reset = Exchange.exchangeQuote(state, 'gold', T0);
+  assert(reset.tradesUsed === 0, 'stale UTC ledger resets');
+});
+
+check('exchange: the per-target daily ledger survives save/load and stale UTC rows reset', () => {
+  const state = freshGame();
+  const today = Exchange.utcDateKey();
+  state.currencyExchangeTrades.gold = { date: today, count: 3 };
+  saveState(state);
+  const loaded = loadState();
+  assert(loaded.state.currencyExchangeTrades.gold.count === 3, 'today count persisted');
+  assert(loaded.state.currencyExchangeTrades.gold.date === today, 'date persisted');
+  const old = normalizeState({
+    ...state,
+    currencyExchangeTrades: { gold: { date: '2000-01-01', count: 5 } },
+  });
+  assert(old.currencyExchangeTrades.gold.count === 0, 'stale day reset on load');
+  assert(old.currencyExchangeTrades.gold.date === today, 'stale day replaced with today');
+});
+
+check('exchange: the store shows the cash banner, the live quote and the disabled states', () => {
+  const state = exchangeGame({ targetProduction: false });
+  const cash = UI.storeScreen(state, 'currencies', 'cash');
+  assert(cash.includes("Founder's Cash is the base currency — select Gold or higher to convert upward."), 'cash info banner');
+  assert(cash.includes('INTER-DISTRICT EXCHANGE'), 'exchange card exists');
+  const gold = UI.storeScreen(state, 'currencies', 'gold');
+  assert(gold.includes('YOU PAY') && gold.includes('YOU RECEIVE'), 'quote labels');
+  assert(gold.includes('Starter Seed'), 'seed payout tag');
+  assert(gold.includes('Trade 0/5 today • Resets at 00:00 UTC'), 'daily status');
+  assert(gold.includes("Convert Founder's Cash → Gold"), 'full width conversion');
+  assert(!gold.includes('data-action="exchangeCurrency" data-target="gold" disabled'), 'funded conversion enabled');
+  state.wallets.cash.balance = 0;
+  const broke = UI.storeScreen(state, 'currencies', 'gold');
+  assert(broke.includes('data-action="exchangeCurrency" data-target="gold" disabled'), 'unfunded conversion disabled');
+});
+
+check('exchange: insufficient district purchases expose the source-tier shortcut', () => {
+  const state = createInitialState(T0);
+  state.districts.area2.unlocked = true;
+  state.districtFounded.area2 = true;
+  const panel = UI.cityPanel(state, { type: 'business', id: 'area2-b1' });
+  assert(panel.includes('data-action="openCurrencyExchange"'), 'business has exchange shortcut');
+  assert(panel.includes('data-currency="gold"') && panel.includes('Exchange Founder&#39;s Cash'), 'target and source labelled');
+
+  addMoney(state, 'gold', 20_000);
+  assert(Biz.openBusiness(state, 'area2-b1', T0).ok, 'target business opens');
+  spendMoney(state, 'gold', balanceOf(state, 'gold'));
+  const drawer = UI.interiorPanel(state, 'area2-b1', 0);
+  assert(drawer.includes('data-action="openCurrencyExchange"'), 'station has exchange shortcut');
+  assert(drawer.includes('data-currency="gold"'), 'station target pre-selected');
+
+  const cashState = createInitialState(T0);
+  cashState.districtFounded.area1 = true;
+  const cashPanel = UI.cityPanel(cashState, { type: 'business', id: 'area1-b2' });
+  assert(!cashPanel.includes('data-action="openCurrencyExchange"'), 'cash never offers an upward shortcut');
 });
 
 /* --------------------------------------------------------------- VIP core */

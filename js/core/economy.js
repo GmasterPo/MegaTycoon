@@ -3,8 +3,9 @@
  *
  * Each of the seven currencies is its own toolkit wallet, so every credit and
  * debit is validated (no negative balances, NaN-safe) and every district's money
- * stays separate. No conversion between currencies is offered: progression is
- * gated by district, exactly as the design requires.
+ * stays separate. The only conversion is the explicit upward exchange in
+ * `core/exchange.js`, which debits one wallet and credits the next tier; no
+ * implicit or downward conversion exists.
  */
 
 import {

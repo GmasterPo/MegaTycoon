@@ -10,6 +10,8 @@ import {
   CURRENCY_ORDER,
   DISTRICT_BY_ID,
   DISTRICTS,
+  EXCHANGE_DISTRICTS,
+  EXCHANGE_TIERS,
   GAME,
   PITY,
   RARITIES,
@@ -33,6 +35,7 @@ import {
   cashCrateValue,
 } from '../core/business.js';
 import { districtUnlockInfo, objectiveFor } from '../core/progression.js';
+import { exchangeQuote, exchangeSource, starterSeedFloor } from '../core/exchange.js';
 import * as Crisis from '../core/crisis.js';
 import { LEASE_CRISIS, STRIKE } from '../data/crisis.js';
 import { clockLabel, gameDayOf } from '../core/events.js';
@@ -85,6 +88,15 @@ function businessTakesWorkers(business) {
   return Boolean(business?.unlocked)
     && business.destruction?.status !== 'destroyed'
     && business.leaseCrisis?.status !== 'foreclosed';
+}
+
+/** Secondary exchange control shown beside an insufficient-funds prompt. */
+function exchangeShortcut(state, target) {
+  if (!EXCHANGE_TIERS.includes(target) || target === 'cash') return '';
+  const source = exchangeSource(target);
+  const districtId = EXCHANGE_DISTRICTS[target];
+  if (!source || !districtId || !state?.districts?.[districtId]?.unlocked) return '';
+  return `<button type="button" class="btn ghost small exchange-shortcut" data-action="openCurrencyExchange" data-currency="${target}">Exchange ${esc(CURRENCIES[source].name)}</button>`;
 }
 
 function bar(ratio, tone = '') {
@@ -235,7 +247,7 @@ function businessPanel(state, businessId) {
       <button type="button" class="btn primary" data-action="openBusinessNow" data-id="${businessId}" ${founded && !affordable ? 'disabled' : ''}>
         ${founded ? `Open business — ${money(district.currency, cost)}` : 'Choose as founding business'}
       </button>
-      ${founded && !affordable ? `<small class="muted">You need ${money(district.currency, cost - balanceOf(state, district.currency))} more.</small>` : ''}
+      ${founded && !affordable ? `<div class="funding-actions"><small class="muted">You need ${money(district.currency, cost - balanceOf(state, district.currency))} more.</small>${exchangeShortcut(state, district.currency)}</div>` : ''}
     </div>`;
   }
 
@@ -465,7 +477,8 @@ export function businessesScreen(state, options = {}) {
                 : `<div class="bc-stats"><span>${money(district.currency, def.unlockCost)} to open</span><span>${money(district.currency, def.leaseBase)}/week lease</span></div>
                   <button type="button" class="btn small" data-action="openBusinessNow" data-id="${business.id}" ${!state.districtFounded?.[district.id] ? '' : canPay(state, district.currency, def.unlockCost) ? '' : 'disabled'}>
                     ${state.districtFounded?.[district.id] ? `Open — ${money(district.currency, def.unlockCost)}` : 'Founding business — free'}
-                  </button>`}
+                  </button>
+                  ${state.districtFounded?.[district.id] && !canPay(state, district.currency, def.unlockCost) ? `<div class="funding-actions">${exchangeShortcut(state, district.currency)}</div>` : ''}`}
             </article>`;
           })
           .join('')}
@@ -739,14 +752,18 @@ export function businessScreen(state, businessId) {
     <div class="panel-actions">${maxAllButton(state)}</div>
     <div class="station-table">
       ${stationRows(state, businessId)
-        .map((row) => `<div class="station-line ${row.built ? '' : 'is-locked'}">
+        .map((row) => {
+          const affordable = row.unlocked && canPay(state, snapshot.currency, row.cost);
+          return `<div class="station-line ${row.built ? '' : 'is-locked'}">
           <span class="station-index">${row.index + 1}</span>
           <span class="station-name"><strong>${esc(row.name)}</strong><small>${row.built ? `Level ${row.level} · ${money(snapshot.currency, row.income)}/s` : row.unlocked ? 'Ready to build' : 'Requires previous station'}</small></span>
           <span class="station-bar">${bar(row.built ? Math.min(1, (row.level + 1) / 12) : 0)}</span>
-          <button type="button" class="btn small ${row.built ? 'ghost' : 'primary'}" data-action="${row.built ? 'upgradeStation' : 'buyStation'}" data-id="${businessId}" data-index="${row.index}" ${row.unlocked && canPay(state, snapshot.currency, row.cost) ? '' : 'disabled'}>
+          <button type="button" class="btn small ${row.built ? 'ghost' : 'primary'}" data-action="${row.built ? 'upgradeStation' : 'buyStation'}" data-id="${businessId}" data-index="${row.index}" ${affordable ? '' : 'disabled'}>
             ${row.built ? `Upgrade · ${money(snapshot.currency, row.cost)}` : `Build · ${money(snapshot.currency, row.cost)}`}
           </button>
-        </div>`)
+          ${row.unlocked && !affordable ? `<div class="station-exchange">${exchangeShortcut(state, snapshot.currency)}</div>` : ''}
+        </div>`;
+        })
         .join('')}
     </div>
   </div>`;
@@ -778,6 +795,7 @@ export function interiorPanel(state, businessId, selectedIndex = 0) {
   const canWork = businessTakesWorkers(business);
   const canUpgrade = row.built && canPay(state, snapshot.currency, row.cost);
   const canBuild = !row.built && row.unlocked && canPay(state, snapshot.currency, row.cost);
+  const showExchange = row.unlocked && !canPay(state, snapshot.currency, row.cost);
   const quote = Crisis.damageQuote(state, businessId);
   const repairAffordable = quote ? canPay(state, quote.currency, quote.payable) : false;
   const overdrive = tapOverdriveOf(business);
@@ -827,6 +845,7 @@ export function interiorPanel(state, businessId, selectedIndex = 0) {
            <button type="button" class="btn tiny gold" data-action="upgradeStation" data-id="${businessId}" data-index="${index}" data-count="max" ${canUpgrade ? '' : 'disabled'}>Max</button>`
         : `<button type="button" class="btn small primary" data-action="buyStation" data-id="${businessId}" data-index="${index}" ${canBuild ? '' : 'disabled'}>Build station ${role.code}</button>`}
     </div>
+    ${showExchange ? `<div class="drawer-exchange">${exchangeShortcut(state, snapshot.currency)}</div>` : ''}
   </div>${vipBusinessCard(state, businessId)}`;
 }
 
@@ -1287,6 +1306,79 @@ function storePrimaryTabs(section) {
   </div>`;
 }
 
+function currencyExchangeCard(state, category) {
+  const target = category.currency;
+  if (target === 'cash') {
+    return `<article class="exchange-card exchange-base">
+      <div class="exchange-head">
+        <div><span>INTER-DISTRICT EXCHANGE</span><h3>Founder's Cash → Gold</h3></div>
+        ${tag('BASE CURRENCY', 'gold')}
+      </div>
+      <p class="exchange-base-note">Founder's Cash is the base currency — select Gold or higher to convert upward.</p>
+    </article>`;
+  }
+
+  const districtId = EXCHANGE_DISTRICTS[target];
+  const district = districtId ? DISTRICT_BY_ID[districtId] : null;
+  const targetMeta = CURRENCIES[target] ?? CURRENCIES.gold;
+  const source = exchangeSource(target);
+  const sourceMeta = source ? CURRENCIES[source] ?? CURRENCIES.cash : CURRENCIES.cash;
+  const header = (title, body = '') => `<div class="exchange-head">
+    <div><span>INTER-DISTRICT EXCHANGE</span><h3>${esc(title)}</h3></div>
+    ${body}
+  </div>`;
+
+  if (!district) {
+    return `<article class="exchange-card">${header('Currency exchange')}<p class="muted small">This currency is not part of the upward exchange ladder.</p></article>`;
+  }
+  if (!state.districts?.[district.id]?.unlocked) {
+    return `<article class="exchange-card is-locked">${header(`${sourceMeta.name} → ${targetMeta.name}`, tag('LOCKED', 'warn'))}
+      <p class="muted small">🔒 ${esc(district.name)} is not unlocked. Unlock it to exchange upward.</p>
+    </article>`;
+  }
+
+  const quote = exchangeQuote(state, target);
+  if (!quote.ok) {
+    return `<article class="exchange-card is-disabled">${header(`${sourceMeta.name} → ${targetMeta.name}`, tag('PAUSED', 'warn'))}
+      <p class="muted small">${quote.reason === 'exchange-disabled' ? 'The live game config has paused currency exchange.' : 'This exchange is unavailable right now.'}</p>
+    </article>`;
+  }
+
+  const exact = (value) => Math.round(value).toLocaleString('en-US');
+  const disabled = quote.atCap || !quote.canAfford;
+  const payoutTag = quote.kind === 'seed' ? 'Starter Seed' : `+${formatNumber(quote.targetMinutes)}m Production`;
+  const cap = quote.atCap ? 'DAILY CAP' : `${quote.tradesUsed}/${quote.dailyCap} TODAY`;
+
+  return `<article class="exchange-card" style="--c:${targetMeta.color}">
+    ${header(`${sourceMeta.name} → ${targetMeta.name}`, tag(cap, quote.atCap ? 'warn' : 'gold'))}
+    <div class="exchange-route">
+      <div class="exchange-side" style="--c:${sourceMeta.color}">
+        <small>FROM</small>
+        <strong>${sourceMeta.symbol} ${esc(sourceMeta.name)}</strong>
+        <span>${formatNumber(quote.sourceBalance)} available</span>
+      </div>
+      <span class="exchange-arrow">→</span>
+      <div class="exchange-side" style="--c:${targetMeta.color}">
+        <small>TO</small>
+        <strong>${targetMeta.symbol} ${esc(targetMeta.name)}</strong>
+        <span>${formatNumber(quote.targetBalance)} available</span>
+      </div>
+    </div>
+    <div class="exchange-quote">
+      <div><small>YOU PAY</small><strong title="${exact(quote.cost)} ${esc(sourceMeta.name)}">${money(quote.source, quote.cost)}</strong></div>
+      <div class="exchange-receive"><small>YOU RECEIVE</small><strong title="${exact(quote.payout)} ${esc(targetMeta.name)}">${money(quote.target, quote.payout)}</strong><span class="exchange-tag ${quote.kind === 'seed' ? 'is-seed' : ''}">${esc(payoutTag)}</span></div>
+    </div>
+    <div class="exchange-status">
+      <span>Trade ${quote.tradesUsed}/${quote.dailyCap} today • Resets at 00:00 UTC</span>
+      ${quote.atCap ? '<strong>Limit reached</strong>' : quote.canAfford ? '<strong>Ready</strong>' : `<strong>Need ${money(quote.source, Math.max(0, quote.cost - quote.sourceBalance))} more</strong>`}
+    </div>
+    <button type="button" class="btn gold exchange-convert" data-action="exchangeCurrency" data-target="${target}" ${disabled ? 'disabled' : ''}>
+      Convert ${sourceMeta.name} → ${targetMeta.name}
+    </button>
+    <p class="exchange-note">${quote.kind === 'seed' ? `This district has no production yet, so the payout is the ${esc(formatNumber(starterSeedFloor(target)))} ${esc(targetMeta.name)} Starter Seed.` : `Cost is ${formatNumber(quote.config.sourceMinutes)} minutes of ${sourceMeta.name} gross income; payout is ${formatNumber(quote.config.targetMinutes)} minutes of ${targetMeta.name} production. Each trade today raises the price ${formatNumber(quote.config.costEscalation, 2)}×.`}</p>
+  </article>`;
+}
+
 export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId = null) {
   const isSection = ['gems', 'currencies', 'services', 'vip'].includes(view);
   const section = isSection ? view : 'currencies';
@@ -1326,7 +1418,8 @@ export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId
       const active = entry.id === category.id;
       return `<button type="button" role="tab" aria-selected="${active}" class="store-tab ${active ? 'is-active' : ''}" data-action="storeCategory" data-id="${entry.id}" style="--c:${icon.color}"><span>${icon.symbol}</span>${esc(entry.short)}</button>`;
     }).join('')}
-  </div>` : ''}
+  </div>
+  ${currencyExchangeCard(state, category)}` : ''}
 
   <div class="store-context">
     <div>
@@ -1367,7 +1460,7 @@ export function storeScreen(state, view = 'gems', categoryId = 'cash', pendingId
     <button type="button" class="btn ghost tiny" data-action="restorePurchases">Restore purchases</button>
   </div>
 
-  <p class="store-legal">Beta storefront · prices are placeholders until the Play listing is live · purchases are simulated, never charge money, and credit their package total so the reward path can be tested. A future Gem-to-currency exchange is a separate mechanic and is not active.</p>`;
+  <p class="store-legal">Beta storefront · prices are placeholders until the Play listing is live · purchases are simulated, never charge money, and credit their package total so the reward path can be tested. Currency exchange converts upward only, once per target tier per UTC day at the tuned cap, and never converts Gems.</p>`;
 }
 
 /* --------------------------------------------------------- services */
@@ -2155,7 +2248,7 @@ export function modalCurrency(state, currencyId) {
       <span>Lifetime spent</span><strong>${money(currencyId, spent)}</strong>
       <span>Districts</span><strong>${districts.map((district) => esc(district.name)).join(', ') || 'None'}</strong>
     </div>
-    <p class="muted small">Each district pays in its own currency. There is no conversion — progress comes from opening and upgrading businesses.</p>
+    <p class="muted small">Each district pays in its own currency. Convert upward in Store → Currencies; progress still comes from opening and upgrading businesses.</p>
   </div>`;
 }
 

@@ -11,7 +11,14 @@
  * localStorage exactly as before.
  */
 
-import { GAME_CONFIG_DEFAULTS, economyFromRows, normalizeEconomyConfig } from '../data/config.js';
+import {
+  CURRENCY_EXCHANGE_DEFAULTS,
+  GAME_CONFIG_DEFAULTS,
+  currencyExchangeFromRows,
+  economyFromRows,
+  normalizeCurrencyExchangeConfig,
+  normalizeEconomyConfig,
+} from '../data/config.js';
 
 const HEADERS = { 'Content-Type': 'application/json' };
 const TIMEOUT_MS = 8000;
@@ -369,7 +376,11 @@ function writeConfigCache(config) {
  */
 export function cachedGameConfig() {
   const cached = normalizeEconomyConfig(readConfigCache()?.economy);
-  return { economy: { ...GAME_CONFIG_DEFAULTS.economy, ...cached } };
+  const cachedExchange = normalizeCurrencyExchangeConfig(readConfigCache()?.currencyExchange);
+  return {
+    economy: { ...GAME_CONFIG_DEFAULTS.economy, ...cached },
+    currencyExchange: { ...CURRENCY_EXCHANGE_DEFAULTS, ...cachedExchange },
+  };
 }
 
 /** A real Supabase access token: three base64url parts, not a project key. */
@@ -736,10 +747,13 @@ export async function loadFromCloud({ localSave = null, localUpdatedAt = 0 } = {
  */
 export async function fetchGameConfig() {
   const defaults = GAME_CONFIG_DEFAULTS.economy;
+  const exchangeDefaults = CURRENCY_EXCHANGE_DEFAULTS;
   const cached = normalizeEconomyConfig(readConfigCache()?.economy);
+  const cachedExchange = normalizeCurrencyExchangeConfig(readConfigCache()?.currencyExchange);
   const fallback = () => ({
     economy: { ...defaults, ...cached },
-    source: Object.keys(cached).length ? 'cache' : 'defaults',
+    currencyExchange: { ...exchangeDefaults, ...cachedExchange },
+    source: Object.keys(cached).length || Object.keys(cachedExchange).length ? 'cache' : 'defaults',
   });
   if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
 
@@ -766,11 +780,23 @@ export async function fetchGameConfig() {
     rows.map((entry) => entry?.key).filter(Boolean).join(', ') || '(none)',
   );
   const remote = economyFromRows(rows);
-  // No economy values yet: the built-in defaults ARE the live values, and a
+  const remoteExchange = currencyExchangeFromRows(rows);
+  // No tuning values yet: the built-in defaults ARE the live values, and a
   // stale cache must not be applied over a table that was just read.
-  if (!Object.keys(remote).length) return { economy: { ...defaults }, source: 'defaults' };
+  if (!Object.keys(remote).length && !Object.keys(remoteExchange).length) {
+    return {
+      economy: { ...defaults },
+      currencyExchange: { ...exchangeDefaults },
+      source: 'defaults',
+    };
+  }
   console.log('[game_config] parsed economy:', JSON.stringify(remote));
-  const config = { economy: { ...defaults, ...remote }, source: 'remote' };
+  console.log('[game_config] parsed currency_exchange:', JSON.stringify(remoteExchange));
+  const config = {
+    economy: { ...defaults, ...remote },
+    currencyExchange: { ...exchangeDefaults, ...remoteExchange },
+    source: 'remote',
+  };
   writeConfigCache(config);
   return config;
 }

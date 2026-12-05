@@ -1353,6 +1353,11 @@ button.ghost {
   grid-column: 1 / -1;
 }
 
+.drawer-exchange .btn {
+  width: 100%;
+  min-height: 30px;
+}
+
 @media (max-width: 620px) {
   .drawer-title h3 { font-size: 16px; }
   .drawer-kpis { gap: 4px; }
@@ -3338,6 +3343,220 @@ button.block-head {
   color: var(--c);
 }
 
+.exchange-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid rgba(245, 196, 81, 0.28);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 88% 0%, rgba(245, 196, 81, 0.1), transparent 45%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 28px rgba(0, 0, 0, 0.22);
+}
+
+.exchange-card.is-locked,
+.exchange-card.is-disabled {
+  border-color: rgba(245, 196, 81, 0.16);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0.01));
+}
+
+.exchange-base {
+  border-style: dashed;
+}
+
+.exchange-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.exchange-head > div {
+  min-width: 0;
+}
+
+.exchange-head span:not(.tag) {
+  display: block;
+  color: #baa26b;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+}
+
+.exchange-head h3 {
+  margin: 3px 0 0;
+  color: #fff1d0;
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.exchange-base-note {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--gold);
+  border-radius: 0 9px 9px 0;
+  background: rgba(245, 196, 81, 0.08);
+  color: #ffe6ae;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.exchange-route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.exchange-side {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--c) 30%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--c) 7%, rgba(255, 255, 255, 0.015));
+}
+
+.exchange-side small,
+.exchange-quote small {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+}
+
+.exchange-side strong {
+  display: block;
+  overflow: hidden;
+  color: #f5efe2;
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exchange-side span:not(.tag) {
+  display: block;
+  margin-top: 3px;
+  color: var(--c);
+  font-size: 10px;
+}
+
+.exchange-arrow {
+  color: var(--gold);
+  font-size: 18px;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.exchange-quote {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.exchange-quote > div {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.022);
+}
+
+.exchange-quote strong {
+  display: block;
+  overflow: hidden;
+  color: #fff1d0;
+  font-size: 17px;
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exchange-receive > strong {
+  color: #8ef0b6;
+}
+
+.exchange-tag {
+  display: inline-flex;
+  margin-top: 5px;
+  padding: 2px 7px;
+  border: 1px solid rgba(98, 201, 138, 0.38);
+  border-radius: 999px;
+  background: rgba(98, 201, 138, 0.12);
+  color: #8ef0b6;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.exchange-tag.is-seed {
+  border-color: rgba(245, 196, 81, 0.4);
+  background: rgba(245, 196, 81, 0.12);
+  color: #ffe29a;
+}
+
+.exchange-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 2px;
+  color: var(--muted);
+  font-size: 9.5px;
+}
+
+.exchange-status strong {
+  color: #ffe29a;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.exchange-convert {
+  width: 100%;
+}
+
+.exchange-note {
+  margin: 0;
+  color: #8d99a8;
+  font-size: 9.5px;
+  line-height: 1.45;
+}
+
+.funding-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 3px;
+}
+
+.funding-actions small {
+  flex: 1 1 100%;
+}
+
+.exchange-shortcut {
+  margin-left: auto;
+}
+
+.station-exchange {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -1px;
+}
+
+.drawer-exchange {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .store-context {
   display: flex;
   align-items: center;
@@ -3585,6 +3804,19 @@ button.block-head {
 @media (max-width: 560px) {
   .store-grid {
     grid-template-columns: 1fr;
+  }
+
+  .exchange-route {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+
+  .exchange-quote {
+    grid-template-columns: 1fr;
+  }
+
+  .exchange-status {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .store-preview-badge {

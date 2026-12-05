@@ -75,6 +75,35 @@ const BASE_GAME = {
   speeds: [1, 2, 4],
 };
 
+/** The one-way exchange ladder. Gems are premium-only and not in this ladder. */
+export const EXCHANGE_TIERS = Object.freeze(['cash', 'gold', 'rubies', 'tokens', 'platinum', 'diamonds', 'credits']);
+/** Fixed district for each tier, so the exchange never depends on the active city. */
+export const EXCHANGE_DISTRICTS = Object.freeze({
+  cash: 'area1',
+  gold: 'area2',
+  rubies: 'area3',
+  tokens: 'area4',
+  platinum: 'area5',
+  diamonds: 'area6',
+  credits: 'area7',
+});
+
+/** Safe `game_config.currency_exchange` defaults. */
+export const CURRENCY_EXCHANGE_DEFAULTS = Object.freeze({
+  enabled: true,
+  sourceMinutes: 120,
+  targetMinutes: 30,
+  costEscalation: 1.5,
+  dailyCap: 5,
+});
+
+/** Live exchange tuning after `game_config.currency_exchange` is applied. */
+const LIVE_CURRENCY_EXCHANGE = { ...CURRENCY_EXCHANGE_DEFAULTS };
+
+export function currencyExchangeConfig() {
+  return { ...LIVE_CURRENCY_EXCHANGE };
+}
+
 /**
  * Live economy tuning. It starts at the built-in numbers and
  * `applyEconomyConfig` replaces it from the `game_config.economy` row, so
@@ -145,6 +174,7 @@ export const GAME_CONFIG_DEFAULTS = Object.freeze({
     easterEggGemReward: BASE_GAME.easterEggGemReward,
     incomeMultiplier: 1,
   }),
+  currencyExchange: CURRENCY_EXCHANGE_DEFAULTS,
 });
 
 /**
@@ -179,6 +209,16 @@ function configNumber(value) {
   if (Number.isFinite(number)) return number;
   const parsed = Number.parseFloat(text);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function configBoolean(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim().toLowerCase();
+  if (['true', '1', 'yes', 'on', 'enabled'].includes(text)) return true;
+  if (['false', '0', 'no', 'off', 'disabled'].includes(text)) return false;
+  return undefined;
 }
 
 /** Keep only the `economy` fields this build applies, as usable numbers. */
@@ -269,6 +309,63 @@ export function economyFromRows(rows) {
     Object.assign(economy, normalizeEconomyConfig({ [row.key]: row.value }));
   }
   return economy;
+}
+
+/** Parse the live `currency_exchange` object (snake_case or camelCase). */
+export function normalizeCurrencyExchangeConfig(value) {
+  const config = {};
+  const source = configObject(value);
+  if (!source) return config;
+  const enabled = configBoolean(source.enabled);
+  if (enabled !== undefined) config.enabled = enabled;
+  const sourceMinutes = configNumber(source.sourceMinutes ?? source.source_minutes);
+  if (sourceMinutes !== undefined && sourceMinutes >= 1) {
+    config.sourceMinutes = Math.min(sourceMinutes, 10_080);
+  }
+  const targetMinutes = configNumber(source.targetMinutes ?? source.target_minutes);
+  if (targetMinutes !== undefined && targetMinutes >= 1) {
+    config.targetMinutes = Math.min(targetMinutes, 10_080);
+  }
+  const escalation = configNumber(source.costEscalation ?? source.cost_escalation);
+  if (escalation !== undefined && escalation >= 1) {
+    config.costEscalation = Math.min(escalation, 10);
+  }
+  const dailyCap = configNumber(source.dailyCap ?? source.daily_cap);
+  if (dailyCap !== undefined && dailyCap >= 0) {
+    config.dailyCap = Math.min(Math.floor(dailyCap), 100);
+  }
+  return config;
+}
+
+/**
+ * Merge the `currency_exchange` row and its individual tuning rows. Both the
+ * object row (`{ source_minutes, ... }`) and rows such as
+ * `currency_exchange_daily_cap` are accepted, the specific row winning.
+ */
+export function currencyExchangeFromRows(rows) {
+  const config = {};
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object' || !row.key) continue;
+    if (row.key === 'currency_exchange') {
+      Object.assign(config, normalizeCurrencyExchangeConfig(row.value));
+      continue;
+    }
+    const key = String(row.key);
+    if (!key.startsWith('currency_exchange_')) continue;
+    const field = key.slice('currency_exchange_'.length);
+    Object.assign(config, normalizeCurrencyExchangeConfig({ [field]: row.value }));
+  }
+  return config;
+}
+
+export function applyCurrencyExchangeConfig(value) {
+  const values = normalizeCurrencyExchangeConfig(value);
+  if (values.enabled !== undefined) LIVE_CURRENCY_EXCHANGE.enabled = values.enabled;
+  if (values.sourceMinutes !== undefined) LIVE_CURRENCY_EXCHANGE.sourceMinutes = values.sourceMinutes;
+  if (values.targetMinutes !== undefined) LIVE_CURRENCY_EXCHANGE.targetMinutes = values.targetMinutes;
+  if (values.costEscalation !== undefined) LIVE_CURRENCY_EXCHANGE.costEscalation = values.costEscalation;
+  if (values.dailyCap !== undefined) LIVE_CURRENCY_EXCHANGE.dailyCap = values.dailyCap;
+  return currencyExchangeConfig();
 }
 
 export function applyEconomyConfig(economy) {

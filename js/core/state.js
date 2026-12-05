@@ -17,7 +17,7 @@ import {
   migrateSave,
 } from '../../game-dev/tycoon-toolkit/src/save/save.js';
 import { createPityState } from '../../game-dev/tycoon-toolkit/src/workers/pity.js';
-import { GAME, DISTRICTS, RARITY_BY_ID, allBusinesses, CURRENCIES } from '../data/config.js';
+import { GAME, DISTRICTS, RARITY_BY_ID, allBusinesses, CURRENCIES, EXCHANGE_TIERS } from '../data/config.js';
 import { addMoney, createWalletSet, normalizeWallets } from './economy.js';
 import { boostTier, createVipState, createVpState, vpMilestoneList } from './vip.js';
 import { createPerksState, normalizePerks, sanitizeName, sanitizePlaque } from './perks.js';
@@ -122,6 +122,8 @@ export function createInitialState(now = Date.now()) {
     initialChoiceMade: false,
     districtFounded: {},
     pendingIncome: {},
+    // One UTC-day trade ledger per upward target tier.
+    currencyExchangeTrades: {},
     stats: {
       earned: {},
       spent: {},
@@ -157,6 +159,26 @@ export function createInitialState(now = Date.now()) {
 function numberOr(value, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
+}
+
+function utcDateKey(now) {
+  const date = new Date(now);
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
+}
+
+function normalizeCurrencyExchangeTrades(raw, now = Date.now()) {
+  const trades = {};
+  if (!raw || typeof raw !== 'object') return trades;
+  const today = utcDateKey(now);
+  for (const target of EXCHANGE_TIERS) {
+    if (target === 'cash') continue;
+    const saved = raw[target];
+    if (!saved || typeof saved !== 'object') continue;
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(saved.date) ? saved.date : today;
+    const count = Math.max(0, Math.floor(numberOr(saved.count, 0)));
+    trades[target] = { date: today, count: date === today ? Math.min(count, 100) : 0 };
+  }
+  return trades;
 }
 
 function normalizeTapOverdrive(raw) {
@@ -219,6 +241,7 @@ export function normalizeState(raw = {}) {
   state.settings = { ...base.settings, ...(raw.settings ?? {}) };
   state.stats = { ...base.stats, ...(raw.stats ?? {}) };
   state.stats.earned = { ...(raw.stats?.earned ?? {}) };
+  state.currencyExchangeTrades = normalizeCurrencyExchangeTrades(raw.currencyExchangeTrades, now);
   state.stats.spent = { ...(raw.stats?.spent ?? {}) };
   state.drawCounters = {
     standard: { sinceEpic: Math.max(0, numberOr(raw.drawCounters?.standard?.sinceEpic, 0)) },
