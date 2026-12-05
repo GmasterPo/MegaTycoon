@@ -1841,9 +1841,8 @@ const actions = {
         });
     }
     openModal(WorldUI.modalPrestigeResult(result));
-    toast(syncDeferred
-      ? 'Prestiged! Cloud sync queued.'
-      : `Prestige ${result.level} — permanent ×${result.multiplier.toFixed(2)} income`, 'gold');
+    toast(`Prestige ${result.level} — permanent ×${result.multiplier.toFixed(2)} income`, 'gold');
+    if (syncDeferred) toast('Prestiged! Cloud sync queued.', 'warn');
   },
   enterBunker(el) {
     const id = el.dataset.id === 'alpha' || el.dataset.id === 'omega' ? el.dataset.id : null;
