@@ -34,6 +34,7 @@ import { gameDayOf } from '../js/core/events.js';
 import * as UI from '../js/ui/screens.js';
 import { AD_PLACEMENTS, initAds, isRewardedAdReady, showRewardedAd } from '../js/services/ads.js';
 import * as Reward from '../js/core/rewardedAds.js';
+import * as Promo from '../js/core/promoCodes.js';
 import * as UIWorld from '../js/ui/worldScreens.js';
 import { STORE_CATEGORIES, STORE_PACKAGES } from '../js/data/store.js';
 import {
@@ -2865,16 +2866,70 @@ check('ads: the 2× income boost doubles income, caps at 2× and extends on a se
   state.rewardedBoost = null;
 });
 
-check('promo rewards: a payload multiplier and duration activate and extend the boost', () => {
+check('promo rewards: gross time-warp cash and the highest district scale dynamically', () => {
   const state = freshGame();
-  const first = Reward.grantTimedIncomeBoost(state, 60, 3, T0);
-  assert(first.ok && first.multiplier === 3, 'custom promo multiplier granted');
-  assert(Reward.rewardedIncomeMultiplier(state, T0) === 3, 'promo boost affects income');
-  assert(Math.round(Reward.activeRewardedBoost(state, T0).remainingMs / 1000) === 60, '60 second boost');
-  const extended = Reward.grantTimedIncomeBoost(state, 30, 2, T0);
-  assert(extended.extended && extended.multiplier === 3, 'duration extends and keeps the stronger multiplier');
-  assert(Math.round(Reward.activeRewardedBoost(state, T0).remainingMs / 1000) === 90, 'duration accumulates');
-  assert(Reward.rewardedIncomeMultiplier(state, T0 + 91_000) === 1, 'promo boost expires');
+  addMoney(state, 'cash', 20_000_000);
+  addMoney(state, 'gold', 20_000_000);
+  state.districts.area2.unlocked = true;
+  Biz.openBusiness(state, 'area1-b1', T0);
+  Biz.openBusiness(state, 'area2-b1', T0);
+  for (let index = 0; index < 6; index += 1) {
+    Biz.buyStation(state, 'area1-b1', index, T0);
+    Biz.buyStation(state, 'area2-b1', index, T0);
+  }
+
+  const cashRate = Promo.grossCashIncomePerSec(state, T0);
+  const goldRate = Promo.grossDistrictIncomePerSec(state, 'area2', T0);
+  assert(cashRate > 0 && goldRate > 0, 'gross rates are positive');
+  assert(Promo.highestUnlockedDistrict(state).id === 'area2', 'highest district picked');
+
+  const rewards = {
+    gems: 75,
+    cash_minutes: 10,
+    min_cash: 1,
+    highest_district_minutes: 10,
+    min_district_amount: 1,
+    cash: 100,
+    sovereign: 500,
+    boost_minutes: 30,
+    boost_multiplier: 2,
+  };
+  const plan = Promo.planPromoRewards(state, rewards, T0);
+  const expectedCash = Math.floor(cashRate * 600) + 100;
+  const expectedGold = Math.floor(goldRate * 600);
+  assert(plan.boostSeconds === 1800 && plan.boostMultiplier === 2, '30 minute 2× boost planned');
+
+  const before = {
+    gems: balanceOf(state, 'gems'),
+    cash: balanceOf(state, 'cash'),
+    gold: balanceOf(state, 'gold'),
+    credits: balanceOf(state, 'credits'),
+  };
+  const applied = Promo.applyPromoRewards(state, rewards, T0);
+  assert(balanceOf(state, 'gems') - before.gems === 75, 'Gems granted');
+  assert(balanceOf(state, 'cash') - before.cash === expectedCash, 'cash time-warp plus flat cash');
+  assert(balanceOf(state, 'gold') - before.gold === expectedGold, 'highest district time-warp');
+  assert(balanceOf(state, 'credits') - before.credits === 500, 'sovereign key maps to credits');
+  assert(applied.summary.includes('+75 Gems') && applied.summary.includes("+500 Sovereign Credits"), 'exact reward summary');
+  assert(applied.summary.includes('+30 min 2× all-district income boost'), 'boost summary');
+  assert(Reward.rewardedIncomeMultiplier(state, T0) === 2, '2× boost active');
+  assert(Math.round(Reward.activeRewardedBoost(state, T0).remainingMs / 60_000) === 30, '30 minute boost');
+
+  const extended = Promo.applyPromoRewards(state, { boost_minutes: 15 }, T0);
+  assert(extended.boosted, 'second promo boost applied');
+  assert(Reward.rewardedIncomeMultiplier(state, T0) === 2, 'multiplier does not stack');
+  assert(Math.round(Reward.activeRewardedBoost(state, T0).remainingMs / 60_000) === 45, 'duration stacks');
+});
+
+check('promo rewards: minutes floors apply when a district has no income yet', () => {
+  const state = freshGame();
+  state.districts.area2.unlocked = true;
+  const plan = Promo.planPromoRewards(state, { highest_district_minutes: 10, min_district_amount: 1234 }, T0);
+  const gold = plan.grants.find((grant) => grant.currency === 'gold');
+  assert(gold && gold.amount === 1234, 'minimum district amount used at zero income');
+  const cashPlan = Promo.planPromoRewards(state, { cash_minutes: 5, min_cash: 4321 }, T0);
+  const cash = cashPlan.grants.find((grant) => grant.currency === 'cash');
+  assert(cash && cash.amount === 4321, 'minimum cash amount used at zero income');
 });
 
 check('ads: five rewarded ads a day, blocked on the sixth, fresh the next day', () => {

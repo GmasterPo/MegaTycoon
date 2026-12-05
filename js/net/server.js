@@ -101,8 +101,8 @@ export function normalizePromoCode(code) {
  * a network/service failure returns `online:false` so the caller can fall back
  * to the existing server or on-device code table.
  */
-export async function redeemPromoCode(code, state = null) {
-  const normalizedCode = normalizePromoCode(code);
+export async function redeemPromoCode(rawCode, state = null) {
+  const normalizedCode = normalizePromoCode(rawCode);
   if (!normalizedCode) {
     return { online: false, ok: false, reason: 'empty-code', error: 'Enter a promo code' };
   }

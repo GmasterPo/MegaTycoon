@@ -25,6 +25,7 @@ import * as Store from './core/store.js';
 import { billing } from './services/billing.js';
 import { AD_PLACEMENTS, initAds, showRewardedAd } from './services/ads.js';
 import * as Reward from './core/rewardedAds.js';
+import { applyPromoRewards } from './core/promoCodes.js';
 import * as Vip from './core/vip.js';
 import { applyTimeSkip } from './core/timeSkip.js';
 import * as Perks from './core/perks.js';
@@ -318,46 +319,6 @@ async function redeemOnDevice(code) {
     .map(([currency, amount]) => `+${formatNumber(amount)} ${CURRENCIES[currency]?.name ?? currency}`)
     .join(' · ');
   return { ok: true, text: `Code accepted · ${granted}` };
-}
-
-/** The currencies a promo reward payload names, in the game's own keys. */
-function promoCurrencyEntries(rewards) {
-  if (!rewards || typeof rewards !== 'object') return [];
-  const entries = [];
-  for (const [key, rawAmount] of Object.entries(rewards)) {
-    if (key === 'boost_seconds' || key === 'boost_multiplier') continue;
-    const currency = key === 'sovereign' ? 'credits' : key;
-    const def = CURRENCIES[currency];
-    const amount = Math.floor(Number(rawAmount));
-    if (!def || !Number.isFinite(amount) || amount <= 0) continue;
-    entries.push({ currency, amount, def });
-  }
-  return entries;
-}
-
-/** Human summary of every supported promo reward. */
-function promoRewardText(rewards) {
-  const labels = promoCurrencyEntries(rewards)
-    .map(({ amount, def }) => `+${formatNumber(amount)} ${def.name}`);
-  const seconds = Math.floor(Number(rewards?.boost_seconds));
-  if (Number.isFinite(seconds) && seconds > 0) {
-    const duration = seconds >= 120 ? `${Math.round(seconds / 60)} min` : `${seconds}s`;
-    const multiplier = Math.max(1, Math.min(Number(rewards.boost_multiplier) || 2, 10));
-    labels.push(`+${duration} ${multiplier}× income boost`);
-  }
-  return labels.join(' · ');
-}
-
-/** Apply one RPC rewards object to the in-memory save. */
-function applyPromoRewards(rewards) {
-  if (!game.state) return;
-  for (const { currency, amount } of promoCurrencyEntries(rewards)) {
-    addMoney(game.state, currency, amount);
-  }
-  const seconds = Math.floor(Number(rewards?.boost_seconds));
-  if (Number.isFinite(seconds) && seconds > 0) {
-    Reward.grantTimedIncomeBoost(game.state, seconds, rewards?.boost_multiplier);
-  }
 }
 
 /** Record the code, save immediately and show the reward summary. */
@@ -1908,11 +1869,10 @@ const actions = {
     }
 
     if (result?.ok) {
-      applyPromoRewards(result.rewards);
+      const applied = applyPromoRewards(game.state, result.rewards);
       if (input) input.value = '';
       const description = String(result.description ?? '').trim();
-      const rewardText = promoRewardText(result.rewards);
-      const text = `${description ? `${description} ` : ''}${rewardText}`.trim() || 'Code accepted';
+      const text = `${description ? `${description} ` : ''}${applied.summary || 'Code accepted'}`.trim();
       game.codeBusy = false;
       finishPromoRedemption(code, text);
       return;
