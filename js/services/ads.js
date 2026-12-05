@@ -1,10 +1,10 @@
 /**
  * Rewarded advertising.
  *
- * Zero dependencies, plain ES module: `@capacitor-community/admob` is not
- * installed in the debug APK yet, so this build always runs in Mock Mode
- * (a short on-screen test ad) and switches to real AdMob automatically once
- * the plugin and the ad unit ids below exist.
+ * Zero dependencies, plain ES module: `@capacitor-community/admob` ships in
+ * the debug APK, but no rewarded unit id is configured yet, so this build
+ * stays in Mock Mode (a short on-screen test ad) and switches to real AdMob
+ * automatically once the ad unit ids below exist.
  *
  * VIP players never watch an ad: `showRewardedAd` resolves immediately with
  * `skippedViaVip`, which is what the "Instant Claim (VIP)" buttons rely on.
@@ -144,7 +144,7 @@ function showMockAd(placement) {
       <div class="ad-card">
         <span class="ad-kicker">Rewarded ad · Mock Mode</span>
         <h3>Test Rewarded Ad (Debug Mode)</h3>
-        <p class="ad-copy">${PLACEMENT_LABELS[placement] ?? 'Reward'} — the AdMob unit is not installed in this build yet.</p>
+        <p class="ad-copy">${PLACEMENT_LABELS[placement] ?? 'Reward'} — no AdMob unit id is configured for this build yet.</p>
         <div class="ad-countdown"><strong class="ad-count" data-ad="count">${remaining}</strong><span>seconds</span></div>
         <p class="ad-status" data-ad="status" aria-live="polite">The claim unlocks when the countdown ends.</p>
         <div class="ad-actions">

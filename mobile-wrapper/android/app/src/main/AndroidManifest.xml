@@ -33,6 +33,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- AdMob application id. Google's official sample id keeps the debug
+             build on test ads; the Play services ads SDK reads this at startup
+             and must have a real id before release. -->
+        <!-- TODO: Replace with live AdMob App ID before release -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-3940256099942544~3347511713" />
     </application>
 
     <!-- Permissions -->
@@ -42,4 +50,6 @@
          cloud save would skip every request; it also lets the game react to
          losing and regaining connectivity. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Required by the Play services ads SDK to read the advertising id (Android 13+). -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
 </manifest>
