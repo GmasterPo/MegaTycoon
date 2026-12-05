@@ -69,7 +69,7 @@ const REWARD_EVENTS = Object.freeze({
 });
 
 /** How long a native impression may stay unresolved before it is abandoned. */
-const NATIVE_EVENT_TIMEOUT_MS = 60_000;
+const NATIVE_EVENT_TIMEOUT_MS = 120_000;
 
 /** Grace period for a reward event queued right behind the dismissed event. */
 const DISMISS_GRACE_MS = 150;
@@ -201,17 +201,20 @@ async function showNativeRewardedAd(plugin, adId) {
     setTimeout(() => settle({ rewarded: false, cancelled: true }), DISMISS_GRACE_MS);
   });
 
-  try {
-    await plugin.prepareRewardVideoAd?.({ adId });
-    const shown = await plugin.showRewardVideoAd?.();
-    // The event is authoritative; the resolved item is a safety net for plugin
-    // versions that resolve before emitting RewardAdPluginEvents.Rewarded.
-    if (shown && (shown.amount !== undefined || shown.type !== undefined)) {
-      settle({ rewarded: true, reward: shown, native: true });
-    }
-  } catch (error) {
-    settle({ rewarded: false, reason: 'failed', error });
-  }
+  // `showRewardVideoAd` only settles when the reward is earned, and never on
+  // an early dismissal or a failed show: the promise is watched, not awaited,
+  // and the events above decide the outcome.
+  Promise.resolve()
+    .then(() => plugin.prepareRewardVideoAd?.({ adId }))
+    .then(() => plugin.showRewardVideoAd?.())
+    .then((shown) => {
+      // The event is authoritative; the resolved item is a safety net for
+      // plugin versions that resolve before RewardAdPluginEvents.Rewarded.
+      if (shown && (shown.amount !== undefined || shown.type !== undefined)) {
+        settle({ rewarded: true, reward: shown, native: true });
+      }
+    })
+    .catch((error) => settle({ rewarded: false, reason: 'failed', error }));
 
   // Never hang on a device that emits no event at all.
   let timer = null;
@@ -275,6 +278,7 @@ function showMockAd(placement) {
     let remaining = MOCK_COUNTDOWN_SECONDS;
     let finished = false;
     let timer = null;
+    let onEscape = null;
 
     const overlay = document.createElement('div');
     overlay.className = 'ad-overlay';
@@ -308,16 +312,19 @@ function showMockAd(placement) {
       if (finished) return;
       finished = true;
       if (timer !== null) clearInterval(timer);
+      // The Escape handler outlives the overlay unless it is removed here.
+      if (onEscape) document.removeEventListener('keydown', onEscape);
+      onEscape = null;
       overlay.remove();
       resolve({ ...outcome, mock: true, placement });
     };
 
     cancel.addEventListener('click', () => finish({ rewarded: false, reason: 'cancelled' }));
-    document.addEventListener('keydown', function onEscape(event) {
+    onEscape = (event) => {
       if (event.key !== 'Escape') return;
-      document.removeEventListener('keydown', onEscape);
       finish({ rewarded: false, reason: 'cancelled' });
-    });
+    };
+    document.addEventListener('keydown', onEscape);
     claim.addEventListener('click', () => {
       if (remaining > 0) return;
       finish({ rewarded: true });
