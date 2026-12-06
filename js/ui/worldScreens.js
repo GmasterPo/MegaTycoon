@@ -5,7 +5,7 @@
  */
 
 import { BUSINESS_BY_ID, CURRENCIES, DISTRICT_BY_ID, formatNumber } from '../data/config.js';
-import { CITIES, PRESTIGE, cityById } from '../data/world.js';
+import { CITIES, PRESTIGE, cityById, prestigeMultiplier } from '../data/world.js';
 import { cityDisplayName } from '../data/cityGen.js';
 import { BUNKERS } from '../data/bunkers.js';
 import { MANAGER_TIERS, managerTierDef } from '../data/managers.js';
@@ -236,10 +236,10 @@ export function worldScreen(state, now = Date.now(), options = {}) {
     <div class="prestige-copy">
       <span class="eyebrow">EMPIRE PRESTIGE</span>
       <h3>${info.maxed ? 'Maximum prestige reached' : `Reach Prestige ${info.nextLevel}`}</h3>
-      <p>${info.maxed ? 'All 25 cities are unlocked and every prestige bonus is active.' : `Fund ${info.districtsRequired} district${info.districtsRequired === 1 ? '' : 's'} this run to reset the empire for a permanent ×${info.nextMultiplier.toFixed(2)} income multiplier.`}</p>
+      <p>${info.maxed ? 'All 25 cities are unlocked and every prestige bonus is active.' : `Fund all ${info.districtsRequired} districts of City 1 this run to restart at City 1, District 1 with a permanent ×${info.nextMultiplier.toFixed(2)} income multiplier.`}</p>
       ${bar(info.maxed ? 1 : info.progress, info.eligible ? 'gold' : '')}
       <div class="prestige-district-chips">
-        ${info.cityGroups.map((group) => `<span class="prestige-district-chip ${group.met ? 'is-met' : ''}" style="--c:${group.districts[0]?.accent ?? '#f5c451'}" title="${esc(group.cityName)} · ${formatNumber(group.earned)} / ${formatNumber(group.target)}">${group.met ? '✓' : '◔'} ${esc(group.cityName)} ${group.metCount}/${group.districts.length}</span>`).join('')}
+        ${info.districts.map((district) => `<span class="prestige-district-chip ${district.met ? 'is-met' : ''}" style="--c:${district.accent}" title="${esc(district.name)} · ${formatNumber(district.earned)} / ${formatNumber(district.target)} ${esc(currencyMeta(district.currency).name)}">${district.met ? '✓' : district.unlocked ? '◔' : '🔒'} ${esc(district.districtName)}</span>`).join('')}
       </div>
       <div class="prestige-next">
         <span>${info.maxed ? 'All 25 cities unlocked' : `Districts funded ${info.districtsMet}/${info.districtsRequired}`}</span>
@@ -481,7 +481,7 @@ export function bunkerScreen(state, id, now = Date.now()) {
   <section class="bunker-panel">
     <div class="bunker-panel-head"><div><h3>15-Building Stabilization Layout</h3><small>Fixed roster · purchase and max every building</small></div><span class="bunker-balance">${def.shopCurrency.symbol}${formatNumber(bunker.balance)}</span></div>
     <div class="bunker-grid">${def.buildings.map((meta, index) => bunkerBuildingCard(state, info, def, index, now)).join('')}</div>
-    <p class="muted small">Challenge income: <strong>${def.shopCurrency.symbol}${formatNumber(info.rate)}/s</strong> · Prestige ×${formatNumber(state.world?.prestigeLevel ? Math.pow(PRESTIGE.multiplierBase, state.world.prestigeLevel) : 1)} and permanent bunker shop boosts are applied. Challenge credits cannot be earned from normal city income.</p>
+    <p class="muted small">Challenge income: <strong>${def.shopCurrency.symbol}${formatNumber(info.rate)}/s</strong> · Prestige ×${formatNumber(prestigeMultiplier(state.world?.prestigeLevel ?? 0))} and permanent bunker shop boosts are applied. Challenge credits cannot be earned from normal city income.</p>
     ${!canAct ? '<p class="notice">Buildings can only be purchased while the challenge is active. Completed and failed challenges retain their permanent shop progression.</p>' : ''}
   </section>
 
@@ -681,15 +681,15 @@ export function modalPrestige(state) {
   return `<div class="modal-card prestige-modal">
     <div class="modal-head"><h2>Confirm Prestige Reset</h2>${tag(info.maxed ? 'MAXED' : `PRESTIGE ${info.level} → ${info.nextLevel}`, 'gold')}</div>
     <p class="notice strong">Reset empire progress for permanent ×${info.nextMultiplier.toFixed(2)} income multiplier?</p>
-    <p class="notice">This cannot be undone. Prestige resets every unlocked city, not only ${esc(current?.name ?? 'the city you are in')}. Every district's run earnings — all seven districts of all 25 cities — reset to 0. City unlocks, prestige level, bunker progress, shop upgrades, Gems and settings are kept.</p>
+    <p class="notice">This cannot be undone. Prestige is a New Game+ reset: you restart at City 1, District 1 with Districts 2–7 re-locked, every city's businesses, stations and wallets wiped, and City progress returned to the city seed. City unlocks then follow your new Prestige level. Gems, VIP, purchased perks and drawn Workers are kept.</p>
     <div class="prestige-compare">
       <div><small>Current multiplier</small><strong>×${info.multiplier.toFixed(2)}</strong></div>
       <div><small>New multiplier</small><strong>×${info.nextMultiplier.toFixed(2)}</strong></div>
       <div><small>Districts funded</small><strong>${info.districtsMet}/${info.districtsRequired}</strong></div>
       <div><small>Prestige points</small><strong>${info.maxed ? 'MAXED' : pct(info.pendingPoints / 100)}</strong></div>
     </div>
-    <h4 class="prestige-districts-head">District run targets</h4>
-    <p class="muted small">All seven districts of every unlocked city must reach their current-run target — City 1 and each higher city you have unlocked. Each target is base × 1.75<sup>Prestige level</sup> × 2.5<sup>city index</sup>. A district that is still locked this run must be reopened and funded before prestige unlocks.</p>
+    <h4 class="prestige-districts-head">District run targets · City 1</h4>
+    <p class="muted small">All seven districts of City 1 must reach their current-run target. Each target is base × 2.2<sup>Prestige level</sup>. Districts 2–7 are re-locked by the reset, so they must be reopened and funded again before prestige unlocks.</p>
     <div class="prestige-districts">
       ${info.cityGroups.map((group) => `<div class="prestige-city-group" data-city="${group.cityId}">
         <div class="prestige-city-head">
@@ -711,8 +711,8 @@ export function modalPrestige(state) {
       </div>`).join('')}
     </div>
     <div class="prestige-columns">
-      <div><h4>Reset</h4><ul><li>All current-run district earnings</li><li>City currencies and wallets</li><li>Businesses, stations and upgrades</li><li>Ownership and leases</li><li>Workers, assignments and fragments</li><li>VP, boosts and rebuilds</li><li>Delinquency, strikes and local history</li><li>All city idle progression</li></ul></div>
-      <div><h4>Permanent</h4><ul><li>Prestige level and income bonus</li><li>All 25 city unlocks</li><li>Crisis Bunker unlocks and completions</li><li>Bunker shop upgrades and currencies</li><li>Recurring Gem entitlement</li><li>Gems, VIP and settings</li><li>Save metadata</li></ul></div>
+      <div><h4>Reset to City 1, District 1</h4><ul><li>All current-run district earnings</li><li>Districts 2–7 re-locked</li><li>City currencies and wallets</li><li>Businesses, stations and upgrades</li><li>Ownership and leases</li><li>Worker assignments</li><li>VP, boosts and rebuilds</li><li>Delinquency, strikes and local history</li></ul></div>
+      <div><h4>Permanent</h4><ul><li>Prestige level and global income multiplier</li><li>Gems</li><li>VIP status and Founder's Monolith perks</li><li>Drawn Workers and their draw order</li><li>Crisis Bunker unlocks and completions</li><li>Bunker shop upgrades and currencies</li><li>Recurring Gem entitlement</li><li>Settings and save metadata</li></ul></div>
     </div>
     ${info.unlockCities.length ? `<p class="prestige-unlock">Unlocks next: <strong>${info.unlockCities.map((city) => esc(city.name)).join(', ')}</strong></p>` : ''}
     ${info.eligible ? '' : `<p class="notice">Still short in ${shortShown.join(', ')}${short.length > shortShown.length ? ` and ${short.length - shortShown.length} more district${short.length - shortShown.length === 1 ? '' : 's'}` : ''}.</p>`}

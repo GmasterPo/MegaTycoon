@@ -8,7 +8,7 @@
  * bunkers, Gems) lives only on `state.world` / `state.bunkers`.
  */
 
-import { CITIES, CITY_BY_ID, PRESTIGE, activeCity, cityById, prestigeMultiplier, prestigeRequirement } from '../data/world.js';
+import { CITIES, CITY_BY_ID, FIRST_CITY_ID, PRESTIGE, activeCity, cityById, prestigeMultiplier, prestigeRequirement } from '../data/world.js';
 import {
   applyActiveCityCurrency,
   citiesAtPrestige,
@@ -284,6 +284,10 @@ export function prestigeReset(state, now = Date.now()) {
 
   const oldLevel = info.level;
   const newLevel = info.nextLevel;
+  // Drawn Workers are permanent New Game+ assets: keep every worker and its
+  // draw order across the reset.
+  const keptWorkers = deepCloneWorkers(state.workers);
+  const keptWorkerOrder = Array.isArray(state.workerOrder) ? [...state.workerOrder] : [];
   state.world.prestigeHistory = [
     ...(state.world.prestigeHistory ?? []),
     {
@@ -299,13 +303,14 @@ export function prestigeReset(state, now = Date.now()) {
   state.world.runEarned = 0;
   // Explicitly wipe the current run's district totals for all seven districts
   // of all 25 cities — including districts that are still locked this run —
-  // before the fresh city snapshots are written. No cached progress can carry
-  // into the next prestige check, and eligibility only ever reads this map,
-  // never lifetime or total earnings.
+  // before anything else is rebuilt. No cached progress can carry into the
+  // next check, and eligibility only ever reads this map, never lifetime or
+  // total earnings.
   state.world.runEarnedByDistrict = {};
 
-  // Every city is reset, including cities not yet visited. Their permanent
-  // unlock records stay. The active city gets a fresh root immediately.
+  // New Game+: every city record goes back to a locked, fresh map with no
+  // gameplay snapshot. City 1 is the only city available, and its districts
+  // are re-locked to Downtown.
   for (const city of CITIES) {
     const record = state.world.cities?.[city.id];
     if (!record) continue;
@@ -316,17 +321,36 @@ export function prestigeReset(state, now = Date.now()) {
     record.snapshot = null;
     record.summary = null;
     record.away = null;
+    record.unlocked = false;
+    record.unlockedAt = null;
     // Prestige wipes the currency the policy was paid with, so the term goes
     // with it. Sirens are account-wide and survive separately.
     record.insurance = { tierId: null, districtId: null, expiresAt: 0, purchases: 0 };
   }
-  const activeId = state.world.activeCityId;
-  const fresh = createCitySnapshot(activeId, now);
+  state.world.activeCityId = FIRST_CITY_ID;
+  if (state.world.cities[FIRST_CITY_ID]) {
+    state.world.cities[FIRST_CITY_ID].unlocked = true;
+    state.world.cities[FIRST_CITY_ID].unlockedAt = now;
+  }
+
+  // Fresh City 1 root: District 1 only, the city seed in Cash and zero in
+  // every other district currency, with every business, station and upgrade at
+  // 0. Gems are account-wide and restored by `restoreCitySnapshot`.
+  const fresh = createCitySnapshot(FIRST_CITY_ID, now);
   restoreCitySnapshot(state, fresh);
-  state.world.activeCityId = activeId;
-  state.cityCurrency = CITY_BY_ID[activeId].currency;
+  state.currentDistrictId = 'area1';
+  state.cityCurrency = CITY_BY_ID[FIRST_CITY_ID].currency;
   applyActiveCityCurrency(state);
   state.districts.area1.currency = state.cityCurrency;
+  // Workers survive, but a re-locked station cannot hold one: every
+  // assignment is cleared until City 1 District 1 is staffed again.
+  state.workers = keptWorkers;
+  state.workerOrder = keptWorkerOrder;
+  for (const worker of Object.values(state.workers)) {
+    if (!worker || typeof worker !== 'object') continue;
+    worker.assignedTo = null;
+    worker.slot = null;
+  }
   state.stats.prestiges = (state.stats.prestiges ?? 0) + 1;
 
   const newlyUnlocked = syncCityUnlocks(state, now);
@@ -341,6 +365,14 @@ export function prestigeReset(state, now = Date.now()) {
     newlyUnlocked,
     info: prestigeInfo(state),
   };
+}
+
+/** Deep copy of the drawn workers, independent of the reset. */
+function deepCloneWorkers(workers) {
+  if (!workers || typeof workers !== 'object') return {};
+  return typeof structuredClone === 'function'
+    ? structuredClone(workers)
+    : JSON.parse(JSON.stringify(workers));
 }
 
 export { CITIES, CITY_BY_ID, PRESTIGE, activeCity, nextCity, prestigeInfo, prestigeRequirement };

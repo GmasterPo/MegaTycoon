@@ -80,12 +80,6 @@ export function districtRunKey(cityId, districtId) {
   return `${cityId}:${districtId}`;
 }
 
-/** The districts a city has unlocked right now (active root or snapshot). */
-function cityDistrictsOf(state, cityId) {
-  if (cityId === state.world?.activeCityId) return state.districts ?? {};
-  return state.world?.cities?.[cityId]?.snapshot?.districts ?? {};
-}
-
 /**
  * Add money credited in the current run to one city district's running total.
  * The city defaults to the city this state belongs to, so a snapshot catch-up
@@ -112,60 +106,50 @@ export function prestigeInfo(state) {
   const nextLevel = Math.min(PRESTIGE.maxLevel, level + 1);
   const maxed = level >= PRESTIGE.maxLevel;
   // Prestige never reads lifetime or total earnings: only this run's
-  // per-district totals count. All seven districts of every unlocked city must
-  // reach their own target — not just the districts unlocked right now, which
-  // shrink back to one per city after a reset.
+  // per-district totals count. The requirement is City 1's seven districts —
+  // never how many districts are unlocked right now, because a reset puts the
+  // player back at City 1, District 1 with every other district re-locked.
+  const city = CITY_BY_ID[FIRST_CITY_ID] ?? CITIES[0];
   const runEarnedByDistrict = state.world?.runEarnedByDistrict ?? {};
-  const cities = unlockedCities(state);
-  const districts = [];
-  for (const city of cities) {
-    const cityIndex = Math.max(0, city.number - 1);
-    const openDistricts = cityDistrictsOf(state, city.id);
-    for (const district of DISTRICTS) {
-      const key = districtRunKey(city.id, district.id);
-      const earned = Math.max(0, Number(runEarnedByDistrict[key]) || 0);
-      const target = maxed ? 0 : districtRequirement(district, level, cityIndex);
-      const open = district.order === 0 || Boolean(openDistricts[district.id]?.unlocked);
-      districts.push({
-        id: district.id,
-        key,
-        cityId: city.id,
-        cityName: city.name,
-        cityNumber: city.number,
-        cityIndex,
-        order: district.order,
-        name: `${city.name} · ${district.name}`,
-        districtName: district.name,
-        currency: district.currency,
-        accent: district.theme?.accent ?? '#f5c451',
-        unlocked: open,
-        earned,
-        target,
-        remaining: Math.max(0, target - earned),
-        met: maxed || earned >= target,
-        progress: target > 0 ? Math.min(1, earned / target) : 1,
-      });
-    }
-  }
-  // The same rows grouped per city: the prestige modal lists a section per
-  // unlocked city so the checklist stays readable with all 25 unlocked.
-  const cityGroups = cities.map((city) => {
-    const rows = districts.filter((district) => district.cityId === city.id);
-    const metCount = rows.filter((district) => district.met).length;
+  const openDistricts = state.districts ?? {};
+  const districts = DISTRICTS.map((district) => {
+    const key = districtRunKey(city.id, district.id);
+    const earned = Math.max(0, Number(runEarnedByDistrict[key]) || 0);
+    const target = maxed ? 0 : districtRequirement(district, level);
     return {
+      id: district.id,
+      key,
       cityId: city.id,
       cityName: city.name,
-      cityNumber: city.number,
-      cityIndex: Math.max(0, city.number - 1),
-      districts: rows,
-      metCount,
-      met: rows.length > 0 && metCount === rows.length,
-      earned: rows.reduce((sum, district) => sum + district.earned, 0),
-      target: rows.reduce((sum, district) => sum + district.target, 0),
+      cityNumber: 1,
+      cityIndex: 0,
+      order: district.order,
+      name: district.name,
+      districtName: district.name,
+      currency: district.currency,
+      accent: district.theme?.accent ?? '#f5c451',
+      unlocked: district.order === 0 || Boolean(openDistricts[district.id]?.unlocked),
+      earned,
+      target,
+      remaining: Math.max(0, target - earned),
+      met: maxed || earned >= target,
+      progress: target > 0 ? Math.min(1, earned / target) : 1,
     };
   });
+  // One group: the New Game+ checklist is always City 1's seven districts.
+  const cityGroups = [{
+    cityId: city.id,
+    cityName: city.name,
+    cityNumber: 1,
+    cityIndex: 0,
+    districts,
+    metCount: districts.filter((district) => district.met).length,
+    met: districts.length > 0 && districts.every((district) => district.met),
+    earned: districts.reduce((sum, district) => sum + district.earned, 0),
+    target: districts.reduce((sum, district) => sum + district.target, 0),
+  }];
   const unlockedAreas = Math.max(0, DISTRICTS.filter((district) => (
-    district.order === 0 || Boolean(state.districts?.[district.id]?.unlocked)
+    district.order === 0 || Boolean(openDistricts[district.id]?.unlocked)
   )).length - 1);
   const requirement = districts.reduce((sum, district) => sum + district.target, 0);
   const earned = districts.reduce((sum, district) => sum + district.earned, 0);

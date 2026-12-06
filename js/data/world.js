@@ -96,23 +96,22 @@ const BASE_PRESTIGE = {
   maxLevel: 25,
   baseRequirement: 25_000,
   requirementGrowth: 1.55,
-  multiplierBase: 1.5,
+  /** Global income multiplier: 1 + prestige level × multiplierPerLevel. */
+  multiplierPerLevel: 0.5,
   /** Every level also grants a small additive quality-of-life bonus. */
   offlinePerLevel: 0.02,
   maxMultiplier: 1e9,
   /** Base current-run earnings every district of City 1 must reach. */
   districtBaseThreshold: 25_000,
-  /** Every prestige level multiplies each district target by 1.75. */
-  districtPrestigeGrowth: 1.75,
-  /** Every city index multiplies that city's district targets by 2.5. */
-  districtCityGrowth: 2.5,
+  /** Every prestige level multiplies each district target by 2.2. */
+  districtPrestigeGrowth: 2.2,
 };
 
 /** Live prestige tuning, replaced field by field from `game_config.prestige`. */
 const LIVE_PRESTIGE = {
   districtBaseThreshold: BASE_PRESTIGE.districtBaseThreshold,
   districtPrestigeGrowth: BASE_PRESTIGE.districtPrestigeGrowth,
-  districtCityGrowth: BASE_PRESTIGE.districtCityGrowth,
+  multiplierPerLevel: BASE_PRESTIGE.multiplierPerLevel,
 };
 
 export const PRESTIGE = Object.freeze(
@@ -125,9 +124,9 @@ export const PRESTIGE = Object.freeze(
       enumerable: true,
       get: () => LIVE_PRESTIGE.districtPrestigeGrowth,
     },
-    districtCityGrowth: {
+    multiplierPerLevel: {
       enumerable: true,
-      get: () => LIVE_PRESTIGE.districtCityGrowth,
+      get: () => LIVE_PRESTIGE.multiplierPerLevel,
     },
   }),
 );
@@ -136,7 +135,7 @@ export const PRESTIGE = Object.freeze(
 export const PRESTIGE_TUNING_DEFAULTS = Object.freeze({
   districtBaseThreshold: BASE_PRESTIGE.districtBaseThreshold,
   districtPrestigeGrowth: BASE_PRESTIGE.districtPrestigeGrowth,
-  districtCityGrowth: BASE_PRESTIGE.districtCityGrowth,
+  multiplierPerLevel: BASE_PRESTIGE.multiplierPerLevel,
 });
 
 export function prestigeTuning() {
@@ -157,9 +156,9 @@ export function applyPrestigeTuning(values) {
   if (Number.isFinite(prestige) && prestige >= 1) {
     LIVE_PRESTIGE.districtPrestigeGrowth = Math.min(prestige, 100);
   }
-  const city = Number(values.districtCityGrowth);
-  if (Number.isFinite(city) && city >= 1) {
-    LIVE_PRESTIGE.districtCityGrowth = Math.min(city, 100);
+  const perLevel = Number(values.multiplierPerLevel);
+  if (Number.isFinite(perLevel) && perLevel >= 0) {
+    LIVE_PRESTIGE.multiplierPerLevel = Math.min(perLevel, 100);
   }
   return prestigeTuning();
 }
@@ -175,23 +174,24 @@ export function prestigeRequirement(nextLevel = 1) {
 }
 
 /**
- * Current-run earnings one district must reach this run to prestige:
- * `districtBaseThreshold × 1.75^prestigeCount × 2.5^cityIndex`, with a city
- * index of 0 for City 1. Targets stay finite safe integers, so a very high
- * city at a very high prestige level cannot produce an unusable number.
+ * Current-run earnings each of City 1's seven districts must reach to
+ * prestige: `districtBaseThreshold × 2.2^prestigeCount`. Higher cities never
+ * add to the requirement — a reset always returns to City 1, District 1.
+ * Targets stay finite safe integers even at max prestige.
  */
-export function districtRequirement(district, prestigeCount = 0, cityIndex = 0) {
+export function districtRequirement(district, prestigeCount = 0) {
   const level = Math.max(0, Math.min(PRESTIGE.maxLevel, Math.floor(Number(prestigeCount) || 0)));
-  const index = Math.max(0, Math.min(PRESTIGE.maxLevel, Math.floor(Number(cityIndex) || 0)));
-  const target = PRESTIGE.districtBaseThreshold
-    * Math.pow(PRESTIGE.districtPrestigeGrowth, level)
-    * Math.pow(PRESTIGE.districtCityGrowth, index);
+  const target = PRESTIGE.districtBaseThreshold * Math.pow(PRESTIGE.districtPrestigeGrowth, level);
   return Math.min(Number.MAX_SAFE_INTEGER, Math.round(target));
 }
 
+/**
+ * Permanent global income multiplier: `1 + prestige level × per level`. It is
+ * linear and tunable from `game_config.prestige.multiplierPerLevel`.
+ */
 export function prestigeMultiplier(level = 0) {
   const safe = Math.max(0, Math.min(PRESTIGE.maxLevel, Math.floor(Number(level) || 0)));
-  return Math.min(PRESTIGE.maxMultiplier, Math.pow(PRESTIGE.multiplierBase, safe));
+  return Math.min(PRESTIGE.maxMultiplier, 1 + safe * PRESTIGE.multiplierPerLevel);
 }
 
 export function cityUnlockLevel(cityId) {

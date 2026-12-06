@@ -2513,16 +2513,32 @@ check('world: managers and trade routes survive save/load', () => {
   assert(loaded.state.world.trade.routes[0].from === 'copperfield', 'route endpoints survive');
 });
 
-check('world: city unlocks are permanent across a prestige reset', () => {
+check('world: prestige is a New Game+ reset to City 1, District 1', () => {
   const state = worldGame();
   setPrestige(state, 2);
-  assert(state.world.cities.copperfield.unlocked, 'city 2 unlocked');
+  assert(World.switchCity(state, 'copperfield', T0).ok, 'travel to City 2');
+  addMoney(state, 'copper', 50_000);
+  Biz.openBusiness(state, 'area1-b2', T0);
+  addMoney(state, 'copper', 5_000);
+  state.workers['worker-keep'] = {
+    id: 'worker-keep', rarity: 'common', level: 3, duplicates: 0, assignedTo: 'area1-b2', slot: 0,
+  };
+  state.workerOrder.push('worker-keep');
   fundRun(state);
+  const gems = balanceOf(state, 'gems');
   const result = World.prestigeReset(state, T0);
   assert(result.ok && result.level === 3, 'prestige succeeded');
-  assert(state.world.cities.copperfield.unlocked, 'city unlock survives reset');
-  assert(state.world.cities.riverton.unlocked, 'newly eligible city unlocked');
-  assert(state.world.cities.ironhaven.unlocked === false, 'future city still locked');
+  assert(state.world.activeCityId === 'founders-row', 'back in City 1');
+  assert(state.currentDistrictId === 'area1', 'back in District 1');
+  assert(state.districts.area1.unlocked && !state.districts.area2.unlocked && !state.districts.area7.unlocked, 'Districts 2–7 re-locked');
+  assert(balanceOf(state, 'cash') === CITY_BY_ID['founders-row'].seed, 'City 1 seed cash only');
+  for (const currency of ['gold', 'rubies', 'tokens', 'platinum', 'diamonds', 'credits', 'copper']) {
+    assert(balanceOf(state, currency) === 0, `${currency} reset to 0`);
+  }
+  assert(!state.businesses['area1-b2'].unlocked, 'business progress reset');
+  assert(state.workers['worker-keep'] && state.workers['worker-keep'].assignedTo === null, 'drawn worker kept and unassigned');
+  assert(balanceOf(state, 'gems') === gems, 'Gems preserved');
+  assert(!state.world.cities.ironhaven.unlocked, 'cities above the new level stay locked');
 });
 
 check('prestige: eligibility requires every unlocked district and is blocked otherwise', () => {
@@ -2557,15 +2573,16 @@ check('prestige: all seven districts of the city must be funded this run', () =>
   assert(funded.eligible && funded.districtsMet === 7, 'all seven districts funded');
 });
 
-check('prestige: every unlocked higher city adds all seven of its districts', () => {
+check('prestige: higher cities never add to the requirement', () => {
   const state = worldGame();
-  setPrestige(state, 2);
-  const before = prestigeInfo(state);
-  assert(before.districtsRequired === 14, `both cities give 14 districts, got ${before.districtsRequired}`);
+  setPrestige(state, 10);
+  const info = prestigeInfo(state);
+  assert(info.districtsRequired === 7, `still seven City 1 districts, got ${info.districtsRequired}`);
+  assert(info.districts.every((district) => district.cityId === 'founders-row'), 'only City 1 rows');
+  assert(info.cityGroups.length === 1 && info.cityGroups[0].cityId === 'founders-row', 'one City 1 group');
+  assert(state.world.cities.riverton.unlocked, 'higher cities stay reachable');
   fundRun(state);
-  assert(prestigeInfo(state).eligible, 'every district of every unlocked city funded');
-  state.world.runEarnedByDistrict['copperfield:area7'] = 0;
-  assert(!prestigeInfo(state).eligible, 'City 2 still needs its own district totals');
+  assert(prestigeInfo(state).eligible, 'City 1 alone unlocks prestige');
 });
 
 check('prestige: live income is credited to its own district this run', () => {
@@ -2578,22 +2595,18 @@ check('prestige: live income is credited to its own district this run', () => {
   assert(!state.world.runEarnedByDistrict['copperfield:area1'], 'no other city credited');
 });
 
-check('prestige: district targets scale with prestige count and city index', () => {
+check('prestige: district thresholds scale with the prestige count', () => {
   const state = worldGame();
   const base = prestigeInfo(state).districts[0].target;
   assert(base === Math.round(PRESTIGE.districtBaseThreshold), 'base threshold for City 1');
   setPrestige(state, 1);
   const levelled = prestigeInfo(state).districts[0].target;
-  assert(levelled === Math.round(base * PRESTIGE.districtPrestigeGrowth), 'prestige multiplies every target by 1.75');
+  assert(levelled === Math.round(base * PRESTIGE.districtPrestigeGrowth), 'prestige multiplies every target by 2.2');
   assert(levelled > base, 'a prestige level demands more');
-  state.world.cities.copperfield.unlocked = true;
-  const city2 = prestigeInfo(state).districts.find((district) => district.cityId === 'copperfield');
-  assert(city2, 'City 2 rows present');
-  assert(
-    city2.target === Math.round(base * PRESTIGE.districtPrestigeGrowth * PRESTIGE.districtCityGrowth),
-    'city index multiplies that city by 2.5',
-  );
-  assert(city2.target > levelled, 'higher cities demand more');
+  setPrestige(state, 2);
+  const twice = prestigeInfo(state).districts[0].target;
+  assert(twice === Math.round(base * Math.pow(PRESTIGE.districtPrestigeGrowth, 2)), 'thresholds compound');
+  assert(twice > levelled, 'each level demands more');
 });
 
 check('prestige: reset wipes city gameplay but preserves meta, Gems and settings', () => {
@@ -2616,15 +2629,17 @@ check('prestige: reset wipes city gameplay but preserves meta, Gems and settings
   assert(Object.keys(state.world.runEarnedByDistrict).length === 0, 'district run earnings reset');
 });
 
-check('prestige: exponential multiplier applies exactly once to income', () => {
+check('prestige: global income multiplier is 1 + count × per level', () => {
   const state = worldGame();
   Biz.openBusiness(state, 'area1-b1', T0);
   Biz.buyStation(state, 'area1-b1', 0, T0);
   const base = Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0);
   setPrestige(state, 5);
   const boosted = Biz.grossIncomeOf(state, state.businesses['area1-b1'], T0);
-  assert(near(boosted / base, Math.pow(PRESTIGE.multiplierBase, 5), 1e-9), `multiplier ${boosted / base}`);
+  assert(near(boosted / base, 1 + 5 * PRESTIGE.multiplierPerLevel, 1e-9), `multiplier ${boosted / base}`);
   assert(near(boosted, base * prestigeMultiplier(5), 1e-9), 'single prestige factor');
+  assert(prestigeMultiplier(0) === 1, 'no prestige means no bonus');
+  assert(prestigeMultiplier(25) === 1 + 25 * PRESTIGE.multiplierPerLevel, 'linear at max level');
 });
 
 check('prestige: high levels stay finite and formatted', () => {
