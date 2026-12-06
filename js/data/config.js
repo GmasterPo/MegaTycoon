@@ -14,6 +14,7 @@ import { CITY_CURRENCIES } from './world.js';
 
 export {
   CITY_GENERATION_DEFAULTS,
+  applyCityGenerationConfig,
   cityGenerationFromRows,
   normalizeCityGenerationConfig,
 } from './cityGen.js';

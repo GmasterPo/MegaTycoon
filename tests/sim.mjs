@@ -1,3 +1,5 @@
+import { applyCityGenerationConfig as applyCityFromConfig } from '../js/data/config.js';
+
 /**
  * Node simulation of the game systems.
  *
@@ -3430,6 +3432,14 @@ const CITY_MAP_OPTS = {
   world: WORLD_SIZE,
   monument: { x: 1200, y: 330 },
 };
+
+check('city map: config.js re-exports the live city generation tuner for main.js', () => {
+  assert(typeof applyCityFromConfig === 'function', 'main.js can apply the live city generation config');
+  const before = cityGenerationConfig().prestigeShuffleMode;
+  const applied = applyCityFromConfig({ prestigeShuffleMode: 'full' });
+  assert(applied.prestigeShuffleMode === 'full', 'the re-export applies the tuning');
+  applyCityFromConfig({ prestigeShuffleMode: before, cityOverrides: {} });
+});
 
 check('city map: mulberry32 is deterministic per seed and differs across seeds', () => {
   const a = mulberry32(1234);
