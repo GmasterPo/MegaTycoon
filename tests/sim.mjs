@@ -18,7 +18,14 @@ import {
   exportSave,
   importSave,
 } from '../js/core/state.js';
-import { addMoney, balanceOf, spendMoney, unlockedCurrencies } from '../js/core/economy.js';
+import {
+  addMoney,
+  balanceOf,
+  maxCurrencyCap,
+  normalizeWallets,
+  spendMoney,
+  unlockedCurrencies,
+} from '../js/core/economy.js';
 import * as Biz from '../js/core/business.js';
 import * as Workers from '../js/core/workers.js';
 import * as Store from '../js/core/store.js';
@@ -37,6 +44,7 @@ import * as UI from '../js/ui/screens.js';
 import { AD_PLACEMENTS, initAds, isRewardedAdReady, showRewardedAd } from '../js/services/ads.js';
 import * as Reward from '../js/core/rewardedAds.js';
 import * as Promo from '../js/core/promoCodes.js';
+import * as Beta from '../js/core/beta.js';
 import * as UIWorld from '../js/ui/worldScreens.js';
 import { STORE_CATEGORIES, STORE_PACKAGES } from '../js/data/store.js';
 import {
@@ -47,6 +55,7 @@ import {
   unlockDistrict,
 } from '../js/core/progression.js';
 import {
+  BETA_DEFAULTS,
   BUSINESS_BY_ID,
   CHARACTER_BY_ID,
   CURRENCIES,
@@ -56,6 +65,8 @@ import {
   EXCHANGE_TIERS,
   GAME,
   STANDARD_ODDS,
+  betaToolsConfig,
+  formatNumber,
   SUPPLY_CHAIN_DEFAULTS,
   applySupplyChainConfig,
   normalizeSupplyChainConfig,
@@ -64,10 +75,13 @@ import {
   SYNERGY_BY_ROLE,
   TOOLKIT_CONFIG,
   applyCurrencyExchangeConfig,
+  applyBetaConfig,
   applyEconomyConfig,
   currencyExchangeFromRows,
+  betaFromRows,
   economyFromRows,
   normalizeCurrencyExchangeConfig,
+  normalizeBetaConfig,
   normalizeEconomyConfig,
 } from '../js/data/config.js';
 import * as World from '../js/core/world.js';
@@ -3727,6 +3741,103 @@ check('city map: the configured bonus multiplier scales every landmark burst', (
   } finally {
     applyCityGenerationConfig(CITY_GENERATION_DEFAULTS);
   }
+});
+
+check('currency: compact formatting covers every suffix up to Nonillion', () => {
+  assert(formatNumber(1e30) === '1.00No', `1e30 -> ${formatNumber(1e30)}`);
+  const suffixes = [[1e27, 'Oc'], [1e24, 'Sp'], [1e21, 'Sx'], [1e18, 'Qi'], [1e15, 'Qa'], [1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+  for (const [value, suffix] of suffixes) {
+    assert(formatNumber(value).endsWith(suffix), `${value} ends in ${suffix}: ${formatNumber(value)}`);
+  }
+  assert(formatNumber(1e30 * 12).endsWith('No'), 'past the cap still uses Nonillion');
+});
+
+check('economy: every credit and debit stops at max_currency_cap', () => {
+  assert(maxCurrencyCap() === 1e30, `default cap ${maxCurrencyCap()}`);
+  const state = createInitialState();
+  addMoney(state, 'cash', 5e29);
+  addMoney(state, 'cash', 5e29);
+  assert(balanceOf(state, 'cash') === 1e30, `capped balance ${balanceOf(state, 'cash')}`);
+  assert(addMoney(state, 'cash', 1e30) === false, 'a full wallet refuses more');
+  assert(addMoney(state, 'cash', Infinity) === false, 'Infinity is refused');
+  assert(addMoney(state, 'cash', NaN) === false, 'NaN is refused');
+  assert(addMoney(state, 'cash', -5) === false, 'a negative grant is refused');
+  const broken = normalizeWallets({ cash: { balance: Infinity }, gems: { balance: 1e30 } });
+  assert(Number.isFinite(broken.cash.balance) && broken.cash.balance <= 1e30, `broken save ${broken.cash.balance}`);
+  assert(broken.gems.balance === 1e30, `a save at the cap loads unchanged: ${broken.gems.balance}`);
+  assert(broken.cash.limits.maxBalance === 1e30, 'every repaired wallet carries the cap');
+  assert(spendMoney(state, 'cash', 1e30).ok, 'spending a huge but valid balance works');
+});
+
+check('economy: max_currency_cap parses from game_config and clamps', () => {
+  const parsed = economyFromRows([{ key: 'max_currency_cap', value: 5e29 }]);
+  assert(parsed.maxCurrencyCap === 5e29, `parsed ${parsed.maxCurrencyCap}`);
+  const applied = applyEconomyConfig({ max_currency_cap: 4e29 });
+  assert(applied.maxCurrencyCap === 4e29 && maxCurrencyCap() === 4e29, 'the live cap follows the row');
+  applyEconomyConfig({ max_currency_cap: 1e40 });
+  assert(maxCurrencyCap() === 1e30, 'a bigger cap is clamped to 1 Nonillion');
+  applyEconomyConfig({ max_currency_cap: '' });
+  assert(maxCurrencyCap() === 1e30, 'a blank row changes nothing');
+  applyEconomyConfig({ max_currency_cap: 1e30 });
+});
+
+check('beta: game_config rows parse snake_case and clamp rewards', () => {
+  const config = betaFromRows([
+    { key: 'beta_redeem_code_enabled', value: 'true' },
+    { key: 'beta_redeem_code_reusable', value: true },
+    { key: 'beta_redeem_rewards', value: { gems: 2_000_000, sovereign_credits: 1e15, bad: 5 } },
+  ]);
+  assert(config.enabled === true && config.reusable === true, 'switch rows parse');
+  assert(config.rewards.gems === 2_000_000, `gems ${config.rewards.gems}`);
+  assert(config.rewards.credits === 1e15, `credits ${config.rewards.credits}`);
+  assert(config.rewards.bad === undefined, 'an unknown currency is dropped');
+  assert(normalizeBetaConfig({ beta_redeem_code_enabled: 'false' }).enabled === false, 'off parses');
+  assert(BETA_DEFAULTS.enabled === false && BETA_DEFAULTS.rewards.gems === 1e6, 'defaults stay safe');
+});
+
+check('beta: hidden by default and switched only by game_config', () => {
+  applyBetaConfig({ beta_redeem_code_enabled: false, beta_redeem_code_reusable: false });
+  assert(betaToolsConfig().enabled === false && betaToolsConfig().reusable === false, 'defaults are off');
+  assert(!UI.settingsScreen(createInitialState()).includes('data-action="betaTopUp"'), 'no beta button in a public build');
+  applyBetaConfig({ beta_redeem_code_enabled: true, beta_redeem_code_reusable: true });
+  const shown = UI.settingsScreen(createInitialState());
+  assert(shown.includes('data-action="betaTopUp"'), 'the one-tap beta button is in Settings');
+  assert(shown.includes('Beta Top-Up (All Currencies)'), 'the button is labelled');
+  applyBetaConfig({ beta_redeem_code_enabled: true, beta_redeem_code_reusable: false });
+  assert(!UI.settingsScreen(createInitialState()).includes('betaTopUp'), 'one switch off hides it');
+});
+
+check('beta: one tap credits every currency once, clamped at the cap', () => {
+  applyBetaConfig({ beta_redeem_code_enabled: true, beta_redeem_code_reusable: true });
+  const disabled = Beta.applyBetaCurrencyGrant(createInitialState(), { enabled: false, reusable: true });
+  assert(disabled.ok === false && disabled.reason === 'beta-disabled', 'a closed beta grants nothing');
+  const state = createInitialState();
+  const before = { gems: balanceOf(state, 'gems'), cash: balanceOf(state, 'cash') };
+  const result = Beta.applyBetaCurrencyGrant(state);
+  assert(result.ok, `grant applied: ${result.reason}`);
+  assert(balanceOf(state, 'gems') - before.gems === 1_000_000, '1M Gems');
+  assert(balanceOf(state, 'cash') - before.cash === 1e15, '1Qa Cash');
+  assert(
+    ['gold', 'rubies', 'tokens', 'platinum', 'diamonds', 'credits'].every((id) => balanceOf(state, id) === 1e15),
+    'every district currency credited',
+  );
+  assert(
+    Beta.betaTopUpMessage(result) === 'Beta Top-Up Applied (+1M Gems & +1Qa Currencies)',
+    Beta.betaTopUpMessage(result),
+  );
+  const capped = createInitialState();
+  addMoney(capped, 'gems', 1e30);
+  addMoney(capped, 'cash', 1e30);
+  const atCap = Beta.applyBetaCurrencyGrant(capped);
+  assert(atCap.applied.gems === undefined && atCap.applied.cash === undefined, 'a full wallet is skipped');
+  applyEconomyConfig({ maxCurrencyCap: 1e6 });
+  const nearly = createInitialState();
+  addMoney(nearly, 'gems', 750_000);
+  const partial = Beta.applyBetaCurrencyGrant(nearly);
+  assert(partial.applied.gems === 250_000, `only the room left is credited: ${partial.applied.gems}`);
+  assert(balanceOf(nearly, 'gems') === 1e6, 'the cap is never passed');
+  applyEconomyConfig({ maxCurrencyCap: 1e30 });
+  applyBetaConfig({ beta_redeem_code_enabled: false, beta_redeem_code_reusable: false });
 });
 
 /* ------------------------------------------------------------------ done */

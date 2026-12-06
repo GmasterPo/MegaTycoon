@@ -12,6 +12,7 @@ import {
   DISTRICT_BY_ID,
   DISTRICTS,
   GAME,
+  applyBetaConfig,
   applyCityGenerationConfig,
   applyCurrencyExchangeConfig,
   applyEconomyConfig,
@@ -35,6 +36,7 @@ import * as Biz from './core/business.js';
 import * as Workers from './core/workers.js';
 import * as Store from './core/store.js';
 import * as Exchange from './core/exchange.js';
+import { applyBetaCurrencyGrant, betaTopUpAvailable, betaTopUpMessage } from './core/beta.js';
 import { billing, isVipSku, vipSkuForKind } from './services/billing.js';
 import { AD_PLACEMENTS, initAds, showRewardedAd } from './services/ads.js';
 import * as Reward from './core/rewardedAds.js';
@@ -2054,6 +2056,26 @@ const actions = {
       done(Notification.permission);
     }
   },
+  betaTopUp() {
+    if (!betaTopUpAvailable()) {
+      toast('Beta top-up is disabled', 'bad');
+      refresh(true);
+      return;
+    }
+    const result = applyBetaCurrencyGrant(game.state);
+    if (!result.ok) {
+      toast(
+        result.reason === 'at-cap' ? 'Every beta currency is already at the cap' : 'Beta top-up is disabled',
+        'bad',
+      );
+      refresh(true);
+      return;
+    }
+    toast(betaTopUpMessage(result), 'gold');
+    safeSave();
+    flushCloudSave().catch(() => {});
+    refresh(true);
+  },
   async redeemCode() {
     if (game.codeBusy) return;
     const input = $('code-input');
@@ -2546,13 +2568,14 @@ function refreshGameConfig() {
       const currencyExchange = applyCurrencyExchangeConfig(config?.currencyExchange);
       const supplyChain = applySupplyChainConfig(config?.supplyChain);
       const prestige = applyPrestigeConfig(config?.prestige);
+      const beta = applyBetaConfig(config?.beta);
       const cityGeneration = applyCityGenerationConfig(config?.cityGeneration);
       // The active city repaints from the new generation config; a name or
       // landmark override lands without a rebuild or a relaunch.
       game.cityMap?.setState(game.state);
       console.log(
-        `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000} · exchange_enabled=${currencyExchange.enabled} · supply_chain_enabled=${supplyChain.enabled}`,
-        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain, prestige, cityGeneration },
+        `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000} · exchange_enabled=${currencyExchange.enabled} · supply_chain_enabled=${supplyChain.enabled} · beta_top_up=${beta.enabled && beta.reusable}`,
+        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain, prestige, beta, cityGeneration },
       );
       return config;
     })
@@ -2563,6 +2586,7 @@ function refreshGameConfig() {
       applyCurrencyExchangeConfig(cached.currencyExchange);
       applySupplyChainConfig(cached.supplyChain);
       applyPrestigeConfig(cached.prestige);
+      applyBetaConfig(cached.beta);
       applyCityGenerationConfig(cached.cityGeneration);
       console.warn('Remote game_config unavailable, using the cached tuning:', error?.message ?? error);
       return null;
@@ -2577,6 +2601,7 @@ async function start() {
   applyCurrencyExchangeConfig(cachedConfig.currencyExchange);
   applySupplyChainConfig(cachedConfig.supplyChain);
   applyPrestigeConfig(cachedConfig.prestige);
+  applyBetaConfig(cachedConfig.beta);
   applyCityGenerationConfig(cachedConfig.cityGeneration);
   // The server is authoritative when reachable: its save wins over the local
   // cache, which only exists for offline play and recovery.

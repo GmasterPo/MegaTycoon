@@ -138,6 +138,8 @@ const LIVE_ECONOMY = {
   mysteryVanIntervalSec: BASE_GAME.mysteryVanIntervalSec,
   mysteryVanCashMult: BASE_GAME.mysteryVanCashMult,
   easterEggGemReward: BASE_GAME.easterEggGemReward,
+  // One ceiling for every wallet: 1 Nonillion, the largest compact unit.
+  maxCurrencyCap: 1e30,
   incomeMultiplier: 1,
 };
 
@@ -149,6 +151,7 @@ const LIVE_ECONOMY = {
 export const GAME = Object.freeze(
   Object.defineProperties({ ...BASE_GAME }, {
     offlineCapMs: { enumerable: true, get: () => LIVE_ECONOMY.offlineCapMs },
+    maxCurrencyCap: { enumerable: true, get: () => LIVE_ECONOMY.maxCurrencyCap },
     lifetimeOfflineCapMs: { enumerable: true, get: () => LIVE_ECONOMY.lifetimeOfflineCapMs },
     founderMonumentMultiplier: { enumerable: true, get: () => LIVE_ECONOMY.founderMonumentMultiplier },
     founderMonumentOfflineBonus: {
@@ -173,6 +176,138 @@ export const GAME = Object.freeze(
 );
 
 /**
+ * Beta testers' one-tap top-up.
+ *
+ * `game_config` switches the Settings button on: `beta_redeem_code_enabled`
+ * plus `beta_redeem_code_reusable`, and `beta_redeem_rewards` sets the amount
+ * credited per currency. Both switches default to off, so a public build renders
+ * no beta controls, and flipping them off remotely hides the button on the next
+ * config refresh without a rebuild.
+ */
+export const BETA_DEFAULTS = Object.freeze({
+  enabled: false,
+  reusable: false,
+  rewards: Object.freeze({
+    gems: 1_000_000,
+    cash: 1e15,
+    gold: 1e15,
+    rubies: 1e15,
+    tokens: 1e15,
+    platinum: 1e15,
+    diamonds: 1e15,
+    credits: 1e15,
+  }),
+});
+
+/** The currencies a beta grant may credit, and their `game_config` aliases. */
+const BETA_REWARD_CURRENCIES = Object.freeze([
+  'gems',
+  'cash',
+  'gold',
+  'rubies',
+  'tokens',
+  'platinum',
+  'diamonds',
+  'credits',
+]);
+const BETA_REWARD_SET = new Set(BETA_REWARD_CURRENCIES);
+const BETA_CURRENCY_ALIASES = Object.freeze({
+  sovereign_credits: 'credits',
+  sovereignCredits: 'credits',
+});
+
+const LIVE_BETA = {
+  enabled: BETA_DEFAULTS.enabled,
+  reusable: BETA_DEFAULTS.reusable,
+  rewards: { ...BETA_DEFAULTS.rewards },
+};
+
+/** Read the beta tuning in force (a copy: callers cannot edit the live one). */
+export function betaToolsConfig() {
+  return {
+    enabled: LIVE_BETA.enabled,
+    reusable: LIVE_BETA.reusable,
+    rewards: { ...LIVE_BETA.rewards },
+  };
+}
+
+/** Keep only positive whole amounts, one per reward currency, under the cap. */
+function normalizeBetaRewards(value) {
+  const rewards = {};
+  const source = configObject(value);
+  if (!source) return rewards;
+  const cap = GAME.maxCurrencyCap;
+  for (const [key, raw] of Object.entries(source)) {
+    const currency = BETA_CURRENCY_ALIASES[key] ?? key;
+    if (!BETA_REWARD_SET.has(currency)) continue;
+    const amount = configNumber(raw);
+    if (amount === undefined || amount <= 0) continue;
+    rewards[currency] = Math.min(Math.floor(amount), cap);
+  }
+  return rewards;
+}
+
+/**
+ * Parse the beta switches. Snake_case rows (`beta_redeem_code_enabled`),
+ * camelCase keys and a whole `beta` object all reach the same settings, and a
+ * bad value is dropped so it cannot silently unlock the tools.
+ */
+export function normalizeBetaConfig(value) {
+  const config = {};
+  const source = configObject(value);
+  if (!source) return config;
+  const enabled = configBoolean(
+    source.betaRedeemCodeEnabled
+      ?? source.beta_redeem_code_enabled
+      ?? source.codeEnabled
+      ?? source.code_enabled
+      ?? source.enabled,
+  );
+  if (enabled !== undefined) config.enabled = enabled;
+  const reusable = configBoolean(
+    source.betaRedeemCodeReusable
+      ?? source.beta_redeem_code_reusable
+      ?? source.codeReusable
+      ?? source.code_reusable
+      ?? source.reusable,
+  );
+  if (reusable !== undefined) config.reusable = reusable;
+  const rewards = normalizeBetaRewards(
+    source.betaRedeemRewards ?? source.beta_redeem_rewards ?? source.rewards,
+  );
+  if (Object.keys(rewards).length) config.rewards = rewards;
+  return config;
+}
+
+/** Merge the `beta` row and its individual `beta_redeem_*` rows. */
+export function betaFromRows(rows) {
+  const config = {};
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object' || !row.key) continue;
+    const key = String(row.key);
+    if (key === 'beta') {
+      Object.assign(config, normalizeBetaConfig(row.value));
+    } else if (key === 'beta_redeem_code_enabled') {
+      Object.assign(config, normalizeBetaConfig({ betaRedeemCodeEnabled: row.value }));
+    } else if (key === 'beta_redeem_code_reusable') {
+      Object.assign(config, normalizeBetaConfig({ betaRedeemCodeReusable: row.value }));
+    } else if (key === 'beta_redeem_rewards') {
+      Object.assign(config, normalizeBetaConfig({ betaRedeemRewards: row.value }));
+    }
+  }
+  return config;
+}
+
+/** Apply the live beta switches and grant, and return what is now in force. */
+export function applyBetaConfig(value) {
+  const values = normalizeBetaConfig(value);
+  if (values.enabled !== undefined) LIVE_BETA.enabled = values.enabled;
+  if (values.reusable !== undefined) LIVE_BETA.reusable = values.reusable;
+  if (values.rewards) LIVE_BETA.rewards = { ...BETA_DEFAULTS.rewards, ...values.rewards };
+  return betaToolsConfig();
+}
+
+/**
  * Safe defaults for the `game_config.economy` row: exactly the numbers this
  * build ships with, so a missing or unreadable row changes nothing.
  */
@@ -190,10 +325,12 @@ export const GAME_CONFIG_DEFAULTS = Object.freeze({
     mysteryVanCashMult: BASE_GAME.mysteryVanCashMult,
     easterEggGemReward: BASE_GAME.easterEggGemReward,
     incomeMultiplier: 1,
+    maxCurrencyCap: 1e30,
   }),
   currencyExchange: CURRENCY_EXCHANGE_DEFAULTS,
   supplyChain: SUPPLY_CHAIN_DEFAULTS,
   prestige: PRESTIGE_TUNING_DEFAULTS,
+  beta: BETA_DEFAULTS,
 });
 
 /**
@@ -296,6 +433,10 @@ export function normalizeEconomyConfig(value) {
   // is clamped rather than silently paying nothing or everything.
   const hours = configNumber(source.offlineCapHours ?? source.offline_cap_hours);
   if (hours !== undefined && hours >= 0) economy.offlineCapHours = Math.min(hours, 168);
+  // One safe ceiling for every wallet: 1 Nonillion, clamped to that same
+  // maximum so a dashboard typo can never let a balance reach Infinity.
+  const cap = configNumber(source.maxCurrencyCap ?? source.max_currency_cap);
+  if (cap !== undefined && cap >= 1e6) economy.maxCurrencyCap = Math.min(cap, 1e30);
   // Lifetime founders get their own, longer bank: `lifetime_offline_cap_hours`
   // (or camelCase) tunes it, and it is clamped to a week like the standard one.
   const lifetimeHours = configNumber(source.lifetimeOfflineCapHours ?? source.lifetime_offline_cap_hours);
@@ -471,6 +612,9 @@ export function applyEconomyConfig(economy) {
   }
   if (values.incomeMultiplier !== undefined) {
     LIVE_ECONOMY.incomeMultiplier = values.incomeMultiplier;
+  }
+  if (values.maxCurrencyCap !== undefined) {
+    LIVE_ECONOMY.maxCurrencyCap = values.maxCurrencyCap;
   }
   // The toolkit offline calculator caps at `TOOLKIT_CONFIG.offline.capMs`, so
   // it is rebuilt from the getters; importers read the live binding.
@@ -981,6 +1125,11 @@ export function formatNumber(value, decimals = 0) {
   const abs = Math.abs(number);
   if (abs < 1000) return decimals ? number.toFixed(decimals) : String(Math.floor(number));
   const units = [
+    { v: 1e30, s: 'No' },
+    { v: 1e27, s: 'Oc' },
+    { v: 1e24, s: 'Sp' },
+    { v: 1e21, s: 'Sx' },
+    { v: 1e18, s: 'Qi' },
     { v: 1e15, s: 'Qa' },
     { v: 1e12, s: 'T' },
     { v: 1e9, s: 'B' },

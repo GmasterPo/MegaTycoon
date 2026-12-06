@@ -18,6 +18,7 @@ import {
   RARITY_BY_ID,
   SYNERGY_BY_BUSINESS,
   SYNERGY_BY_ROLE,
+  betaToolsConfig,
   formatNumber,
 } from '../data/config.js';
 import { balanceOf, money, canPay, unlockedCurrencies } from '../core/economy.js';
@@ -1833,6 +1834,10 @@ export function modalVp(state, businessId) {
 /* -------------------------------------------------------------- settings */
 
 export function settingsScreen(state, account = accountStatus(), codeFeedback = null, codeBusy = false, codeDraft = '') {
+  // The beta top-up is a tester tool: both switches must be on, and flipping
+  // either off in `game_config` hides the button on the next paint.
+  const beta = betaToolsConfig();
+  const betaReady = beta.enabled && beta.reusable;
   // The standard cap follows the `economy` row, so it may be hours, not minutes.
   const standardCapLabel = GAME.offlineCapMs >= 3_600_000
     ? `${Math.round(GAME.offlineCapMs / 3_600_000)}h`
@@ -1859,6 +1864,10 @@ export function settingsScreen(state, account = accountStatus(), codeFeedback = 
         <button type="button" class="btn primary" data-action="redeemCode" ${codeBusy ? 'disabled' : ''}>${codeBusy ? 'Checking…' : 'Redeem'}</button>
       </div>
       <p id="code-status" class="code-status ${['good', 'bad', 'info'].includes(codeFeedback?.kind) ? codeFeedback.kind : ''}" role="status" aria-live="polite">${esc(codeFeedback?.text ?? 'Enter a code to apply it.')}</p>
+      ${betaReady ? `<div class="beta-tool">
+        <div class="beta-tool-copy"><strong>Testing tools</strong><small>One tap credits every wallet once, then saves and queues a cloud sync.</small></div>
+        <button type="button" class="btn gold beta-topup" data-action="betaTopUp">Beta Top-Up (All Currencies)</button>
+      </div>` : ''}
     </div>
 
     <div class="card">

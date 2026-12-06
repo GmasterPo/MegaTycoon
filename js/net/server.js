@@ -12,13 +12,16 @@
  */
 
 import {
+  BETA_DEFAULTS,
   CITY_GENERATION_DEFAULTS,
   CURRENCY_EXCHANGE_DEFAULTS,
   GAME_CONFIG_DEFAULTS,
   SUPPLY_CHAIN_DEFAULTS,
+  betaFromRows,
   cityGenerationFromRows,
   currencyExchangeFromRows,
   economyFromRows,
+  normalizeBetaConfig,
   normalizeCityGenerationConfig,
   normalizeCurrencyExchangeConfig,
   normalizeEconomyConfig,
@@ -379,6 +382,15 @@ function writeConfigCache(config) {
   }
 }
 
+/** Merge a cached or remote beta config over the safe defaults (rewards too). */
+function withBetaDefaults(config) {
+  return {
+    ...BETA_DEFAULTS,
+    ...(config ?? {}),
+    rewards: { ...BETA_DEFAULTS.rewards, ...(config?.rewards ?? {}) },
+  };
+}
+
 /**
  * The cached tuning merged over the safe defaults, synchronously: boot applies
  * this before the first offline payout, then `fetchGameConfig` refreshes it.
@@ -389,12 +401,14 @@ export function cachedGameConfig() {
   const cachedSupply = normalizeSupplyChainConfig(readConfigCache()?.supplyChain);
   const cachedCity = normalizeCityGenerationConfig(readConfigCache()?.cityGeneration);
   const cachedPrestige = normalizePrestigeConfig(readConfigCache()?.prestige);
+  const cachedBeta = normalizeBetaConfig(readConfigCache()?.beta);
   return {
     economy: { ...GAME_CONFIG_DEFAULTS.economy, ...cached },
     currencyExchange: { ...CURRENCY_EXCHANGE_DEFAULTS, ...cachedExchange },
     supplyChain: { ...SUPPLY_CHAIN_DEFAULTS, ...cachedSupply },
     cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...cachedCity },
     prestige: { ...PRESTIGE_TUNING_DEFAULTS, ...cachedPrestige },
+    beta: withBetaDefaults(cachedBeta),
   };
 }
 
@@ -769,12 +783,14 @@ export async function fetchGameConfig() {
   const cachedSupply = normalizeSupplyChainConfig(readConfigCache()?.supplyChain);
   const cachedCity = normalizeCityGenerationConfig(readConfigCache()?.cityGeneration);
   const cachedPrestige = normalizePrestigeConfig(readConfigCache()?.prestige);
+  const cachedBeta = normalizeBetaConfig(readConfigCache()?.beta);
   const fallback = () => ({
     economy: { ...defaults, ...cached },
     currencyExchange: { ...exchangeDefaults, ...cachedExchange },
     supplyChain: { ...supplyDefaults, ...cachedSupply },
     cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...cachedCity },
     prestige: { ...PRESTIGE_TUNING_DEFAULTS, ...cachedPrestige },
+    beta: withBetaDefaults(cachedBeta),
     source: Object.keys(cached).length || Object.keys(cachedExchange).length || Object.keys(cachedSupply).length || Object.keys(cachedCity).length || Object.keys(cachedPrestige).length ? 'cache' : 'defaults',
   });
   if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
@@ -806,15 +822,17 @@ export async function fetchGameConfig() {
   const remoteSupply = supplyChainFromRows(rows);
   const remoteCity = cityGenerationFromRows(rows);
   const remotePrestige = prestigeFromRows(rows);
+  const remoteBeta = betaFromRows(rows);
   // No tuning values yet: the built-in defaults ARE the live values, and a
   // stale cache must not be applied over a table that was just read.
-  if (!Object.keys(remote).length && !Object.keys(remoteExchange).length && !Object.keys(remoteSupply).length && !Object.keys(remoteCity).length && !Object.keys(remotePrestige).length) {
+  if (!Object.keys(remote).length && !Object.keys(remoteExchange).length && !Object.keys(remoteSupply).length && !Object.keys(remoteCity).length && !Object.keys(remotePrestige).length && !Object.keys(remoteBeta).length) {
     return {
       economy: { ...defaults },
       currencyExchange: { ...exchangeDefaults },
       supplyChain: { ...supplyDefaults },
       cityGeneration: { ...CITY_GENERATION_DEFAULTS },
       prestige: { ...PRESTIGE_TUNING_DEFAULTS },
+      beta: withBetaDefaults({}),
       source: 'defaults',
     };
   }
@@ -823,12 +841,14 @@ export async function fetchGameConfig() {
   console.log('[game_config] parsed supply_chain_routes:', JSON.stringify(remoteSupply));
   console.log('[game_config] parsed city_generation_config:', JSON.stringify(remoteCity));
   console.log('[game_config] parsed prestige:', JSON.stringify(remotePrestige));
+  console.log('[game_config] parsed beta:', JSON.stringify(remoteBeta));
   const config = {
     economy: { ...defaults, ...remote },
     currencyExchange: { ...exchangeDefaults, ...remoteExchange },
     supplyChain: { ...supplyDefaults, ...remoteSupply },
     cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...remoteCity },
     prestige: { ...PRESTIGE_TUNING_DEFAULTS, ...remotePrestige },
+    beta: withBetaDefaults(remoteBeta),
     source: 'remote',
   };
   writeConfigCache(config);
