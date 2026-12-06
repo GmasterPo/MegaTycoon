@@ -22,8 +22,11 @@ import {
   normalizeCityGenerationConfig,
   normalizeCurrencyExchangeConfig,
   normalizeEconomyConfig,
+  normalizePrestigeConfig,
   normalizeSupplyChainConfig,
+  prestigeFromRows,
   supplyChainFromRows,
+  PRESTIGE_TUNING_DEFAULTS,
 } from '../data/config.js';
 
 const HEADERS = { 'Content-Type': 'application/json' };
@@ -385,11 +388,13 @@ export function cachedGameConfig() {
   const cachedExchange = normalizeCurrencyExchangeConfig(readConfigCache()?.currencyExchange);
   const cachedSupply = normalizeSupplyChainConfig(readConfigCache()?.supplyChain);
   const cachedCity = normalizeCityGenerationConfig(readConfigCache()?.cityGeneration);
+  const cachedPrestige = normalizePrestigeConfig(readConfigCache()?.prestige);
   return {
     economy: { ...GAME_CONFIG_DEFAULTS.economy, ...cached },
     currencyExchange: { ...CURRENCY_EXCHANGE_DEFAULTS, ...cachedExchange },
     supplyChain: { ...SUPPLY_CHAIN_DEFAULTS, ...cachedSupply },
     cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...cachedCity },
+    prestige: { ...PRESTIGE_TUNING_DEFAULTS, ...cachedPrestige },
   };
 }
 
@@ -763,12 +768,14 @@ export async function fetchGameConfig() {
   const cachedExchange = normalizeCurrencyExchangeConfig(readConfigCache()?.currencyExchange);
   const cachedSupply = normalizeSupplyChainConfig(readConfigCache()?.supplyChain);
   const cachedCity = normalizeCityGenerationConfig(readConfigCache()?.cityGeneration);
+  const cachedPrestige = normalizePrestigeConfig(readConfigCache()?.prestige);
   const fallback = () => ({
     economy: { ...defaults, ...cached },
     currencyExchange: { ...exchangeDefaults, ...cachedExchange },
     supplyChain: { ...supplyDefaults, ...cachedSupply },
     cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...cachedCity },
-    source: Object.keys(cached).length || Object.keys(cachedExchange).length || Object.keys(cachedSupply).length || Object.keys(cachedCity).length ? 'cache' : 'defaults',
+    prestige: { ...PRESTIGE_TUNING_DEFAULTS, ...cachedPrestige },
+    source: Object.keys(cached).length || Object.keys(cachedExchange).length || Object.keys(cachedSupply).length || Object.keys(cachedCity).length || Object.keys(cachedPrestige).length ? 'cache' : 'defaults',
   });
   if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
 
@@ -798,14 +805,16 @@ export async function fetchGameConfig() {
   const remoteExchange = currencyExchangeFromRows(rows);
   const remoteSupply = supplyChainFromRows(rows);
   const remoteCity = cityGenerationFromRows(rows);
+  const remotePrestige = prestigeFromRows(rows);
   // No tuning values yet: the built-in defaults ARE the live values, and a
   // stale cache must not be applied over a table that was just read.
-  if (!Object.keys(remote).length && !Object.keys(remoteExchange).length && !Object.keys(remoteSupply).length && !Object.keys(remoteCity).length) {
+  if (!Object.keys(remote).length && !Object.keys(remoteExchange).length && !Object.keys(remoteSupply).length && !Object.keys(remoteCity).length && !Object.keys(remotePrestige).length) {
     return {
       economy: { ...defaults },
       currencyExchange: { ...exchangeDefaults },
       supplyChain: { ...supplyDefaults },
       cityGeneration: { ...CITY_GENERATION_DEFAULTS },
+      prestige: { ...PRESTIGE_TUNING_DEFAULTS },
       source: 'defaults',
     };
   }
@@ -813,11 +822,13 @@ export async function fetchGameConfig() {
   console.log('[game_config] parsed currency_exchange:', JSON.stringify(remoteExchange));
   console.log('[game_config] parsed supply_chain_routes:', JSON.stringify(remoteSupply));
   console.log('[game_config] parsed city_generation_config:', JSON.stringify(remoteCity));
+  console.log('[game_config] parsed prestige:', JSON.stringify(remotePrestige));
   const config = {
     economy: { ...defaults, ...remote },
     currencyExchange: { ...exchangeDefaults, ...remoteExchange },
     supplyChain: { ...supplyDefaults, ...remoteSupply },
     cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...remoteCity },
+    prestige: { ...PRESTIGE_TUNING_DEFAULTS, ...remotePrestige },
     source: 'remote',
   };
   writeConfigCache(config);

@@ -10,7 +10,7 @@
  */
 
 import { createConfig } from '../../game-dev/tycoon-toolkit/src/config.js';
-import { CITY_CURRENCIES } from './world.js';
+import { CITY_CURRENCIES, PRESTIGE_TUNING_DEFAULTS, applyPrestigeTuning } from './world.js';
 
 export {
   CITY_GENERATION_DEFAULTS,
@@ -193,7 +193,51 @@ export const GAME_CONFIG_DEFAULTS = Object.freeze({
   }),
   currencyExchange: CURRENCY_EXCHANGE_DEFAULTS,
   supplyChain: SUPPLY_CHAIN_DEFAULTS,
+  prestige: PRESTIGE_TUNING_DEFAULTS,
 });
+
+/**
+ * Parse the live `prestige` tuning: the base district threshold (the number
+ * `districtBaseThreshold × 1.75^prestige × 2.5^cityIndex` starts from) plus the
+ * two multipliers. Both snake_case and camelCase keys are accepted, and a bad
+ * value is dropped instead of overwriting the default with zero.
+ */
+export function normalizePrestigeConfig(value) {
+  const config = {};
+  const source = configObject(value);
+  if (!source) return config;
+  const base = configNumber(source.districtBaseThreshold ?? source.district_base_threshold);
+  if (base !== undefined && base >= 1) config.districtBaseThreshold = Math.min(Math.round(base), 1e12);
+  const prestige = configNumber(source.districtPrestigeGrowth ?? source.district_prestige_growth);
+  if (prestige !== undefined && prestige >= 1) config.districtPrestigeGrowth = Math.min(prestige, 100);
+  const city = configNumber(source.districtCityGrowth ?? source.district_city_growth);
+  if (city !== undefined && city >= 1) config.districtCityGrowth = Math.min(city, 100);
+  return config;
+}
+
+/** Merge the `prestige` row and its individual tuning rows (`prestige_*`). */
+export function prestigeFromRows(rows) {
+  const config = {};
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object' || !row.key) continue;
+    if (row.key === 'prestige') {
+      Object.assign(config, normalizePrestigeConfig(row.value));
+      continue;
+    }
+    const key = String(row.key);
+    if (!key.startsWith('prestige_')) continue;
+    const field = key.slice('prestige_'.length);
+    Object.assign(config, normalizePrestigeConfig({ [field]: row.value }));
+  }
+  return config;
+}
+
+/** Apply the live prestige tuning and return the numbers now in force. */
+export function applyPrestigeConfig(value) {
+  return applyPrestigeTuning(normalizePrestigeConfig(value));
+}
+
+export { PRESTIGE_TUNING_DEFAULTS };
 
 /**
  * The `game_config.value` column is `jsonb` in the schema but can also be a

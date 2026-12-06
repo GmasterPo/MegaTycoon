@@ -2147,12 +2147,12 @@ function setPrestige(state, level, now = T0) {
   Bunkers.syncBunkerUnlocks(state, now);
 }
 
-/** Fill every unlocked district's current-run earnings to its target. */
+/** Fill every required district's current-run earnings to its target. */
 function fundRun(state, scale = 1) {
   const info = prestigeInfo(state);
   state.world.runEarnedByDistrict = state.world.runEarnedByDistrict ?? {};
   for (const district of info.districts) {
-    state.world.runEarnedByDistrict[district.id] = district.target * scale;
+    state.world.runEarnedByDistrict[district.key] = district.target * scale;
   }
   return info;
 }
@@ -2543,20 +2543,29 @@ check('prestige: eligibility requires every unlocked district and is blocked oth
   assert(over.progress === 1, 'bar never exceeds full');
 });
 
-check('prestige: every unlocked district needs its own run earnings', () => {
+check('prestige: all seven districts of the city must be funded this run', () => {
   const state = worldGame();
-  assert(prestigeInfo(state).districtsRequired === 1, 'one district at the start');
-  state.districts.area2 = { id: 'area2', currency: 'gold', unlocked: true, unlockedAt: T0 };
-  const two = prestigeInfo(state);
-  assert(two.districtsRequired === 2, 'two districts counted');
-  assert(two.districts[1].id === 'area2' && two.districts[1].currency === 'gold', 'second district row');
-  state.world.runEarnedByDistrict = { area1: two.districts[0].target };
+  const info = prestigeInfo(state);
+  assert(info.districtsRequired === 7, `seven districts at the start, got ${info.districtsRequired}`);
+  assert(info.districts.every((district) => district.cityId === 'founders-row'), 'all rows are City 1');
+  state.world.runEarnedByDistrict = { [info.districts[0].key]: info.districts[0].target };
   assert(!prestigeInfo(state).eligible, 'a single funded district is not enough');
-  fundRun(state);
+  for (const district of info.districts.slice(1)) {
+    state.world.runEarnedByDistrict[district.key] = district.target;
+  }
   const funded = prestigeInfo(state);
-  assert(funded.eligible && funded.districtsMet === 2, 'both districts funded');
-  const spare = funded.districts.filter((district) => district.met).length;
-  assert(spare === 2, 'both rows met');
+  assert(funded.eligible && funded.districtsMet === 7, 'all seven districts funded');
+});
+
+check('prestige: every unlocked higher city adds all seven of its districts', () => {
+  const state = worldGame();
+  setPrestige(state, 2);
+  const before = prestigeInfo(state);
+  assert(before.districtsRequired === 14, `both cities give 14 districts, got ${before.districtsRequired}`);
+  fundRun(state);
+  assert(prestigeInfo(state).eligible, 'every district of every unlocked city funded');
+  state.world.runEarnedByDistrict['copperfield:area7'] = 0;
+  assert(!prestigeInfo(state).eligible, 'City 2 still needs its own district totals');
 });
 
 check('prestige: live income is credited to its own district this run', () => {
@@ -2564,20 +2573,27 @@ check('prestige: live income is credited to its own district this run', () => {
   Biz.openBusiness(state, 'area1-b1', T0);
   for (let index = 0; index < 5; index += 1) Biz.buyStation(state, 'area1-b1', index, T0);
   tick(state, 60_000, T0);
-  assert((state.world.runEarnedByDistrict.area1 ?? 0) > 0, 'Downtown credited');
-  assert(!state.world.runEarnedByDistrict.area2, 'no other district credited');
+  assert((state.world.runEarnedByDistrict['founders-row:area1'] ?? 0) > 0, 'Downtown credited');
+  assert(!state.world.runEarnedByDistrict['founders-row:area2'], 'no other district credited');
+  assert(!state.world.runEarnedByDistrict['copperfield:area1'], 'no other city credited');
 });
 
-check('prestige: district targets scale with prestige and unlocked areas', () => {
+check('prestige: district targets scale with prestige count and city index', () => {
   const state = worldGame();
   const base = prestigeInfo(state).districts[0].target;
+  assert(base === Math.round(PRESTIGE.districtBaseThreshold), 'base threshold for City 1');
   setPrestige(state, 1);
-  const tripled = prestigeInfo(state).districts[0].target;
-  assert(tripled === base * PRESTIGE.districtPrestigeGrowth, 'prestige triples every target');
-  state.districts.area2 = { id: 'area2', currency: 'gold', unlocked: true, unlockedAt: T0 };
-  const scaled = prestigeInfo(state).districts[0].target;
-  assert(scaled === Math.round(tripled * PRESTIGE.districtUnlockGrowth), 'another area raises the target');
-  assert(scaled > tripled, 'more areas demand more');
+  const levelled = prestigeInfo(state).districts[0].target;
+  assert(levelled === Math.round(base * PRESTIGE.districtPrestigeGrowth), 'prestige multiplies every target by 1.75');
+  assert(levelled > base, 'a prestige level demands more');
+  state.world.cities.copperfield.unlocked = true;
+  const city2 = prestigeInfo(state).districts.find((district) => district.cityId === 'copperfield');
+  assert(city2, 'City 2 rows present');
+  assert(
+    city2.target === Math.round(base * PRESTIGE.districtPrestigeGrowth * PRESTIGE.districtCityGrowth),
+    'city index multiplies that city by 2.5',
+  );
+  assert(city2.target > levelled, 'higher cities demand more');
 });
 
 check('prestige: reset wipes city gameplay but preserves meta, Gems and settings', () => {
@@ -2587,6 +2603,7 @@ check('prestige: reset wipes city gameplay but preserves meta, Gems and settings
   state.settings.sound = false;
   const gems = balanceOf(state, 'gems');
   fundRun(state);
+  assert(Object.keys(state.world.runEarnedByDistrict).length === 7, 'seven district totals funded');
   const result = World.prestigeReset(state, T0);
   assert(result.ok && result.level === 1, 'prestige applied');
   assert(state.businesses['area1-b1'].unlocked === false, 'business progress reset');

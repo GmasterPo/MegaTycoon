@@ -239,7 +239,7 @@ export function worldScreen(state, now = Date.now(), options = {}) {
       <p>${info.maxed ? 'All 25 cities are unlocked and every prestige bonus is active.' : `Fund ${info.districtsRequired} district${info.districtsRequired === 1 ? '' : 's'} this run to reset the empire for a permanent ×${info.nextMultiplier.toFixed(2)} income multiplier.`}</p>
       ${bar(info.maxed ? 1 : info.progress, info.eligible ? 'gold' : '')}
       <div class="prestige-district-chips">
-        ${info.districts.map((district) => `<span class="prestige-district-chip ${district.met ? 'is-met' : ''}" style="--c:${district.accent}" title="${esc(district.name)} · ${formatNumber(district.earned)} / ${formatNumber(district.target)} ${esc(currencyMeta(district.currency).name)}">${district.met ? '✓' : '◔'} ${esc(district.name)}</span>`).join('')}
+        ${info.cityGroups.map((group) => `<span class="prestige-district-chip ${group.met ? 'is-met' : ''}" style="--c:${group.districts[0]?.accent ?? '#f5c451'}" title="${esc(group.cityName)} · ${formatNumber(group.earned)} / ${formatNumber(group.target)}">${group.met ? '✓' : '◔'} ${esc(group.cityName)} ${group.metCount}/${group.districts.length}</span>`).join('')}
       </div>
       <div class="prestige-next">
         <span>${info.maxed ? 'All 25 cities unlocked' : `Districts funded ${info.districtsMet}/${info.districtsRequired}`}</span>
@@ -676,10 +676,12 @@ export function modalTradeRoutes(state, focusRouteId = null) {
 export function modalPrestige(state) {
   const info = prestigeInfo(state);
   const current = cityById(state.world?.activeCityId);
+  const short = info.districts.filter((district) => !district.met);
+  const shortShown = short.slice(0, 6).map((district) => `${esc(district.name)} (${formatNumber(district.remaining)} ${esc(currencyMeta(district.currency).name)}${district.remaining === 1 ? '' : 's'})`);
   return `<div class="modal-card prestige-modal">
     <div class="modal-head"><h2>Confirm Prestige Reset</h2>${tag(info.maxed ? 'MAXED' : `PRESTIGE ${info.level} → ${info.nextLevel}`, 'gold')}</div>
     <p class="notice strong">Reset empire progress for permanent ×${info.nextMultiplier.toFixed(2)} income multiplier?</p>
-    <p class="notice">This cannot be undone. Prestige resets every unlocked city, not only ${esc(current?.name ?? 'the city you are in')}. Every unlocked district's run earnings reset to 0. City unlocks, prestige level, bunker progress, shop upgrades, Gems and settings are kept.</p>
+    <p class="notice">This cannot be undone. Prestige resets every unlocked city, not only ${esc(current?.name ?? 'the city you are in')}. Every district's run earnings — all seven districts of all 25 cities — reset to 0. City unlocks, prestige level, bunker progress, shop upgrades, Gems and settings are kept.</p>
     <div class="prestige-compare">
       <div><small>Current multiplier</small><strong>×${info.multiplier.toFixed(2)}</strong></div>
       <div><small>New multiplier</small><strong>×${info.nextMultiplier.toFixed(2)}</strong></div>
@@ -687,25 +689,33 @@ export function modalPrestige(state) {
       <div><small>Prestige points</small><strong>${info.maxed ? 'MAXED' : pct(info.pendingPoints / 100)}</strong></div>
     </div>
     <h4 class="prestige-districts-head">District run targets</h4>
-    <p class="muted small">Earn the target in every unlocked district this run. Each extra prestige level triples every target, and every unlocked area multiplies the whole set by 1.5.</p>
+    <p class="muted small">All seven districts of every unlocked city must reach their current-run target — City 1 and each higher city you have unlocked. Each target is base × 1.75<sup>Prestige level</sup> × 2.5<sup>city index</sup>. A district that is still locked this run must be reopened and funded before prestige unlocks.</p>
     <div class="prestige-districts">
-      ${info.districts.map((district) => `<div class="prestige-district ${district.met ? 'is-met' : ''}" style="--c:${district.accent}" data-district="${district.id}">
-        <div class="pd-head">
-          <span class="pd-dot" aria-hidden="true"></span>
-          <strong>${esc(district.name)}</strong>
-          <small>${esc(currencyMeta(district.currency).name)}</small>
-          <span class="tag ${district.met ? 'good' : 'warn'}">${district.met ? '✓ MET' : pct(district.progress)}</span>
+      ${info.cityGroups.map((group) => `<div class="prestige-city-group" data-city="${group.cityId}">
+        <div class="prestige-city-head">
+          <strong>${esc(group.cityName)} · City ${group.cityNumber}</strong>
+          <span class="tag ${group.met ? 'good' : 'warn'}">${group.met ? '✓ ALL MET' : `${group.metCount}/${group.districts.length} MET`}</span>
         </div>
-        ${bar(district.progress, district.met ? 'gold' : '')}
-        <div class="pd-stats"><span>${formatNumber(district.earned)} / ${formatNumber(district.target)}</span><span>${district.met ? 'Target met' : `${formatNumber(district.remaining)} to go`}</span></div>
+        <div class="prestige-districts">
+          ${group.districts.map((district) => `<div class="prestige-district ${district.met ? 'is-met' : ''}" style="--c:${district.accent}" data-district="${district.id}" data-city-district="${district.key}">
+            <div class="pd-head">
+              <span class="pd-dot" aria-hidden="true"></span>
+              <strong>${esc(district.districtName)}</strong>
+              <small>${esc(currencyMeta(district.currency).name)}</small>
+              <span class="tag ${district.met ? 'good' : 'warn'}">${district.met ? '✓ MET' : district.unlocked ? '✗ SHORT' : '🔒 LOCKED'}</span>
+            </div>
+            ${bar(district.progress, district.met ? 'gold' : '')}
+            <div class="pd-stats"><span>Current run ${formatNumber(district.earned)} / ${formatNumber(district.target)}</span><span>${district.met ? 'Target met' : `${formatNumber(district.remaining)} to go`}</span></div>
+          </div>`).join('')}
+        </div>
       </div>`).join('')}
     </div>
     <div class="prestige-columns">
-      <div><h4>Reset</h4><ul><li>City currencies and wallets</li><li>Businesses, stations and upgrades</li><li>Ownership and leases</li><li>Workers, assignments and fragments</li><li>VP, boosts and rebuilds</li><li>Delinquency, strikes and local history</li><li>All city idle progression</li></ul></div>
+      <div><h4>Reset</h4><ul><li>All current-run district earnings</li><li>City currencies and wallets</li><li>Businesses, stations and upgrades</li><li>Ownership and leases</li><li>Workers, assignments and fragments</li><li>VP, boosts and rebuilds</li><li>Delinquency, strikes and local history</li><li>All city idle progression</li></ul></div>
       <div><h4>Permanent</h4><ul><li>Prestige level and income bonus</li><li>All 25 city unlocks</li><li>Crisis Bunker unlocks and completions</li><li>Bunker shop upgrades and currencies</li><li>Recurring Gem entitlement</li><li>Gems, VIP and settings</li><li>Save metadata</li></ul></div>
     </div>
     ${info.unlockCities.length ? `<p class="prestige-unlock">Unlocks next: <strong>${info.unlockCities.map((city) => esc(city.name)).join(', ')}</strong></p>` : ''}
-    ${info.eligible ? '' : `<p class="notice">Still short in ${info.districts.filter((district) => !district.met).map((district) => `${esc(district.name)} (${formatNumber(district.remaining)} ${esc(currencyMeta(district.currency).name)}${district.remaining === 1 ? '' : 's'})`).join(', ')}.</p>`}
+    ${info.eligible ? '' : `<p class="notice">Still short in ${shortShown.join(', ')}${short.length > shortShown.length ? ` and ${short.length - shortShown.length} more district${short.length - shortShown.length === 1 ? '' : 's'}` : ''}.</p>`}
     <div class="modal-actions">
       <button type="button" class="btn ghost" data-action="closeModal">Cancel</button>
       <button type="button" class="btn gold" data-action="confirmPrestige" ${info.eligible ? '' : 'disabled'}>${info.maxed ? 'Maxed' : 'Confirm Prestige'}</button>

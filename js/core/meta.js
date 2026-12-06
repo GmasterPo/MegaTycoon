@@ -73,14 +73,33 @@ export function citiesAtPrestige(level) {
 }
 
 /**
- * Add money credited in the current run to its district's running total.
- * Every prestige clears the map, so the totals never carry a run across.
+ * Current-run totals are keyed by city *and* district: district ids repeat in
+ * every one of the 25 cities, so `area1` alone would merge all of them.
  */
-export function addDistrictRunEarnings(state, districtId, amount) {
+export function districtRunKey(cityId, districtId) {
+  return `${cityId}:${districtId}`;
+}
+
+/** The districts a city has unlocked right now (active root or snapshot). */
+function cityDistrictsOf(state, cityId) {
+  if (cityId === state.world?.activeCityId) return state.districts ?? {};
+  return state.world?.cities?.[cityId]?.snapshot?.districts ?? {};
+}
+
+/**
+ * Add money credited in the current run to one city district's running total.
+ * The city defaults to the city this state belongs to, so a snapshot catch-up
+ * credits its own city and never the active one. Every prestige clears the map,
+ * so the totals never carry a run across.
+ */
+export function addDistrictRunEarnings(state, districtId, amount, cityId = null) {
   if (!state?.world || !(amount > 0) || !DISTRICT_BY_ID[districtId]) return 0;
+  const city = CITY_BY_ID[cityId ?? state.cityId ?? state.world.activeCityId];
+  if (!city) return 0;
   const map = state.world.runEarnedByDistrict ?? (state.world.runEarnedByDistrict = {});
-  const current = Math.max(0, Number(map[districtId]) || 0);
-  map[districtId] = current + amount;
+  const key = districtRunKey(city.id, districtId);
+  const current = Math.max(0, Number(map[key]) || 0);
+  map[key] = current + amount;
   return amount;
 }
 
@@ -92,29 +111,62 @@ export function prestigeInfo(state) {
   const level = clampLevel(state.world?.prestigeLevel);
   const nextLevel = Math.min(PRESTIGE.maxLevel, level + 1);
   const maxed = level >= PRESTIGE.maxLevel;
-  // Only districts unlocked in the current city can be funded this run. The
-  // starting district is always part of it, so the list is never empty.
-  const unlockedDistricts = DISTRICTS.filter((district) => state.districts?.[district.id]?.unlocked);
-  // Every area past Downtown is a prestige-locked expansion, and each one
-  // raises the whole requirement for this run.
-  const unlockedAreas = Math.max(0, unlockedDistricts.length - 1);
+  // Prestige never reads lifetime or total earnings: only this run's
+  // per-district totals count. All seven districts of every unlocked city must
+  // reach their own target — not just the districts unlocked right now, which
+  // shrink back to one per city after a reset.
   const runEarnedByDistrict = state.world?.runEarnedByDistrict ?? {};
-  const districts = unlockedDistricts.map((district) => {
-    const earned = Math.max(0, Number(runEarnedByDistrict[district.id]) || 0);
-    const target = maxed ? 0 : districtRequirement(district, level, unlockedAreas);
+  const cities = unlockedCities(state);
+  const districts = [];
+  for (const city of cities) {
+    const cityIndex = Math.max(0, city.number - 1);
+    const openDistricts = cityDistrictsOf(state, city.id);
+    for (const district of DISTRICTS) {
+      const key = districtRunKey(city.id, district.id);
+      const earned = Math.max(0, Number(runEarnedByDistrict[key]) || 0);
+      const target = maxed ? 0 : districtRequirement(district, level, cityIndex);
+      const open = district.order === 0 || Boolean(openDistricts[district.id]?.unlocked);
+      districts.push({
+        id: district.id,
+        key,
+        cityId: city.id,
+        cityName: city.name,
+        cityNumber: city.number,
+        cityIndex,
+        order: district.order,
+        name: `${city.name} · ${district.name}`,
+        districtName: district.name,
+        currency: district.currency,
+        accent: district.theme?.accent ?? '#f5c451',
+        unlocked: open,
+        earned,
+        target,
+        remaining: Math.max(0, target - earned),
+        met: maxed || earned >= target,
+        progress: target > 0 ? Math.min(1, earned / target) : 1,
+      });
+    }
+  }
+  // The same rows grouped per city: the prestige modal lists a section per
+  // unlocked city so the checklist stays readable with all 25 unlocked.
+  const cityGroups = cities.map((city) => {
+    const rows = districts.filter((district) => district.cityId === city.id);
+    const metCount = rows.filter((district) => district.met).length;
     return {
-      id: district.id,
-      order: district.order,
-      name: district.name,
-      currency: district.currency,
-      accent: district.theme?.accent ?? '#f5c451',
-      earned,
-      target,
-      remaining: Math.max(0, target - earned),
-      met: maxed || earned >= target,
-      progress: target > 0 ? Math.min(1, earned / target) : 1,
+      cityId: city.id,
+      cityName: city.name,
+      cityNumber: city.number,
+      cityIndex: Math.max(0, city.number - 1),
+      districts: rows,
+      metCount,
+      met: rows.length > 0 && metCount === rows.length,
+      earned: rows.reduce((sum, district) => sum + district.earned, 0),
+      target: rows.reduce((sum, district) => sum + district.target, 0),
     };
   });
+  const unlockedAreas = Math.max(0, DISTRICTS.filter((district) => (
+    district.order === 0 || Boolean(state.districts?.[district.id]?.unlocked)
+  )).length - 1);
   const requirement = districts.reduce((sum, district) => sum + district.target, 0);
   const earned = districts.reduce((sum, district) => sum + district.earned, 0);
   const districtsMet = districts.filter((district) => district.met).length;
@@ -139,8 +191,9 @@ export function prestigeInfo(state) {
     unlockedCount: unlockedCities(state).length,
     totalCities: CITIES.length,
     offlineBonus: 1 + level * PRESTIGE.offlinePerLevel,
-    /** Per-district checklist: earned, target, remaining and met this run. */
+    /** Per-district checklist (flat) and the same rows grouped per city. */
     districts,
+    cityGroups,
     districtsMet,
     districtsRequired: districts.length,
     unlockedAreas,
@@ -154,14 +207,21 @@ export function prestigeIncomeFactor(state) {
   return prestigeMultiplier(state?.world?.prestigeLevel ?? 0);
 }
 
-/** Keep only known districts with a positive current-run total. */
-function normalizeDistrictRunEarnings(raw) {
+/** Keep only known `cityId:districtId` pairs with a positive run total. */
+function normalizeDistrictRunEarnings(raw, activeCityId = FIRST_CITY_ID) {
   const map = {};
   const saved = raw && typeof raw === 'object' ? raw : {};
-  for (const [districtId, value] of Object.entries(saved)) {
-    if (!DISTRICT_BY_ID[districtId]) continue;
+  for (const [key, value] of Object.entries(saved)) {
+    // Older saves keyed the map by district id alone: those totals belong to
+    // whichever city was active when the save was written.
+    const colon = key.indexOf(':');
+    const cityId = colon > 0 ? key.slice(0, colon) : activeCityId;
+    const districtId = colon > 0 ? key.slice(colon + 1) : key;
+    if (!CITY_BY_ID[cityId] || !DISTRICT_BY_ID[districtId]) continue;
     const amount = Number(value);
-    if (Number.isFinite(amount) && amount > 0) map[districtId] = amount;
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    const composite = districtRunKey(cityId, districtId);
+    map[composite] = (map[composite] ?? 0) + amount;
   }
   return map;
 }
@@ -189,7 +249,10 @@ export function normalizeWorld(raw, now = Date.now()) {
     version: 1,
     prestigeLevel: clampLevel(saved.prestigeLevel),
     runEarned: Math.max(0, Number(saved.runEarned) || 0),
-    runEarnedByDistrict: normalizeDistrictRunEarnings(saved.runEarnedByDistrict),
+    runEarnedByDistrict: normalizeDistrictRunEarnings(
+      saved.runEarnedByDistrict,
+      CITY_IDS.has(saved.activeCityId) ? saved.activeCityId : FIRST_CITY_ID,
+    ),
     lifetimeEarned: Math.max(0, Number(saved.lifetimeEarned) || 0),
     inactiveTickAt: Math.max(0, Number(saved.inactiveTickAt) || 0),
     gemBalance: Math.max(0, Number(saved.gemBalance) || 0),

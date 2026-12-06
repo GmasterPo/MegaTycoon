@@ -87,7 +87,12 @@ export const CITIES = Object.freeze(CITY_SEEDS.map(([id, name, currency, icon, c
 export const CITY_BY_ID = Object.freeze(Object.fromEntries(CITIES.map((city) => [city.id, city])));
 export const FIRST_CITY_ID = CITIES[0].id;
 
-export const PRESTIGE = Object.freeze({
+/**
+ * Prestige balance. The district numbers are also live `game_config.prestige`
+ * values: the getters below read the live tuning, so a dashboard edit lands on
+ * the very next prestige check without a rebuild.
+ */
+const BASE_PRESTIGE = {
   maxLevel: 25,
   baseRequirement: 25_000,
   requirementGrowth: 1.55,
@@ -95,13 +100,69 @@ export const PRESTIGE = Object.freeze({
   /** Every level also grants a small additive quality-of-life bonus. */
   offlinePerLevel: 0.02,
   maxMultiplier: 1e9,
-  /** Each district past Downtown needs more, since it earns more. */
-  districtGrowth: 2.5,
-  /** Every prestige level triples what each district must fund this run. */
-  districtPrestigeGrowth: 3,
-  /** Every extra unlocked area raises the whole multi-district target. */
-  districtUnlockGrowth: 1.5,
+  /** Base current-run earnings every district of City 1 must reach. */
+  districtBaseThreshold: 25_000,
+  /** Every prestige level multiplies each district target by 1.75. */
+  districtPrestigeGrowth: 1.75,
+  /** Every city index multiplies that city's district targets by 2.5. */
+  districtCityGrowth: 2.5,
+};
+
+/** Live prestige tuning, replaced field by field from `game_config.prestige`. */
+const LIVE_PRESTIGE = {
+  districtBaseThreshold: BASE_PRESTIGE.districtBaseThreshold,
+  districtPrestigeGrowth: BASE_PRESTIGE.districtPrestigeGrowth,
+  districtCityGrowth: BASE_PRESTIGE.districtCityGrowth,
+};
+
+export const PRESTIGE = Object.freeze(
+  Object.defineProperties({ ...BASE_PRESTIGE }, {
+    districtBaseThreshold: {
+      enumerable: true,
+      get: () => LIVE_PRESTIGE.districtBaseThreshold,
+    },
+    districtPrestigeGrowth: {
+      enumerable: true,
+      get: () => LIVE_PRESTIGE.districtPrestigeGrowth,
+    },
+    districtCityGrowth: {
+      enumerable: true,
+      get: () => LIVE_PRESTIGE.districtCityGrowth,
+    },
+  }),
+);
+
+/** Safe `game_config.prestige` defaults: exactly the numbers this build ships. */
+export const PRESTIGE_TUNING_DEFAULTS = Object.freeze({
+  districtBaseThreshold: BASE_PRESTIGE.districtBaseThreshold,
+  districtPrestigeGrowth: BASE_PRESTIGE.districtPrestigeGrowth,
+  districtCityGrowth: BASE_PRESTIGE.districtCityGrowth,
 });
+
+export function prestigeTuning() {
+  return { ...LIVE_PRESTIGE };
+}
+
+/**
+ * Apply the live `game_config.prestige` tuning. Every value is clamped so a
+ * typo can never make prestige free or permanently impossible.
+ */
+export function applyPrestigeTuning(values) {
+  if (!values || typeof values !== 'object') return prestigeTuning();
+  const base = Number(values.districtBaseThreshold);
+  if (Number.isFinite(base) && base >= 1) {
+    LIVE_PRESTIGE.districtBaseThreshold = Math.min(Math.round(base), 1e12);
+  }
+  const prestige = Number(values.districtPrestigeGrowth);
+  if (Number.isFinite(prestige) && prestige >= 1) {
+    LIVE_PRESTIGE.districtPrestigeGrowth = Math.min(prestige, 100);
+  }
+  const city = Number(values.districtCityGrowth);
+  if (Number.isFinite(city) && city >= 1) {
+    LIVE_PRESTIGE.districtCityGrowth = Math.min(city, 100);
+  }
+  return prestigeTuning();
+}
 
 /**
  * Legacy single-target requirement, kept for save compatibility and other
@@ -113,26 +174,19 @@ export function prestigeRequirement(nextLevel = 1) {
   return Math.round(PRESTIGE.baseRequirement * Math.pow(PRESTIGE.requirementGrowth, level - 1));
 }
 
-/** Run earnings one district needs before prestige, before level/area scaling. */
-export function districtBaseRequirement(district) {
-  const order = Math.max(0, Math.floor(Number(district?.order) || 0));
-  return Math.round(PRESTIGE.baseRequirement * Math.pow(PRESTIGE.districtGrowth, order));
-}
-
 /**
- * Run earnings one district must earn this run to prestige.
- * Scales with the prestige count (`3^prestige`) and with every consecutive
- * prestige-locked area already unlocked (`1.5^unlockedAreas`), so expanding
- * the map permanently raises the whole multi-district requirement.
+ * Current-run earnings one district must reach this run to prestige:
+ * `districtBaseThreshold × 1.75^prestigeCount × 2.5^cityIndex`, with a city
+ * index of 0 for City 1. Targets stay finite safe integers, so a very high
+ * city at a very high prestige level cannot produce an unusable number.
  */
-export function districtRequirement(district, prestigeCount = 0, unlockedAreas = 0) {
+export function districtRequirement(district, prestigeCount = 0, cityIndex = 0) {
   const level = Math.max(0, Math.min(PRESTIGE.maxLevel, Math.floor(Number(prestigeCount) || 0)));
-  const areas = Math.max(0, Math.floor(Number(unlockedAreas) || 0));
-  return Math.round(
-    districtBaseRequirement(district)
-      * Math.pow(PRESTIGE.districtPrestigeGrowth, level)
-      * Math.pow(PRESTIGE.districtUnlockGrowth, areas),
-  );
+  const index = Math.max(0, Math.min(PRESTIGE.maxLevel, Math.floor(Number(cityIndex) || 0)));
+  const target = PRESTIGE.districtBaseThreshold
+    * Math.pow(PRESTIGE.districtPrestigeGrowth, level)
+    * Math.pow(PRESTIGE.districtCityGrowth, index);
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.round(target));
 }
 
 export function prestigeMultiplier(level = 0) {

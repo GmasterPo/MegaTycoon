@@ -208,7 +208,8 @@ export function creditWithCarry(state, currency, amount, districtId = null) {
     state.world.lifetimeEarned = (state.world.lifetimeEarned ?? 0) + credited;
     // Which district earned this run is tracked too: every unlocked district
     // must hit its own target before prestige unlocks.
-    if (districtId) addDistrictRunEarnings(state, districtId, credited);
+    // The city is part of the key: district ids repeat in all 25 cities.
+    if (districtId) addDistrictRunEarnings(state, districtId, credited, state.cityId ?? null);
   }
   return credited;
 }
@@ -552,12 +553,14 @@ export function accrueInactiveCities(state, now = Date.now(), { force = false, c
     world.runEarned = Math.max(0, Number(world.runEarned) || 0) + total;
     world.lifetimeEarned = Math.max(0, Number(world.lifetimeEarned) || 0) + total;
     // Idle earnings in another city still count toward that district's run
-    // target, exactly like live income in the active city.
+    // target, exactly like live income in the active city. The keys are already
+    // `cityId:districtId`, so they merge into the same map prestige reads.
     for (const entry of cities) {
-      for (const [districtId, amount] of Object.entries(entry.districts ?? {})) {
+      for (const [key, amount] of Object.entries(entry.districts ?? {})) {
         if (!(amount > 0)) continue;
+        const composite = key.includes(':') ? key : `${entry.cityId}:${key}`;
         world.runEarnedByDistrict = world.runEarnedByDistrict ?? {};
-        world.runEarnedByDistrict[districtId] = (Number(world.runEarnedByDistrict[districtId]) || 0) + amount;
+        world.runEarnedByDistrict[composite] = (Number(world.runEarnedByDistrict[composite]) || 0) + amount;
       }
     }
   }

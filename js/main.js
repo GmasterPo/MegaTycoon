@@ -15,6 +15,7 @@ import {
   applyCityGenerationConfig,
   applyCurrencyExchangeConfig,
   applyEconomyConfig,
+  applyPrestigeConfig,
   applySupplyChainConfig,
   formatNumber,
 } from './data/config.js';
@@ -2528,13 +2529,14 @@ function refreshGameConfig() {
       const economy = applyEconomyConfig(config?.economy);
       const currencyExchange = applyCurrencyExchangeConfig(config?.currencyExchange);
       const supplyChain = applySupplyChainConfig(config?.supplyChain);
+      const prestige = applyPrestigeConfig(config?.prestige);
       const cityGeneration = applyCityGenerationConfig(config?.cityGeneration);
       // The active city repaints from the new generation config; a name or
       // landmark override lands without a rebuild or a relaunch.
       game.cityMap?.setState(game.state);
       console.log(
         `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000} · exchange_enabled=${currencyExchange.enabled} · supply_chain_enabled=${supplyChain.enabled}`,
-        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain, cityGeneration },
+        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain, prestige, cityGeneration },
       );
       return config;
     })
@@ -2544,6 +2546,7 @@ function refreshGameConfig() {
       applyEconomyConfig(cached.economy);
       applyCurrencyExchangeConfig(cached.currencyExchange);
       applySupplyChainConfig(cached.supplyChain);
+      applyPrestigeConfig(cached.prestige);
       applyCityGenerationConfig(cached.cityGeneration);
       console.warn('Remote game_config unavailable, using the cached tuning:', error?.message ?? error);
       return null;
@@ -2557,6 +2560,7 @@ async function start() {
   applyEconomyConfig(cachedConfig.economy);
   applyCurrencyExchangeConfig(cachedConfig.currencyExchange);
   applySupplyChainConfig(cachedConfig.supplyChain);
+  applyPrestigeConfig(cachedConfig.prestige);
   applyCityGenerationConfig(cachedConfig.cityGeneration);
   // The server is authoritative when reachable: its save wins over the local
   // cache, which only exists for offline play and recovery.
