@@ -2629,6 +2629,21 @@ check('prestige: reset wipes city gameplay but preserves meta, Gems and settings
   assert(Object.keys(state.world.runEarnedByDistrict).length === 0, 'district run earnings reset');
 });
 
+check('prestige: a reset save keeps level, Gems and the queued cloud upsert', () => {
+  const state = worldGame();
+  fundRun(state);
+  const gems = balanceOf(state, 'gems');
+  assert(World.prestigeReset(state, T0).ok, 'prestige applied');
+  state.pendingCloudSync = true;
+  saveState(state, T0 + 1000);
+  const loaded = loadState();
+  assert(loaded, 'save loads');
+  assert(loaded.state.world.prestigeLevel === 1, 'prestige level persisted');
+  assert(balanceOf(loaded.state, 'gems') === gems, 'Gems persisted');
+  assert(loaded.state.pendingCloudSync === true, 'queued cloud upsert persisted');
+  assert(Object.keys(loaded.state.world.runEarnedByDistrict).length === 0, 'reset run state persisted');
+});
+
 check('prestige: global income multiplier is 1 + count × per level', () => {
   const state = worldGame();
   Biz.openBusiness(state, 'area1-b1', T0);
@@ -2805,6 +2820,9 @@ check('world: prestige and bunker UI expose the required controls', () => {
   const prestigeModal = UIWorld.modalPrestige(state);
   assert(prestigeModal.includes('Confirm Prestige Reset') && prestigeModal.includes('This cannot be undone'), 'prestige confirmation');
   assert(prestigeModal.includes('District run targets') && prestigeModal.includes('prestige-district'), 'per-district progress checklist');
+  assert(prestigeModal.includes('Current Run Earned') && prestigeModal.includes('Required'), 'earned / required target labels');
+  assert(prestigeModal.includes('Cities, Districts, Currencies and Worker assignments reset'), 'reset summary');
+  assert(prestigeModal.includes('Gems and the Prestige Multiplier carry over'), 'carry-over summary');
   const resetMultiplier = prestigeInfo(state).nextMultiplier.toFixed(2);
   assert(prestigeModal.includes(`Reset empire progress for permanent ×${resetMultiplier} income multiplier?`), 'prestige question');
   assert(prestigeModal.includes('data-action="confirmPrestige"') && prestigeModal.includes('>Cancel</button>'), 'confirm and cancel buttons');

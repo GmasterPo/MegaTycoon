@@ -474,6 +474,25 @@ function flushCloudSave() {
   return pushCloudSave();
 }
 
+/**
+ * Persist a completed prestige immediately. The local save is written first
+ * and synchronously, so the new Prestige level, Gems and the reset run state
+ * survive a crash even with no network. The Supabase `player_saves` upsert is
+ * then queued: with no game server it is flushed at once, and a failure keeps
+ * `pendingCloudSync` set so the next launch retries the queued upsert.
+ */
+function persistPrestigeSave() {
+  if (!game.state) return Promise.resolve(false);
+  try {
+    saveState(game.state);
+  } catch {
+    /* blocked storage still leaves the in-memory reset playable */
+  }
+  markCloudSyncPending();
+  if (game.serverOnline) return Promise.resolve(false);
+  return flushCloudSave().catch(() => false);
+}
+
 /** Mark the local save as waiting for the next successful cloud push. */
 function markCloudSyncPending() {
   if (!game.state) return false;
@@ -1895,24 +1914,21 @@ const actions = {
       game.pushTimer = null;
     }
     if (syncDeferred) {
-      // The reset is already saved on this device: the next successful push
-      // replaces the older cloud row instead of adopting it.
+      // The reset is already saved on this device: the queued Supabase upsert
+      // is flushed now and stays queued until it succeeds.
       game.serverOnline = false;
-      markCloudSyncPending();
-      queueCloudSave();
+      persistPrestigeSave();
     } else {
-      // Non-blocking: a failed background push falls back to the cloud backup.
+      // Non-blocking: a failed background push falls back to the cloud upsert.
       pushServerSave()
         .then((committed) => {
           if (committed) return;
           game.serverOnline = false;
-          markCloudSyncPending();
-          queueCloudSave();
+          persistPrestigeSave();
         })
         .catch(() => {
           game.serverOnline = false;
-          markCloudSyncPending();
-          queueCloudSave();
+          persistPrestigeSave();
         });
     }
     openModal(WorldUI.modalPrestigeResult(result));

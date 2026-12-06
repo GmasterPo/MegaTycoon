@@ -681,15 +681,16 @@ export function modalPrestige(state) {
   return `<div class="modal-card prestige-modal">
     <div class="modal-head"><h2>Confirm Prestige Reset</h2>${tag(info.maxed ? 'MAXED' : `PRESTIGE ${info.level} → ${info.nextLevel}`, 'gold')}</div>
     <p class="notice strong">Reset empire progress for permanent ×${info.nextMultiplier.toFixed(2)} income multiplier?</p>
-    <p class="notice">This cannot be undone. Prestige is a New Game+ reset: you restart at City 1, District 1 with Districts 2–7 re-locked, every city's businesses, stations and wallets wiped, and City progress returned to the city seed. City unlocks then follow your new Prestige level. Gems, VIP, purchased perks and drawn Workers are kept.</p>
+    <p class="notice">This cannot be undone. Prestige is a New Game+ reset: you restart at City 1, District 1.</p>
+    <p class="notice"><strong>Cities, Districts, Currencies and Worker assignments reset</strong> — Districts 2–7 are re-locked and every city wallet, business and station returns to the City 1 seed. <strong>Gems and the Prestige Multiplier carry over</strong>, together with VIP, Founder's Monolith perks and drawn Workers.</p>
     <div class="prestige-compare">
       <div><small>Current multiplier</small><strong>×${info.multiplier.toFixed(2)}</strong></div>
       <div><small>New multiplier</small><strong>×${info.nextMultiplier.toFixed(2)}</strong></div>
-      <div><small>Districts funded</small><strong>${info.districtsMet}/${info.districtsRequired}</strong></div>
+      <div><small>City 1 districts met</small><strong>${info.districtsMet}/${info.districtsRequired}</strong></div>
       <div><small>Prestige points</small><strong>${info.maxed ? 'MAXED' : pct(info.pendingPoints / 100)}</strong></div>
     </div>
     <h4 class="prestige-districts-head">District run targets · City 1</h4>
-    <p class="muted small">All seven districts of City 1 must reach their current-run target. Each target is base × 2.2<sup>Prestige level</sup>. Districts 2–7 are re-locked by the reset, so they must be reopened and funded again before prestige unlocks.</p>
+    <p class="muted small">All seven districts of City 1 must reach their required target this run. Each target is base × 2.2<sup>Prestige level</sup>. Districts 2–7 are re-locked by the reset, so they must be reopened and funded again before Prestige enables.</p>
     <div class="prestige-districts">
       ${info.cityGroups.map((group) => `<div class="prestige-city-group" data-city="${group.cityId}">
         <div class="prestige-city-head">
@@ -705,7 +706,7 @@ export function modalPrestige(state) {
               <span class="tag ${district.met ? 'good' : 'warn'}">${district.met ? '✓ MET' : district.unlocked ? '✗ SHORT' : '🔒 LOCKED'}</span>
             </div>
             ${bar(district.progress, district.met ? 'gold' : '')}
-            <div class="pd-stats"><span>Current run ${formatNumber(district.earned)} / ${formatNumber(district.target)}</span><span>${district.met ? 'Target met' : `${formatNumber(district.remaining)} to go`}</span></div>
+            <div class="pd-stats"><span>Current Run Earned ${formatNumber(district.earned)} / Required ${formatNumber(district.target)}</span><span>${district.met ? 'Target met' : `${formatNumber(district.remaining)} to go`}</span></div>
           </div>`).join('')}
         </div>
       </div>`).join('')}
@@ -727,7 +728,7 @@ export function modalPrestigeResult(result) {
   if (!result?.ok) return '';
   return `<div class="modal-card prestige-result">
     <div class="modal-head"><h2>Prestige ${result.level}</h2>${tag(`×${result.multiplier.toFixed(2)}`, 'gold')}</div>
-    <p class="notice strong">The empire has been reset. Your permanent multiplier and all city unlocks are intact.</p>
+    <p class="notice strong">The empire has been reset to City 1, District 1. Gems and your permanent Prestige Multiplier carried over.</p>
     ${result.newlyUnlocked?.length ? `<h4>New cities unlocked</h4><div class="unlock-list">${result.newlyUnlocked.map((city) => `<div style="--c:${city.color}"><span>${city.icon}</span><strong>${esc(city.name)}</strong><small>${esc(CURRENCIES[city.currency]?.name ?? city.currency)}</small></div>`).join('')}</div>` : ''}
     <div class="modal-actions"><button type="button" class="btn primary" data-action="closeModal">Continue</button></div>
   </div>`;
