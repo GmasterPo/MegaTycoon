@@ -2524,6 +2524,7 @@ check('world: prestige is a New Game+ reset to City 1, District 1', () => {
     id: 'worker-keep', rarity: 'common', level: 3, duplicates: 0, assignedTo: 'area1-b2', slot: 0,
   };
   state.workerOrder.push('worker-keep');
+  state.fragments = 42;
   fundRun(state);
   const gems = balanceOf(state, 'gems');
   const result = World.prestigeReset(state, T0);
@@ -2537,6 +2538,8 @@ check('world: prestige is a New Game+ reset to City 1, District 1', () => {
   }
   assert(!state.businesses['area1-b2'].unlocked, 'business progress reset');
   assert(state.workers['worker-keep'] && state.workers['worker-keep'].assignedTo === null, 'drawn worker kept and unassigned');
+  assert(state.workers['worker-keep'].level === 3, 'worker level kept');
+  assert(state.fragments === 42, 'worker upgrade fragments kept');
   assert(balanceOf(state, 'gems') === gems, 'Gems preserved');
   assert(!state.world.cities.ironhaven.unlocked, 'cities above the new level stay locked');
 });
@@ -2821,8 +2824,8 @@ check('world: prestige and bunker UI expose the required controls', () => {
   assert(prestigeModal.includes('Confirm Prestige Reset') && prestigeModal.includes('This cannot be undone'), 'prestige confirmation');
   assert(prestigeModal.includes('District run targets') && prestigeModal.includes('prestige-district'), 'per-district progress checklist');
   assert(prestigeModal.includes('Current Run Earned') && prestigeModal.includes('Required'), 'earned / required target labels');
-  assert(prestigeModal.includes('Cities, Districts, Currencies and Worker assignments reset'), 'reset summary');
-  assert(prestigeModal.includes('Gems and the Prestige Multiplier carry over'), 'carry-over summary');
+  assert(prestigeModal.includes('Cities, Districts and Currencies reset'), 'reset summary');
+  assert(prestigeModal.includes('Workers (with their levels and upgrades), Gems and the Prestige Multiplier carry over'), 'carry-over summary');
   const resetMultiplier = prestigeInfo(state).nextMultiplier.toFixed(2);
   assert(prestigeModal.includes(`Reset empire progress for permanent ×${resetMultiplier} income multiplier?`), 'prestige question');
   assert(prestigeModal.includes('data-action="confirmPrestige"') && prestigeModal.includes('>Cancel</button>'), 'confirm and cancel buttons');

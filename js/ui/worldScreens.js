@@ -682,7 +682,7 @@ export function modalPrestige(state) {
     <div class="modal-head"><h2>Confirm Prestige Reset</h2>${tag(info.maxed ? 'MAXED' : `PRESTIGE ${info.level} → ${info.nextLevel}`, 'gold')}</div>
     <p class="notice strong">Reset empire progress for permanent ×${info.nextMultiplier.toFixed(2)} income multiplier?</p>
     <p class="notice">This cannot be undone. Prestige is a New Game+ reset: you restart at City 1, District 1.</p>
-    <p class="notice"><strong>Cities, Districts, Currencies and Worker assignments reset</strong> — Districts 2–7 are re-locked and every city wallet, business and station returns to the City 1 seed. <strong>Gems and the Prestige Multiplier carry over</strong>, together with VIP, Founder's Monolith perks and drawn Workers.</p>
+    <p class="notice"><strong>Cities, Districts and Currencies reset</strong> — Districts 2–7 are re-locked and every city wallet, business and station returns to the City 1 seed. <strong>Workers (with their levels and upgrades), Gems and the Prestige Multiplier carry over</strong>, together with VIP and Founder's Monolith perks. Worker assignments clear because their stations are re-locked.</p>
     <div class="prestige-compare">
       <div><small>Current multiplier</small><strong>×${info.multiplier.toFixed(2)}</strong></div>
       <div><small>New multiplier</small><strong>×${info.nextMultiplier.toFixed(2)}</strong></div>
@@ -713,7 +713,7 @@ export function modalPrestige(state) {
     </div>
     <div class="prestige-columns">
       <div><h4>Reset to City 1, District 1</h4><ul><li>All current-run district earnings</li><li>Districts 2–7 re-locked</li><li>City currencies and wallets</li><li>Businesses, stations and upgrades</li><li>Ownership and leases</li><li>Worker assignments</li><li>VP, boosts and rebuilds</li><li>Delinquency, strikes and local history</li></ul></div>
-      <div><h4>Permanent</h4><ul><li>Prestige level and global income multiplier</li><li>Gems</li><li>VIP status and Founder's Monolith perks</li><li>Drawn Workers and their draw order</li><li>Crisis Bunker unlocks and completions</li><li>Bunker shop upgrades and currencies</li><li>Recurring Gem entitlement</li><li>Settings and save metadata</li></ul></div>
+      <div><h4>Permanent</h4><ul><li>Prestige level and global income multiplier</li><li>Gems</li><li>VIP status and Founder's Monolith perks</li><li>Workers, their levels, upgrades and draw order</li><li>Crisis Bunker unlocks and completions</li><li>Bunker shop upgrades and currencies</li><li>Recurring Gem entitlement</li><li>Settings and save metadata</li></ul></div>
     </div>
     ${info.unlockCities.length ? `<p class="prestige-unlock">Unlocks next: <strong>${info.unlockCities.map((city) => esc(city.name)).join(', ')}</strong></p>` : ''}
     ${info.eligible ? '' : `<p class="notice">Still short in ${shortShown.join(', ')}${short.length > shortShown.length ? ` and ${short.length - shortShown.length} more district${short.length - shortShown.length === 1 ? '' : 's'}` : ''}.</p>`}

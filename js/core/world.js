@@ -284,10 +284,12 @@ export function prestigeReset(state, now = Date.now()) {
 
   const oldLevel = info.level;
   const newLevel = info.nextLevel;
-  // Drawn Workers are permanent New Game+ assets: keep every worker and its
-  // draw order across the reset.
+  // Drawn Workers and their upgrades are permanent New Game+ assets: keep
+  // every worker with its level, the draw order and the fragments used to
+  // upgrade them across the reset.
   const keptWorkers = deepCloneWorkers(state.workers);
   const keptWorkerOrder = Array.isArray(state.workerOrder) ? [...state.workerOrder] : [];
+  const keptFragments = Math.max(0, Math.floor(Number(state.fragments) || 0));
   state.world.prestigeHistory = [
     ...(state.world.prestigeHistory ?? []),
     {
@@ -342,10 +344,12 @@ export function prestigeReset(state, now = Date.now()) {
   state.cityCurrency = CITY_BY_ID[FIRST_CITY_ID].currency;
   applyActiveCityCurrency(state);
   state.districts.area1.currency = state.cityCurrency;
-  // Workers survive, but a re-locked station cannot hold one: every
-  // assignment is cleared until City 1 District 1 is staffed again.
+  // Workers and their upgrades survive, but a re-locked station cannot hold
+  // one: every assignment is cleared until City 1 District 1 is staffed
+  // again. Levels, duplicates, the draw order and the fragments are kept.
   state.workers = keptWorkers;
   state.workerOrder = keptWorkerOrder;
+  state.fragments = keptFragments;
   for (const worker of Object.values(state.workers)) {
     if (!worker || typeof worker !== 'object') continue;
     worker.assignedTo = null;
