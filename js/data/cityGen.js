@@ -753,12 +753,19 @@ function classicRoads(world) {
 }
 
 function classicParks() {
-  return [
-    { x: 40, y: 40, w: 300, h: 200, rx: 16, shape: 'lawn' },
-    { x: 700, y: 1560, w: 1600, h: 180, rx: 16, shape: 'lawn' },
-    { x: 2320, y: 1300, w: 520, h: 340, rx: 16, shape: 'lawn' },
-    { x: 380, y: 420, w: 300, h: 120, rx: 16, shape: 'lawn' },
-  ];
+  const lawn = { x: 40, y: 40, w: 300, h: 200, rx: 16, shape: 'lawn' };
+  const promenade = { x: 700, y: 1560, w: 1600, h: 180, rx: 16, shape: 'lawn' };
+  const grove = { x: 2320, y: 1300, w: 520, h: 340, rx: 16, shape: 'lawn' };
+  const square = { x: 380, y: 420, w: 300, h: 120, rx: 16, shape: 'lawn' };
+  // The familiar ten tree dots per lawn, exactly as the classic map drew them.
+  return [lawn, promenade, grove, square].map((park) => ({
+    ...park,
+    trees: Array.from({ length: 10 }, (_, index) => ({
+      x: park.x + 24 + ((index * 97) % (park.w - 48)),
+      y: park.y + 24 + ((index * 53) % (park.h - 48)),
+      r: 10 + (index % 3) * 3,
+    })),
+  }));
 }
 
 /**
