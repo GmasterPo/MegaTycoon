@@ -690,7 +690,7 @@ export function modalPrestige(state) {
       <div><small>Prestige points</small><strong>${info.maxed ? 'MAXED' : pct(info.pendingPoints / 100)}</strong></div>
     </div>
     <h4 class="prestige-districts-head">District run targets · City 1</h4>
-    <p class="muted small">All seven districts of City 1 must reach their required target this run. Each target is base × 2.2<sup>Prestige level</sup>. Districts 2–7 are re-locked by the reset, so they must be reopened and funded again before Prestige enables.</p>
+    <p class="muted small">All seven districts of City 1 must reach their required target this run. Each target is base × your global income multiplier (1 + Prestige × per-level), so the requirement always grows with your income and never runs away from it. Districts 2–7 are re-locked by the reset, so they must be reopened and funded again before Prestige enables.</p>
     <div class="prestige-districts">
       ${info.cityGroups.map((group) => `<div class="prestige-city-group" data-city="${group.cityId}">
         <div class="prestige-city-head">

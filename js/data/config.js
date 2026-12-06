@@ -197,9 +197,9 @@ export const GAME_CONFIG_DEFAULTS = Object.freeze({
 });
 
 /**
- * Parse the live `prestige` tuning: the base district threshold (the number
- * `districtBaseThreshold × 2.2^prestige` starts from) plus the prestige
- * growth and the linear income multiplier per level. Both snake_case and
+ * Parse the live `prestige` tuning: the base district threshold plus the
+ * linear income multiplier per level. District targets use that same
+ * multiplier, so the two can never drift apart. Both snake_case and
  * camelCase keys are accepted, and a bad value is dropped instead of
  * overwriting the default with zero.
  */
@@ -209,8 +209,6 @@ export function normalizePrestigeConfig(value) {
   if (!source) return config;
   const base = configNumber(source.districtBaseThreshold ?? source.district_base_threshold);
   if (base !== undefined && base >= 1) config.districtBaseThreshold = Math.min(Math.round(base), 1e12);
-  const prestige = configNumber(source.districtPrestigeGrowth ?? source.district_prestige_growth);
-  if (prestige !== undefined && prestige >= 1) config.districtPrestigeGrowth = Math.min(prestige, 100);
   const perLevel = configNumber(
     source.prestigeMultiplierPerLevel
       ?? source.multiplierPerLevel

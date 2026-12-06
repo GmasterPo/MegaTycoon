@@ -2598,18 +2598,30 @@ check('prestige: live income is credited to its own district this run', () => {
   assert(!state.world.runEarnedByDistrict['copperfield:area1'], 'no other city credited');
 });
 
-check('prestige: district thresholds scale with the prestige count', () => {
+check('prestige: district targets follow the global income multiplier', () => {
   const state = worldGame();
   const base = prestigeInfo(state).districts[0].target;
   assert(base === Math.round(PRESTIGE.districtBaseThreshold), 'base threshold for City 1');
   setPrestige(state, 1);
   const levelled = prestigeInfo(state).districts[0].target;
-  assert(levelled === Math.round(base * PRESTIGE.districtPrestigeGrowth), 'prestige multiplies every target by 2.2');
+  assert(levelled === Math.round(base * prestigeMultiplier(1)), 'target follows the multiplier');
   assert(levelled > base, 'a prestige level demands more');
   setPrestige(state, 2);
   const twice = prestigeInfo(state).districts[0].target;
-  assert(twice === Math.round(base * Math.pow(PRESTIGE.districtPrestigeGrowth, 2)), 'thresholds compound');
+  assert(twice === Math.round(base * prestigeMultiplier(2)), 'and keeps pace at prestige 2');
   assert(twice > levelled, 'each level demands more');
+});
+
+check('prestige: targets never outgrow the income multiplier', () => {
+  const state = worldGame();
+  for (let level = 0; level <= PRESTIGE.maxLevel; level += 1) {
+    setPrestige(state, level);
+    const info = prestigeInfo(state);
+    const ratio = info.districts[0].target / PRESTIGE.districtBaseThreshold;
+    assert(ratio <= prestigeMultiplier(level) + 1e-9, `level ${level}: ratio ${ratio}`);
+    const expectedNext = prestigeMultiplier(Math.min(PRESTIGE.maxLevel, level + 1));
+    assert(near(info.nextMultiplier, expectedNext, 1e-9), `level ${level}: next ${info.nextMultiplier}`);
+  }
 });
 
 check('prestige: reset wipes city gameplay but preserves meta, Gems and settings', () => {

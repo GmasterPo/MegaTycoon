@@ -103,14 +103,11 @@ const BASE_PRESTIGE = {
   maxMultiplier: 1e9,
   /** Base current-run earnings every district of City 1 must reach. */
   districtBaseThreshold: 25_000,
-  /** Every prestige level multiplies each district target by 2.2. */
-  districtPrestigeGrowth: 2.2,
 };
 
 /** Live prestige tuning, replaced field by field from `game_config.prestige`. */
 const LIVE_PRESTIGE = {
   districtBaseThreshold: BASE_PRESTIGE.districtBaseThreshold,
-  districtPrestigeGrowth: BASE_PRESTIGE.districtPrestigeGrowth,
   multiplierPerLevel: BASE_PRESTIGE.multiplierPerLevel,
 };
 
@@ -119,10 +116,6 @@ export const PRESTIGE = Object.freeze(
     districtBaseThreshold: {
       enumerable: true,
       get: () => LIVE_PRESTIGE.districtBaseThreshold,
-    },
-    districtPrestigeGrowth: {
-      enumerable: true,
-      get: () => LIVE_PRESTIGE.districtPrestigeGrowth,
     },
     multiplierPerLevel: {
       enumerable: true,
@@ -134,7 +127,6 @@ export const PRESTIGE = Object.freeze(
 /** Safe `game_config.prestige` defaults: exactly the numbers this build ships. */
 export const PRESTIGE_TUNING_DEFAULTS = Object.freeze({
   districtBaseThreshold: BASE_PRESTIGE.districtBaseThreshold,
-  districtPrestigeGrowth: BASE_PRESTIGE.districtPrestigeGrowth,
   multiplierPerLevel: BASE_PRESTIGE.multiplierPerLevel,
 });
 
@@ -151,10 +143,6 @@ export function applyPrestigeTuning(values) {
   const base = Number(values.districtBaseThreshold);
   if (Number.isFinite(base) && base >= 1) {
     LIVE_PRESTIGE.districtBaseThreshold = Math.min(Math.round(base), 1e12);
-  }
-  const prestige = Number(values.districtPrestigeGrowth);
-  if (Number.isFinite(prestige) && prestige >= 1) {
-    LIVE_PRESTIGE.districtPrestigeGrowth = Math.min(prestige, 100);
   }
   const perLevel = Number(values.multiplierPerLevel);
   if (Number.isFinite(perLevel) && perLevel >= 0) {
@@ -175,14 +163,17 @@ export function prestigeRequirement(nextLevel = 1) {
 
 /**
  * Current-run earnings each of City 1's seven districts must reach to
- * prestige: `districtBaseThreshold × 2.2^prestigeCount`. Higher cities never
- * add to the requirement — a reset always returns to City 1, District 1.
- * Targets stay finite safe integers even at max prestige.
+ * prestige: `districtBaseThreshold × the global income multiplier`. Targets
+ * use the same `1 + level × perLevel` curve as business income, so they can
+ * never outgrow the multiplier no matter how many prestiges are played and
+ * every level keeps the same effort. Higher cities never add to the
+ * requirement — a reset always returns to City 1, District 1.
  */
 export function districtRequirement(district, prestigeCount = 0) {
   const level = Math.max(0, Math.min(PRESTIGE.maxLevel, Math.floor(Number(prestigeCount) || 0)));
-  const target = PRESTIGE.districtBaseThreshold * Math.pow(PRESTIGE.districtPrestigeGrowth, level);
-  return Math.min(Number.MAX_SAFE_INTEGER, Math.round(target));
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.round(
+    PRESTIGE.districtBaseThreshold * prestigeMultiplier(level),
+  ));
 }
 
 /**
