@@ -6,6 +6,7 @@
 
 import { BUSINESS_BY_ID, CURRENCIES, DISTRICT_BY_ID, formatNumber } from '../data/config.js';
 import { CITIES, PRESTIGE, cityById } from '../data/world.js';
+import { cityDisplayName } from '../data/cityGen.js';
 import { BUNKERS } from '../data/bunkers.js';
 import { MANAGER_TIERS, managerTierDef } from '../data/managers.js';
 import { TRADE } from '../data/trade.js';
@@ -149,7 +150,7 @@ export function worldScreen(state, now = Date.now(), options = {}) {
         <span class="world-city-top">
           <span class="world-city-icon">${city.icon}</span>
           <span class="world-city-copy">
-            <strong>${esc(city.name)}</strong>
+            <strong>${esc(cityDisplayName(city.number, city.name))}</strong>
             <small>${esc(city.region)} · ${esc(currencyMeta(city.currency).name)}</small>
           </span>
           <span class="world-city-status">${isCurrent ? tag('HERE', 'good') : locked ? tag(`🔒 P${city.prestigeRequirement}`, 'warn') : attentionTag}</span>
@@ -211,7 +212,7 @@ export function worldScreen(state, now = Date.now(), options = {}) {
   <section class="world-hero">
     <div>
       <span class="eyebrow">GLOBAL TYCOON NETWORK</span>
-      <h3>${esc(current.name)}</h3>
+      <h3>${esc(cityDisplayName(current.number, current.name))}</h3>
       <p>${esc(current.tagline)} · ${esc(currencyMeta(current.currency).name)}</p>
       <div class="world-hero-tags">
         ${tag(`PRESTIGE ${info.level}`, 'gold')}

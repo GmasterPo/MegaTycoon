@@ -76,6 +76,20 @@ import * as Trade from '../js/core/trade.js';
 import * as Bunkers from '../js/core/bunkers.js';
 import * as Net from '../js/net/server.js';
 import { CITIES, CITY_BY_ID, PRESTIGE, prestigeMultiplier } from '../js/data/world.js';
+import {
+  CITY_ARCHETYPES,
+  CITY_BIOMES,
+  CITY_GENERATION_DEFAULTS,
+  applyCityGenerationConfig,
+  cityBiome,
+  cityGenerationConfig,
+  cityGenerationFromRows,
+  cityLayout,
+  citySeed,
+  mulberry32,
+  normalizeCityGenerationConfig,
+  WORLD_SIZE,
+} from '../js/data/cityGen.js';
 import { BUNKERS, BUNKER_CHALLENGE_MS, BUNKER_COOLDOWN_MS } from '../js/data/bunkers.js';
 import { prestigeInfo } from '../js/core/meta.js';
 
@@ -3407,6 +3421,237 @@ check('secrets: ten monolith taps inside five seconds fire the fireworks', () =>
     17_000,
   );
   assert(!slow.fired && slow.taps.length < 10, 'older taps fall out of the window');
+});
+
+/* ------------------------------------------------ city map generation */
+
+const CITY_MAP_OPTS = {
+  districts: DISTRICTS,
+  world: WORLD_SIZE,
+  monument: { x: 1200, y: 330 },
+};
+
+check('city map: mulberry32 is deterministic per seed and differs across seeds', () => {
+  const a = mulberry32(1234);
+  const b = mulberry32(1234);
+  const c = mulberry32(1235);
+  const first = [a(), a(), a()];
+  const second = [b(), b(), b()];
+  assert(first.every((value, index) => value === second[index]), 'same seed, same stream');
+  const other = [c(), c(), c()];
+  assert(other.some((value, index) => value !== first[index]), 'different seed, different stream');
+  assert(citySeed(3, 2) === citySeed(3, 2) && citySeed(3, 2) !== citySeed(3, 3), 'seed mixes city and prestige');
+});
+
+check('city map: 25 distinct biomes, palettes and landmarks, no two neighbours alike', () => {
+  assert(CITY_BIOMES.length === 25, 'one biome per city');
+  assert(new Set(CITY_BIOMES.map((biome) => biome.id)).size === 25, 'unique theme ids');
+  assert(new Set(CITY_BIOMES.map((biome) => biome.landmark.key)).size === 25, 'unique landmarks');
+  assert(new Set(CITY_BIOMES.map((biome) => biome.ground[0])).size === 25, 'unique ground tints');
+  assert(new Set(CITY_BIOMES.map((biome) => biome.road)).size === 25, 'unique road surfaces');
+  assert(new Set(CITY_BIOMES.map((biome) => biome.water)).size === 25, 'unique water tints');
+  CITY_BIOMES.forEach((biome, index) => {
+    const next = CITY_BIOMES[(index + 1) % 25];
+    assert(biome.id !== next.id, `city ${index + 1} differs from its neighbour`);
+    assert(biome.landmark.key !== next.landmark.key, `city ${index + 1} landmark differs`);
+  });
+  assert(cityBiome(2).theme === 'coastal-harbor', 'city 2 is the coastal harbor');
+  assert(cityBiome(25).theme === 'golden-elysium', 'city 25 is golden elysium');
+});
+
+check('city map: City 1 is locked to the classic grid until the first prestige', () => {
+  const locked = cityLayout(1, 0, CITY_MAP_OPTS);
+  assert(locked.locked && locked.archetype.id === 'classic-grid', 'classic onboarding map');
+  assert(locked.landmark.key === 'clocktower', 'the clocktower still stands');
+  const evolved = cityLayout(1, 1, CITY_MAP_OPTS);
+  assert(!evolved.locked, 'the first prestige unlocks the city');
+  assert(evolved.archetype.id === 'classic-grid', 'subtle keeps the road archetype recognizable');
+  assert(evolved.roads.length > 0 && evolved.landmark.key === 'clocktower', 'the grid and clocktower stay');
+  const shifted = evolved.plots.area1;
+  assert(shifted && typeof shifted.flow === 'string', 'secondary plots shift per prestige');
+  const unlockedByConfig = cityLayout(1, 0, {
+    ...CITY_MAP_OPTS,
+    config: { lockCity1OnPrestige: false },
+  });
+  assert(!unlockedByConfig.locked, 'the live config can unlock City 1');
+});
+
+check('city map: subtle shuffles plots, parks and props while full redraws the roads', () => {
+  const a = cityLayout(7, 1, CITY_MAP_OPTS);
+  const b = cityLayout(7, 2, CITY_MAP_OPTS);
+  assert(a.archetype.id === b.archetype.id, 'subtle keeps the city archetype');
+  assert(a.biome.theme === b.biome.theme, 'subtle keeps the biome');
+  assert(JSON.stringify(a.plots) !== JSON.stringify(b.plots), 'subtle shifts every plot');
+  assert(JSON.stringify(a.scenery) !== JSON.stringify(b.scenery), 'subtle shifts the props');
+  applyCityGenerationConfig({ prestigeShuffleMode: 'full' });
+  try {
+    const roadsSeen = new Set();
+    for (let prestige = 1; prestige <= 6; prestige += 1) {
+      const layout = cityLayout(7, prestige, CITY_MAP_OPTS);
+      roadsSeen.add(layout.roads.map((road) => `${road.x}:${road.y}:${road.w}:${road.h}`).join('|'));
+    }
+    assert(roadsSeen.size > 1, 'full mode generates a fresh road network per prestige');
+  } finally {
+    applyCityGenerationConfig({ prestigeShuffleMode: 'subtle', cityOverrides: {} });
+  }
+  const none = cityGenerationConfig();
+  assert(none.prestigeShuffleMode === 'subtle', 'the live mode is restored');
+});
+
+check('city map: every road archetype appears across cities 2–25', () => {
+  const seen = new Set();
+  for (let city = 2; city <= 25; city += 1) seen.add(cityLayout(city, 0, CITY_MAP_OPTS).archetype.id);
+  for (const archetype of CITY_ARCHETYPES.slice(1)) {
+    assert(seen.has(archetype.id), `the ${archetype.id} archetype is used`);
+  }
+  const consecutive = new Set();
+  for (let city = 2; city < 25; city += 1) {
+    consecutive.add(cityLayout(city, 0, CITY_MAP_OPTS).archetype.id);
+  }
+  assert(consecutive.size >= 5, 'the road network actually varies');
+});
+
+check('city map: generated roads, water, parks and landmarks never overlap a district', () => {
+  const hit = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  for (let city = 2; city <= 25; city += 1) {
+    for (let prestige = 0; prestige <= 2; prestige += 1) {
+      const layout = cityLayout(city, prestige, CITY_MAP_OPTS);
+      for (const district of DISTRICTS) {
+        for (const road of layout.roads) {
+          assert(!hit(district.rect, road), `city ${city}: a road stays off ${district.id}`);
+        }
+        for (const feature of layout.water) {
+          assert(!hit(district.rect, feature), `city ${city}: water stays off ${district.id}`);
+        }
+        for (const park of layout.parks) {
+          assert(!hit(district.rect, park), `city ${city}: parks stay off ${district.id}`);
+        }
+      }
+      const landmark = layout.landmark;
+      const footprint = { x: landmark.x - landmark.r, y: landmark.y - landmark.r, w: landmark.r * 2, h: landmark.r * 2 };
+      assert(footprint.x > 0 && footprint.y > 0 && footprint.x + footprint.w < WORLD_SIZE.w, 'the landmark stays on the map');
+      for (const district of DISTRICTS) assert(!hit(district.rect, footprint), `city ${city}: landmark clear of ${district.id}`);
+      assert(layout.traffic.horizontal.length > 0 && layout.traffic.vertical.length > 0, 'traffic lanes bind to the roads');
+      for (const lane of layout.traffic.horizontal) {
+        assert(layout.roads.some((road) => road.axis === 'h' && Math.abs(road.y + road.h / 2 - lane) < 1e-6), 'a horizontal lane sits on a road');
+      }
+      for (const lane of layout.traffic.vertical) {
+        assert(layout.roads.some((road) => road.axis === 'v' && Math.abs(road.x + road.w / 2 - lane) < 1e-6), 'a vertical lane sits on a road');
+      }
+      assert(layout.vanX > 0 && layout.vanX < WORLD_SIZE.w, 'the van drives a generated lane');
+      assert(layout.scenery.every((item) => item.x > 0 && item.x < WORLD_SIZE.w), 'props stay on the map');
+    }
+  }
+});
+
+check('city map: a layout is cached, so a redraw never regenerates it', () => {
+  const first = cityLayout(12, 3, CITY_MAP_OPTS);
+  const second = cityLayout(12, 3, CITY_MAP_OPTS);
+  assert(first === second, 'the same inputs return the same layout');
+  assert(first.seed === citySeed(12, 3), 'the layout records its seed');
+});
+
+check('city map: game_config overrides parse from snake_case and JSON text', () => {
+  const parsed = normalizeCityGenerationConfig(JSON.stringify({
+    prestige_shuffle_mode: 'full',
+    lock_city_1_on_prestige: 'false',
+    landmark_tap_cooldown_sec: '45',
+    landmark_tap_bonus_multiplier: '2.5',
+    city_overrides: {
+      2: { name: 'Tradewinds', theme: 'neon-tech-hub', archetype: 'diagonal-grand-avenue', landmark_name: 'Neon Beacon' },
+      25: { name: 'Final Harbor' },
+      99: { name: 'Ignored' },
+      3: { theme: 'no-such-theme', archetype: 'no-such-road' },
+    },
+  }));
+  assert(parsed.prestigeShuffleMode === 'full', 'shuffle mode parses');
+  assert(parsed.lockCity1OnPrestige === false, 'the lock flag parses');
+  assert(parsed.landmarkTapCooldownSec === 45, 'the cooldown parses');
+  assert(parsed.landmarkTapBonusMultiplier === 2.5, 'the multiplier parses');
+  assert(parsed.cityOverrides[2].name === 'Tradewinds', 'names parse');
+  assert(parsed.cityOverrides[2].theme === 'neon-tech-hub', 'themes parse');
+  assert(parsed.cityOverrides[2].archetype === 'diagonal-grand-avenue', 'archetypes parse');
+  assert(parsed.cityOverrides[2].landmarkName === 'Neon Beacon', 'landmark names parse');
+  assert(!parsed.cityOverrides[99], 'out-of-range cities are dropped');
+  assert(!parsed.cityOverrides[3]?.theme && !parsed.cityOverrides[3]?.archetype, 'unknown themes and archetypes are dropped');
+  const clamped = normalizeCityGenerationConfig({ landmarkTapCooldownSec: -5, landmarkTapBonusMultiplier: 999 });
+  assert(clamped.landmarkTapCooldownSec === 0, 'a negative cooldown clamps to zero');
+  assert(clamped.landmarkTapBonusMultiplier === 25, 'a huge multiplier clamps');
+});
+
+check('city map: city_generation_config rows merge over the built-in defaults', () => {
+  const merged = cityGenerationFromRows([
+    { key: 'city_generation_config', value: { prestige_shuffle_mode: 'full', city_overrides: { 4: { landmark_name: 'Timber Crown' } } } },
+    { key: 'prestige_shuffle_mode', value: 'none' },
+    { key: 'landmark_tap_bonus_multiplier', value: '3' },
+  ]);
+  assert(merged.prestigeShuffleMode === 'none', 'the specific row wins over the object');
+  assert(merged.landmarkTapBonusMultiplier === 3, 'a numeric row parses');
+  assert(merged.cityOverrides[4].landmarkName === 'Timber Crown', 'the object row keeps its overrides');
+  const applied = applyCityGenerationConfig(merged);
+  assert(applied.prestigeShuffleMode === 'none', 'the live tuning follows the rows');
+  assert(CITY_GENERATION_DEFAULTS.prestigeShuffleMode === 'subtle', 'the safe defaults are untouched');
+  const layout = cityLayout(4, 1, { ...CITY_MAP_OPTS, config: cityGenerationConfig() });
+  assert(layout.landmark.name === 'Timber Crown', 'the landmark name override reaches the map');
+  applyCityGenerationConfig(CITY_GENERATION_DEFAULTS);
+});
+
+check('city map: overrides retint a city and reroute its roads live', () => {
+  applyCityGenerationConfig({
+    cityOverrides: {
+      2: { name: 'Tradewinds', theme: 'golden-elysium', archetype: 'twin-avenue' },
+    },
+  });
+  try {
+    const biome = cityBiome(2);
+    assert(biome.name === 'Tradewinds', 'the live name applies');
+    assert(biome.theme === 'golden-elysium', 'the live theme applies');
+    assert(biome.key === 'coastal-harbor', 'the city keeps its identity');
+    const layout = cityLayout(2, 1, { ...CITY_MAP_OPTS, config: cityGenerationConfig() });
+    assert(layout.archetype.id === 'twin-avenue', 'the live archetype applies');
+    assert(layout.biome.foliage.light === CITY_BIOMES[24].foliage.light, 'the live palette applies');
+  } finally {
+    applyCityGenerationConfig(CITY_GENERATION_DEFAULTS);
+  }
+  assert(cityBiome(2).theme === 'coastal-harbor', 'the default tuning is restored');
+});
+
+check('city map: a landmark tap pays its coin burst on the configured cooldown', () => {
+  const state = createInitialState(T0);
+  const currency = state.cityCurrency;
+  const before = balanceOf(state, currency);
+  const first = Secrets.claimLandmarkTap(state, 1, T0);
+  assert(first.ok && first.coins === 120, 'city 1 pays the base burst');
+  assert(balanceOf(state, currency) === before + 120, 'the coins are credited');
+  const blocked = Secrets.claimLandmarkTap(state, 1, T0 + 1_000);
+  assert(!blocked.ok && blocked.reason === 'cooldown', 'a second tap waits');
+  assert(blocked.remainingMs === CITY_GENERATION_DEFAULTS.landmarkTapCooldownSec * 1000 - 1_000, 'the wait is counted down');
+  const later = Secrets.claimLandmarkTap(state, 1, T0 + CITY_GENERATION_DEFAULTS.landmarkTapCooldownSec * 1000 + 1);
+  assert(later.ok, 'the tap pays again after the cooldown');
+  const bigger = Secrets.claimLandmarkTap(state, 5, T0);
+  assert(bigger.ok && bigger.coins === 600, 'the burst scales with the city');
+  const banner = Secrets.landmarkBanner(5);
+  assert(banner.name === CITY_BIOMES[4].landmark.name, 'the banner names the landmark');
+  assert(banner.cityName === CITY_BIOMES[4].name, 'the banner names the city');
+  assert(typeof banner.flavor === 'string' && typeof banner.perk === 'string', 'the banner carries the flavor and perk');
+  const saved = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(saved.world.landmarkTapAt['1'] === T0 + CITY_GENERATION_DEFAULTS.landmarkTapCooldownSec * 1000 + 1, 'the cooldown is saved');
+  const repaired = normalizeState({ world: { landmarkTapAt: { 1: 5, 99: 9, bad: 7 } } });
+  assert(repaired.world.landmarkTapAt['1'] === 5, 'a valid cooldown row is kept');
+  assert(!repaired.world.landmarkTapAt['99'] && !repaired.world.landmarkTapAt.bad, 'invalid rows are dropped');
+});
+
+check('city map: the configured bonus multiplier scales every landmark burst', () => {
+  applyCityGenerationConfig({ landmarkTapBonusMultiplier: 3, landmarkTapCooldownSec: 0 });
+  try {
+    const state = createInitialState(T0);
+    const first = Secrets.claimLandmarkTap(state, 2, T0);
+    assert(first.ok && first.coins === 720, '2 cities × 120 × 3');
+    const again = Secrets.claimLandmarkTap(state, 2, T0 + 1);
+    assert(again.ok, 'a zero cooldown pays on every tap');
+  } finally {
+    applyCityGenerationConfig(CITY_GENERATION_DEFAULTS);
+  }
 });
 
 /* ------------------------------------------------------------------ done */

@@ -167,6 +167,19 @@ function normalizeDistrictRunEarnings(raw) {
 }
 
 /** Normalize the permanent world meta after load/migration. */
+/** Only city numbers 1–25 with a positive timestamp survive a save. */
+function normalizeLandmarkTaps(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const taps = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const city = Math.floor(Number(key));
+    if (!Number.isInteger(city) || city < 1 || city > 25) continue;
+    const at = Number(value);
+    if (Number.isFinite(at) && at > 0) taps[city] = at;
+  }
+  return taps;
+}
+
 export function normalizeWorld(raw, now = Date.now()) {
   const base = createWorldMeta(now);
   const saved = raw && typeof raw === 'object' ? raw : {};
@@ -186,6 +199,7 @@ export function normalizeWorld(raw, now = Date.now()) {
       lastPurchaseAt: safeTime(saved.sirens?.lastPurchaseAt),
     },
     prestigeHistory: Array.isArray(saved.prestigeHistory) ? saved.prestigeHistory.slice(-100) : [],
+    landmarkTapAt: normalizeLandmarkTaps(saved.landmarkTapAt),
     trade: {
       routes: Array.isArray(saved.trade?.routes)
         ? saved.trade.routes

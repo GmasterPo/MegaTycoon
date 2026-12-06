@@ -9,6 +9,7 @@
  */
 
 import { GAME } from '../data/config.js';
+import { cityBiome, cityGenerationConfig } from '../data/cityGen.js';
 import { addMoney } from './economy.js';
 import { incomeForCurrency } from './business.js';
 
@@ -92,6 +93,48 @@ export function claimMysteryVan(state, now = Date.now()) {
   const { currency, amount } = mysteryVanCashValue(state, now);
   if (amount > 0) addMoney(state, currency, amount);
   return { ok: true, currency, amount };
+}
+
+/**
+ * One tap on a city's signature landmark: a small coin burst, at most once
+ * per `landmark_tap_cooldown_sec`. `landmark_tap_bonus_multiplier` scales it
+ * and the live `game_config` row lands here on the next tap, with no rebuild.
+ */
+export function claimLandmarkTap(state, cityNumber, now = Date.now()) {
+  if (!state?.world) return { ok: false, reason: 'unknown-state' };
+  const city = clampArea(cityNumber);
+  const config = cityGenerationConfig();
+  const cooldownSeconds = Number(config.landmarkTapCooldownSec);
+  const cooldown = Math.max(0, Math.min(3600, Number.isFinite(cooldownSeconds) ? cooldownSeconds : 0)) * 1000;
+  if (!state.world.landmarkTapAt || typeof state.world.landmarkTapAt !== 'object') {
+    state.world.landmarkTapAt = {};
+  }
+  const last = Number(state.world.landmarkTapAt[city]) || 0;
+  if (cooldown > 0 && last > 0 && now - last < cooldown) {
+    return { ok: false, reason: 'cooldown', remainingMs: Math.max(0, cooldown - (now - last)) };
+  }
+  const bonus = Math.max(0, Number(config.landmarkTapBonusMultiplier) || 0);
+  const base = Math.max(0, Number(config.landmarkTapBaseCoins) || 0);
+  const coins = Math.round(base * bonus * city);
+  const currency = state.cityCurrency ?? 'cash';
+  if (coins > 0) {
+    addMoney(state, currency, coins);
+    state.world.landmarkTapAt[city] = now;
+  }
+  return { ok: true, coins, currency, cityNumber: city };
+}
+
+/** Everything the landmark banner shows: name, city flavor and local perk. */
+export function landmarkBanner(cityNumber) {
+  const biome = cityBiome(cityNumber);
+  return {
+    key: biome.landmark.key,
+    name: biome.landmark.name,
+    perk: biome.landmark.perk,
+    cityName: biome.name,
+    flavor: biome.flavor,
+    accent: biome.accent,
+  };
 }
 
 /**

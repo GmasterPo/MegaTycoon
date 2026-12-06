@@ -12,6 +12,7 @@ import {
   DISTRICT_BY_ID,
   DISTRICTS,
   GAME,
+  applyCityGenerationConfig,
   applyCurrencyExchangeConfig,
   applyEconomyConfig,
   applySupplyChainConfig,
@@ -767,10 +768,33 @@ function discoverForestSecret(areaIndex) {
   refresh(true);
 }
 
+/** A landmark tap: the banner, then a small coin burst on its cooldown. */
+function exploreLandmark(pick) {
+  const cityNumber = Number(pick.cityNumber) || 1;
+  const banner = Secrets.landmarkBanner(cityNumber);
+  const result = Secrets.claimLandmarkTap(game.state, cityNumber);
+  if (result.ok) {
+    safeSave();
+    sound('gold');
+    toast(
+      `${banner.name} · ${banner.perk}${result.coins > 0 ? ` — +${money(result.currency, result.coins)}` : ''}`,
+      'gold',
+    );
+  } else if (result.reason === 'cooldown') {
+    sound('click');
+    toast(`${banner.name} · ${banner.cityName} — ${Math.ceil((result.remainingMs ?? 0) / 1000)}s until the next tip`, '');
+  }
+  refresh(true);
+}
+
 function handlePick(pick) {
   if (!pick) return;
   if (pick.type === 'mystery-van') {
     claimGoldenVan();
+    return;
+  }
+  if (pick.type === 'landmark') {
+    exploreLandmark(pick);
     return;
   }
   if (pick.type === 'forest-secret') {
@@ -2504,9 +2528,13 @@ function refreshGameConfig() {
       const economy = applyEconomyConfig(config?.economy);
       const currencyExchange = applyCurrencyExchangeConfig(config?.currencyExchange);
       const supplyChain = applySupplyChainConfig(config?.supplyChain);
+      const cityGeneration = applyCityGenerationConfig(config?.cityGeneration);
+      // The active city repaints from the new generation config; a name or
+      // landmark override lands without a rebuild or a relaunch.
+      game.cityMap?.setState(game.state);
       console.log(
         `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000} · exchange_enabled=${currencyExchange.enabled} · supply_chain_enabled=${supplyChain.enabled}`,
-        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain },
+        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain, cityGeneration },
       );
       return config;
     })
@@ -2516,6 +2544,7 @@ function refreshGameConfig() {
       applyEconomyConfig(cached.economy);
       applyCurrencyExchangeConfig(cached.currencyExchange);
       applySupplyChainConfig(cached.supplyChain);
+      applyCityGenerationConfig(cached.cityGeneration);
       console.warn('Remote game_config unavailable, using the cached tuning:', error?.message ?? error);
       return null;
     });
@@ -2528,6 +2557,7 @@ async function start() {
   applyEconomyConfig(cachedConfig.economy);
   applyCurrencyExchangeConfig(cachedConfig.currencyExchange);
   applySupplyChainConfig(cachedConfig.supplyChain);
+  applyCityGenerationConfig(cachedConfig.cityGeneration);
   // The server is authoritative when reachable: its save wins over the local
   // cache, which only exists for offline play and recovery.
   let server = null;

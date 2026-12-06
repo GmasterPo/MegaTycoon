@@ -12,11 +12,14 @@
  */
 
 import {
+  CITY_GENERATION_DEFAULTS,
   CURRENCY_EXCHANGE_DEFAULTS,
   GAME_CONFIG_DEFAULTS,
   SUPPLY_CHAIN_DEFAULTS,
+  cityGenerationFromRows,
   currencyExchangeFromRows,
   economyFromRows,
+  normalizeCityGenerationConfig,
   normalizeCurrencyExchangeConfig,
   normalizeEconomyConfig,
   normalizeSupplyChainConfig,
@@ -381,10 +384,12 @@ export function cachedGameConfig() {
   const cached = normalizeEconomyConfig(readConfigCache()?.economy);
   const cachedExchange = normalizeCurrencyExchangeConfig(readConfigCache()?.currencyExchange);
   const cachedSupply = normalizeSupplyChainConfig(readConfigCache()?.supplyChain);
+  const cachedCity = normalizeCityGenerationConfig(readConfigCache()?.cityGeneration);
   return {
     economy: { ...GAME_CONFIG_DEFAULTS.economy, ...cached },
     currencyExchange: { ...CURRENCY_EXCHANGE_DEFAULTS, ...cachedExchange },
     supplyChain: { ...SUPPLY_CHAIN_DEFAULTS, ...cachedSupply },
+    cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...cachedCity },
   };
 }
 
@@ -757,11 +762,13 @@ export async function fetchGameConfig() {
   const cached = normalizeEconomyConfig(readConfigCache()?.economy);
   const cachedExchange = normalizeCurrencyExchangeConfig(readConfigCache()?.currencyExchange);
   const cachedSupply = normalizeSupplyChainConfig(readConfigCache()?.supplyChain);
+  const cachedCity = normalizeCityGenerationConfig(readConfigCache()?.cityGeneration);
   const fallback = () => ({
     economy: { ...defaults, ...cached },
     currencyExchange: { ...exchangeDefaults, ...cachedExchange },
     supplyChain: { ...supplyDefaults, ...cachedSupply },
-    source: Object.keys(cached).length || Object.keys(cachedExchange).length || Object.keys(cachedSupply).length ? 'cache' : 'defaults',
+    cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...cachedCity },
+    source: Object.keys(cached).length || Object.keys(cachedExchange).length || Object.keys(cachedSupply).length || Object.keys(cachedCity).length ? 'cache' : 'defaults',
   });
   if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
 
@@ -790,23 +797,27 @@ export async function fetchGameConfig() {
   const remote = economyFromRows(rows);
   const remoteExchange = currencyExchangeFromRows(rows);
   const remoteSupply = supplyChainFromRows(rows);
+  const remoteCity = cityGenerationFromRows(rows);
   // No tuning values yet: the built-in defaults ARE the live values, and a
   // stale cache must not be applied over a table that was just read.
-  if (!Object.keys(remote).length && !Object.keys(remoteExchange).length && !Object.keys(remoteSupply).length) {
+  if (!Object.keys(remote).length && !Object.keys(remoteExchange).length && !Object.keys(remoteSupply).length && !Object.keys(remoteCity).length) {
     return {
       economy: { ...defaults },
       currencyExchange: { ...exchangeDefaults },
       supplyChain: { ...supplyDefaults },
+      cityGeneration: { ...CITY_GENERATION_DEFAULTS },
       source: 'defaults',
     };
   }
   console.log('[game_config] parsed economy:', JSON.stringify(remote));
   console.log('[game_config] parsed currency_exchange:', JSON.stringify(remoteExchange));
   console.log('[game_config] parsed supply_chain_routes:', JSON.stringify(remoteSupply));
+  console.log('[game_config] parsed city_generation_config:', JSON.stringify(remoteCity));
   const config = {
     economy: { ...defaults, ...remote },
     currencyExchange: { ...exchangeDefaults, ...remoteExchange },
     supplyChain: { ...supplyDefaults, ...remoteSupply },
+    cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...remoteCity },
     source: 'remote',
   };
   writeConfigCache(config);

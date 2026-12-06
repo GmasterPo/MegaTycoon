@@ -155,6 +155,8 @@ export function createWorldMeta(now = Date.now()) {
     lifetimeEarned: 0,
     inactiveTickAt: 0,
     prestigeHistory: [],
+    /** Last landmark tap time per city id, from `city_generation_config`. */
+    landmarkTapAt: {},
     gemBalance: 0,
     /** Account-wide Sirens subscription; bought again when it lapses. */
     sirens: { expiresAt: 0, purchases: 0, lastPurchaseAt: null },

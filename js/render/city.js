@@ -6,6 +6,7 @@
 
 import { DISTRICTS, DISTRICT_BY_ID, BUSINESS_BY_ID } from '../data/config.js';
 import { CITY_BY_ID } from '../data/world.js';
+import { cityGenerationConfig, cityLayout } from '../data/cityGen.js';
 import { supplyRoutesForCity } from '../core/trade.js';
 import { hasLifetimeVip } from '../core/vip.js';
 import { ENVIRONMENT_BY_ID, FOUNDER_MONUMENT } from '../core/perks.js';
@@ -44,126 +45,73 @@ function mapBadge(ctx, buildingRect, icon, text, color, background = 'rgba(6, 9,
   ctx.textAlign = 'start';
 }
 
-/** Deterministic building rectangles for a district. */
+/** The layout the active city is drawn with, shared with `buildingRects`. */
+let ACTIVE_LAYOUT = null;
+
+/** Where a plot sits in the district's plot flow, so each city differs. */
+function plotOrder(index, cols, rows, flow) {
+  if (flow === 'reverse') return cols * rows - 1 - index;
+  if (flow === 'serpentine') {
+    const row = Math.floor(index / cols);
+    const col = index % cols;
+    return row * cols + (row % 2 === 0 ? col : cols - 1 - col);
+  }
+  return index;
+}
+
+/** Deterministic building rectangles for a district in one city layout. */
 const RECT_CACHE = new Map();
 
-export function buildingRects(district) {
-  const cached = RECT_CACHE.get(district.id);
+export function buildingRects(district, layout = ACTIVE_LAYOUT) {
+  const city = layout?.cityNumber ?? 1;
+  const prestige = layout?.prestigeCount ?? 0;
+  const plot = layout?.plots?.[district.id];
+  const key = `${district.id}:${city}:${prestige}:${plot?.flow ?? 'row'}:${plot?.insetX ?? 0}:${plot?.insetY ?? 0}`;
+  const cached = RECT_CACHE.get(key);
   if (cached) return cached;
-  const rects = computeBuildingRects(district);
-  RECT_CACHE.set(district.id, rects);
+  const rects = computeBuildingRects(district, layout?.plots?.[district.id]);
+  RECT_CACHE.set(key, rects);
+  if (RECT_CACHE.size > 64) RECT_CACHE.delete(RECT_CACHE.keys().next().value);
   return rects;
 }
 
-function computeBuildingRects(district) {
+function computeBuildingRects(district, plot = null) {
   const n = district.businessCount;
   const pad = 26;
   const header = 54;
-  const usableW = district.rect.w - pad * 2;
-  const usableH = district.rect.h - header - pad * 2;
+  const insetX = Math.max(0, Math.min(10, Math.floor(Number(plot?.insetX) || 0)));
+  const insetY = Math.max(0, Math.min(10, Math.floor(Number(plot?.insetY) || 0)));
+  const usableW = district.rect.w - pad * 2 - insetX * 2;
+  const usableH = district.rect.h - header - pad * 2 - insetY * 2;
   const cols = Math.ceil(Math.sqrt(n));
   const rows = Math.ceil(n / cols);
   const cellW = usableW / cols;
   const cellH = usableH / rows;
   const gap = Math.min(18, Math.max(8, cellW * 0.14));
   return Array.from({ length: n }, (_, index) => {
-    const col = index % cols;
-    const row = Math.floor(index / cols);
+    const slot = plotOrder(index, cols, rows, plot?.flow);
+    const col = slot % cols;
+    const row = Math.floor(slot / cols);
     return {
-      x: district.rect.x + pad + col * cellW + gap / 2,
-      y: district.rect.y + header + pad + row * cellH + gap / 2,
+      x: district.rect.x + pad + insetX + col * cellW + gap / 2,
+      y: district.rect.y + header + pad + insetY + row * cellH + gap / 2,
       w: cellW - gap,
       h: cellH - gap,
     };
   });
 }
 
-const ROAD = 64;
-
-const ROADS = [
-  { x: 0, y: 560, w: WORLD.w, h: ROAD },
-  { x: 0, y: 1160, w: WORLD.w, h: ROAD },
-  { x: 780, y: 0, w: ROAD, h: WORLD.h },
-  { x: 1560, y: 0, w: ROAD, h: WORLD.h },
-  { x: 2340, y: 0, w: ROAD, h: WORLD.h },
-];
-
-const PARKS = [
-  { x: 40, y: 40, w: 300, h: 200 },
-  { x: 700, y: 1560, w: 1600, h: 180 },
-  { x: 2320, y: 1300, w: 520, h: 340 },
-  { x: 380, y: 420, w: 300, h: 120 },
-];
-
-/* Static scenery: built once from a fixed seed, so every reload shows the same
-   trees and shrubs and the map never shimmers as it redraws. */
-const TREE_TONES = [
-  { trunk: '#3b2d21', dark: '#1d3728', mid: '#264734', light: '#315840' },
-  { trunk: '#40301f', dark: '#22382a', mid: '#2c4a35', light: '#385b41' },
-  { trunk: '#352a22', dark: '#1b3227', mid: '#244432', light: '#2e533c' },
-];
-
-function seededRandom(seed) {
-  let value = seed >>> 0;
-  return () => {
-    value = (value + 0x6d2b79f5) >>> 0;
-    let t = value;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+/* The gates of the classic onboarding map open the generated layouts, so one
+   seeded planner owns every road, lake, park, tree and the landmark. */
+function layoutFor(state) {
+  const city = CITY_BY_ID[state?.world?.activeCityId] ?? CITY_BY_ID['founders-row'];
+  return cityLayout(city?.number ?? 1, state?.world?.prestigeLevel ?? 0, {
+    districts: DISTRICTS,
+    world: WORLD,
+    monument: FOUNDER_MONUMENT,
+    config: cityGenerationConfig(),
+  });
 }
-
-const SCENERY = (() => {
-  const rand = seededRandom(0x5eed1e);
-  // Districts are drawn over the trees, so they only need a small margin.
-  // Roads are drawn under them, so every canopy has to stay off the asphalt —
-  // a canopy reaches about 2r above its trunk, and r is at most 17.
-  const clear = (x, y) => {
-    // Keep a wide lawn around the Founder's Monolith so no canopy covers the
-    // sky-spire or the pedestal that makes it a landmark.
-    if (Math.hypot(x - FOUNDER_MONUMENT.x, y - FOUNDER_MONUMENT.y) < 160) return false;
-    for (const district of DISTRICTS) {
-      const r = district.rect;
-      if (x > r.x - 20 && x < r.x + r.w + 20 && y > r.y - 20 && y < r.y + r.h + 20) return false;
-    }
-    for (const road of ROADS) {
-      if (x > road.x - 40 && x < road.x + road.w + 40 && y > road.y - 40 && y < road.y + road.h + 40) return false;
-    }
-    return true;
-  };
-  const items = [];
-  for (let guard = 0; items.length < 300 && guard < 10000; guard += 1) {
-    const x = 24 + rand() * (WORLD.w - 48);
-    const y = 24 + rand() * (WORLD.h - 48);
-    if (!clear(x, y)) continue;
-    const tree = rand() < 0.64;
-    items.push({
-      x,
-      y,
-      kind: tree ? 'tree' : 'shrub',
-      r: tree ? 10 + rand() * 7 : 5 + rand() * 4,
-      tone: Math.floor(rand() * TREE_TONES.length),
-      lean: rand() - 0.5,
-    });
-  }
-  return items;
-})();
-
-/* Soft earth and grass patches that replace the old background grid lines. */
-const GROUND_PATCHES = (() => {
-  const rand = seededRandom(0x1a2b3c);
-  return Array.from({ length: 22 }, () => ({
-    x: rand() * WORLD.w,
-    y: rand() * WORLD.h,
-    rx: 260 + rand() * 460,
-    ry: 170 + rand() * 300,
-    light: rand() < 0.62,
-    alpha: 0.05 + rand() * 0.06,
-  }));
-})();
-
-const CAR_COLORS = ['#e0574f', '#f5c451', '#6fd8f5', '#9fb0c9', '#62c98a', '#c58bf0'];
 
 function roundRect(ctx, x, y, w, h, r) {
   const radius = Math.min(r, w / 2, h / 2);
@@ -218,6 +166,8 @@ export class CityMap {
     this.onPick = onPick ?? (() => {});
     this.state = null;
     this.selection = null;
+    this.layout = null;
+    this.landmarkTip = null;
     this.camera = { x: 600, y: 900, scale: 0.85 };
     this.dragging = null;
     this.pointers = new Map();
@@ -236,8 +186,31 @@ export class CityMap {
     this.secretSpot = null;
     this.secretTaps = 0;
     this.monolithTaps = [];
+    this.layout = layoutFor(null);
+    ACTIVE_LAYOUT = this.layout;
     this.resize();
     this.bind();
+  }
+
+  /** Recompute the seeded map when the city or the prestige run changes. */
+  applyLayout() {
+    const layout = layoutFor(this.state);
+    const previous = this.layout;
+    const changed = !previous
+      || layout.cityNumber !== previous.cityNumber
+      || layout.prestigeCount !== previous.prestigeCount
+      || layout.seed !== previous.seed;
+    this.layout = layout;
+    ACTIVE_LAYOUT = layout;
+    if (!changed) return false;
+    // A new map resets everything tied to the old coordinates.
+    this.secretSpot = null;
+    this.secretTaps = 0;
+    this.van = null;
+    this.vanWaitMs = Math.min(15_000, mysteryVanIntervalMs());
+    this.landmarkTip = null;
+    this.cars = this.makeCars();
+    return true;
   }
 
   makeCars() {
@@ -247,7 +220,7 @@ export class CityMap {
       offset: (index * 197) % 1200,
       speed: 26 + ((index * 37) % 40),
       direction: index % 2 === 0 ? 1 : -1,
-      color: CAR_COLORS[index % CAR_COLORS.length],
+      index,
     }));
   }
 
@@ -257,7 +230,7 @@ export class CityMap {
       y: 140 + ((index * 173) % 1500),
       vx: ((index % 5) - 2) * 5,
       vy: ((index % 7) - 3) * 4,
-      color: ['#cbd5e1', '#f5c451', '#62c98a', '#e0574f'][index % 4],
+      colorIndex: index,
     }));
   }
 
@@ -438,7 +411,7 @@ export class CityMap {
     const areaIndex = Math.max(1, Math.min(25, Math.floor(Number(this.city?.number) || 1)));
     if (this.secretSpot?.areaIndex === areaIndex) return this.secretSpot;
     const prop = forestPropFor(areaIndex);
-    const trees = SCENERY.filter((item) => item.kind === 'tree');
+    const trees = (this.layout?.scenery ?? []).filter((item) => item.kind === 'tree');
     const tree = trees[(areaIndex * 53) % Math.max(1, trees.length)] ?? trees[0];
     this.secretSpot = {
       areaIndex,
@@ -624,8 +597,9 @@ export class CityMap {
   spawnVan() {
     const direction = this.vanCount % 2 === 0 ? 1 : -1;
     this.vanCount += 1;
+    // The van drives the generated focal highway of the active city.
     this.van = {
-      x: 1592,
+      x: this.layout?.vanX ?? 1592,
       y: direction > 0 ? -70 : WORLD.h + 70,
       direction,
       speed: (WORLD.h + 140) / 20,
@@ -675,16 +649,13 @@ export class CityMap {
 
   setState(state) {
     const nextCity = CITY_BY_ID[state?.world?.activeCityId] ?? null;
-    const changed = (nextCity?.id ?? null) !== (this.city?.id ?? null);
     this.state = state;
     this.city = nextCity;
-    if (!changed) return;
-    // Every city has its own map, secret prop and van schedule.
-    this.secretSpot = null;
-    this.secretTaps = 0;
+    // A changed city or prestige run recomputes the seeded map; a simple
+    // refresh keeps it, so the map never shimmers as it redraws.
+    const rebuilt = this.applyLayout();
+    if (!rebuilt) return;
     this.monolithTaps = [];
-    this.van = null;
-    this.vanWaitMs = Math.min(15_000, mysteryVanIntervalMs());
     this.particles = [];
     this.delayedBursts = [];
   }
@@ -738,6 +709,8 @@ export class CityMap {
         if (pick?.type === 'forest-secret') {
           const tapped = this.tapSecret();
           if (tapped.awarded) this.onPick({ type: 'forest-secret', areaIndex: this.forestSpot().areaIndex });
+        } else if (pick?.type === 'landmark') {
+          if (this.tapLandmark()) this.onPick(pick);
         } else if (pick?.type === 'monolith') {
           const result = monolithTap(this.monolithTaps, performance.now());
           this.monolithTaps = result.fired ? [] : result.taps;
@@ -812,10 +785,12 @@ export class CityMap {
 
   /** Whole-metropolis view: every district visible at once. */
   overview() {
-    const scale = Math.min(this.width / (WORLD.w * 1.04), this.height / (WORLD.h * 1.04));
+    // Semantic zoom: the whole generated city fits at once, landmarks included.
+    const bounds = this.layout?.bounds ?? WORLD;
+    const scale = Math.min(this.width / (bounds.w * 1.04), this.height / (bounds.h * 1.04));
     this.camera.scale = Math.max(0.3, Math.min(1.4, scale));
-    this.camera.x = WORLD.w / 2;
-    this.camera.y = WORLD.h / 2;
+    this.camera.x = bounds.x + bounds.w / 2;
+    this.camera.y = bounds.y + bounds.h / 2;
     this.clampCamera();
   }
 
@@ -868,9 +843,13 @@ export class CityMap {
     if (!forestCollected(this.state, spot.areaIndex) && Math.hypot(x - spot.x, y - spot.y) <= 24) {
       return { type: 'forest-secret', areaIndex: spot.areaIndex };
     }
+    const landmark = this.layout?.landmark;
+    if (landmark && Math.hypot(x - landmark.x, y - landmark.y) <= landmark.r + 12) {
+      return { type: 'landmark', cityNumber: landmark.cityNumber };
+    }
     for (const district of DISTRICTS) {
       if (!this.state.districts[district.id]?.unlocked) continue;
-      const rects = buildingRects(district);
+      const rects = buildingRects(district, this.layout);
       for (let index = rects.length - 1; index >= 0; index -= 1) {
         const rect = rects[index];
         if (x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h) {
@@ -887,12 +866,22 @@ export class CityMap {
     return null;
   }
 
+  /** The landmark tap: a banner here, and `main.js` credits the coin burst. */
+  tapLandmark() {
+    const tip = this.layout?.landmark;
+    if (!tip) return null;
+    this.landmarkTip = { at: performance.now(), ...tip };
+    this.burst(tip.x, tip.y - 74, { color: tip.accent ?? '#f5c451', count: 46, speed: 210 });
+    return { type: 'landmark', cityNumber: tip.cityNumber };
+  }
+
   render(_now, dtMs) {
     const ctx = this.ctx;
     const state = this.state;
     this.time += dtMs / 1000;
     if (!ctx || !state) return;
     this.updateSecrets(dtMs);
+    const layout = this.layout ?? (this.layout = layoutFor(state));
 
     ctx.setTransform(Math.min(2.5, window.devicePixelRatio || 1), 0, 0, Math.min(2.5, window.devicePixelRatio || 1), 0, 0);
     ctx.fillStyle = '#080b11';
@@ -903,12 +892,16 @@ export class CityMap {
     ctx.scale(this.camera.scale, this.camera.scale);
     ctx.translate(-this.camera.x, -this.camera.y);
 
-    this.drawGround(ctx);
+    this.drawGround(ctx, layout);
+    this.drawWater(ctx, layout);
     // Parks first: a park can span a road, and the asphalt has to stay on top
     // so the dark green blocks never cover the lanes.
-    this.drawParks(ctx);
-    this.drawRoads(ctx);
-    this.drawScenery(ctx);
+    this.drawParks(ctx, layout);
+    this.drawRoads(ctx, layout);
+    // Traffic runs before the districts: a car in a road under a plaza is
+    // hidden there, and no vehicle ever paints over a plot.
+    this.drawTraffic(ctx, dtMs, layout);
+    this.drawScenery(ctx, layout);
 
     const view = this.viewBounds();
     const visible = (district) => {
@@ -920,7 +913,6 @@ export class CityMap {
       if (this.state.districts[district.id]?.unlocked && visible(district)) this.drawDistrict(ctx, district, true);
     }
     this.drawSupplyRoutes(ctx);
-    this.drawTraffic(ctx, dtMs);
     for (const district of DISTRICTS) {
       if (!this.state.districts[district.id]?.unlocked && visible(district)) this.drawDistrict(ctx, district, false);
     }
@@ -928,6 +920,8 @@ export class CityMap {
     this.drawMonument(ctx);
     this.drawSecret(ctx);
     this.drawVan(ctx);
+    this.drawLandmark(ctx, layout);
+    this.drawLandmarkTip(ctx, layout);
     this.drawParticles(ctx);
 
     ctx.restore();
@@ -937,26 +931,23 @@ export class CityMap {
     this.drawWeather(ctx, dtMs);
   }
 
-  drawGround(ctx) {
-    ctx.fillStyle = this.city?.theme?.deep ?? '#11161f';
+  drawGround(ctx, layout) {
+    const biome = layout?.biome;
+    ctx.fillStyle = biome?.ground?.[0] ?? '#11161f';
     ctx.fillRect(0, 0, WORLD.w, WORLD.h);
-    if (this.city?.color) {
-      ctx.save();
-      ctx.globalAlpha = 0.055;
-      ctx.fillStyle = this.city.color;
-      ctx.fillRect(0, 0, WORLD.w, WORLD.h);
-      ctx.restore();
-    }
-    // Green the open ground first, then add lighter and darker grass patches.
+    // The city's own accent washes the ground, then its grass greens it.
     ctx.save();
-    ctx.globalAlpha = 0.08;
-    ctx.fillStyle = '#2f6b45';
+    ctx.globalAlpha = 0.06;
+    ctx.fillStyle = biome?.accent ?? '#62c98a';
+    ctx.fillRect(0, 0, WORLD.w, WORLD.h);
+    ctx.globalAlpha = 0.1;
+    ctx.fillStyle = biome?.grass ?? '#2f6b45';
     ctx.fillRect(0, 0, WORLD.w, WORLD.h);
     ctx.restore();
-    for (const patch of GROUND_PATCHES) {
+    for (const patch of layout?.groundPatches ?? []) {
       ctx.save();
       ctx.globalAlpha = patch.alpha;
-      ctx.fillStyle = patch.light ? '#3a6f4a' : '#0d1a13';
+      ctx.fillStyle = patch.light ? biome?.ground?.[1] ?? '#3a6f4a' : '#0d1a13';
       ctx.beginPath();
       ctx.ellipse(patch.x, patch.y, patch.rx, patch.ry, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -964,10 +955,95 @@ export class CityMap {
     }
   }
 
-  /** Static trees and shrubs in the open blocks between districts and roads. */
-  drawScenery(ctx) {
-    for (const item of SCENERY) {
-      const palette = TREE_TONES[item.tone];
+  /** Rivers, harbors and lakes: each city's own tinted, animated water. */
+  drawWater(ctx, layout) {
+    const biome = layout?.biome;
+    const features = layout?.water ?? [];
+    if (!features.length) return;
+    for (const [index, feature] of features.entries()) {
+      if (feature.shape === 'lake') {
+        const rx = feature.w / 2;
+        const ry = feature.h / 2;
+        const cx = feature.x + rx;
+        const cy = feature.y + ry;
+        ctx.fillStyle = biome?.waterDeep ?? '#0d3a4a';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + 2, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = biome?.water ?? '#1d5f78';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx - 5, ry - 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(240, 250, 255, ${0.16 + Math.sin(this.time * 0.9 + index) * 0.06})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx * 0.6, ry * 0.6, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        continue;
+      }
+      ctx.fillStyle = biome?.waterDeep ?? '#0d3a4a';
+      roundRect(ctx, feature.x, feature.y, feature.w, feature.h, 18);
+      ctx.fill();
+      ctx.fillStyle = biome?.water ?? '#1d5f78';
+      roundRect(ctx, feature.x + 3, feature.y + 3, feature.w - 6, feature.h - 6, 16);
+      ctx.fill();
+      if (feature.shape === 'river') {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.lineWidth = 2;
+        for (let flow = 0; flow < 6; flow += 1) {
+          const phase = this.time * 0.4 + flow;
+          const horizontal = feature.w > feature.h;
+          ctx.beginPath();
+          if (horizontal) {
+            const x = feature.x + ((phase * 60) % feature.w);
+            ctx.moveTo(x, feature.y + 6);
+            ctx.lineTo(x + 16, feature.y + feature.h - 6);
+          } else {
+            const y = feature.y + ((phase * 60) % feature.h);
+            ctx.moveTo(feature.x + 6, y);
+            ctx.lineTo(feature.x + feature.w - 6, y + 14);
+          }
+          ctx.stroke();
+        }
+      } else if (feature.shape === 'harbor') {
+        ctx.strokeStyle = 'rgba(240, 250, 255, 0.24)';
+        ctx.lineWidth = 3;
+        let x = feature.x + 14;
+        for (let dock = 0; dock < 6 && x < feature.x + feature.w - 14; dock += 1) {
+          ctx.beginPath();
+          ctx.moveTo(x, feature.y + feature.h - 8);
+          ctx.lineTo(x, feature.y + feature.h - 26);
+          ctx.stroke();
+          x += 24;
+        }
+      }
+    }
+  }
+
+  /** The bridges over a river: a lit deck at every crossing road. */
+  drawBridges(ctx, layout) {
+    const bridges = layout?.bridges ?? [];
+    if (!bridges.length) return;
+    for (const bridge of bridges) {
+      ctx.fillStyle = 'rgba(22, 28, 36, 0.96)';
+      roundRect(ctx, bridge.x, bridge.y, bridge.w, bridge.h, 6);
+      ctx.fill();
+      ctx.fillStyle = layout?.biome?.roadLine ?? 'rgba(244, 185, 66, 0.35)';
+      const horizontal = bridge.w > bridge.h;
+      for (let step = 10; step < (horizontal ? bridge.w : bridge.h) - 8; step += 16) {
+        if (horizontal) ctx.fillRect(bridge.x + step, bridge.y + bridge.h / 2 - 2, 8, 4);
+        else ctx.fillRect(bridge.x + bridge.w / 2 - 2, bridge.y + step, 4, 8);
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bridge.x + 1, bridge.y + 1, bridge.w - 2, bridge.h - 2);
+    }
+  }
+
+  /** Each city's own foliage grows in its open blocks between roads. */
+  drawScenery(ctx, layout) {
+    const palette = layout?.biome?.foliage ?? { trunk: '#3b2d21', dark: '#1d3728', mid: '#264734', light: '#315840' };
+    for (const item of layout?.scenery ?? []) {
       if (item.kind === 'shrub') {
         ctx.fillStyle = palette.dark;
         ctx.beginPath();
@@ -1003,11 +1079,15 @@ export class CityMap {
     }
   }
 
-  drawRoads(ctx) {
-    for (const road of ROADS) {
-      ctx.fillStyle = '#1c222c';
+  /** Roads, roundabouts, diagonals and ring arcs of the generated network. */
+  drawRoads(ctx, layout) {
+    const biome = layout?.biome;
+    const surface = biome?.road ?? '#1c222c';
+    const line = biome?.roadLine ?? 'rgba(244, 185, 66, 0.35)';
+    for (const road of layout?.roads ?? []) {
+      ctx.fillStyle = surface;
       ctx.fillRect(road.x, road.y, road.w, road.h);
-      ctx.fillStyle = 'rgba(244, 185, 66, 0.35)';
+      ctx.fillStyle = line;
       if (road.w > road.h) {
         for (let x = road.x; x < road.x + road.w; x += 46) ctx.fillRect(x, road.y + road.h / 2 - 2, 24, 4);
       } else {
@@ -1017,20 +1097,73 @@ export class CityMap {
       ctx.lineWidth = 2;
       ctx.strokeRect(road.x + 1, road.y + 1, road.w - 2, road.h - 2);
     }
+    for (const ring of layout?.ringRoads ?? []) {
+      ctx.save();
+      ctx.strokeStyle = surface;
+      ctx.lineWidth = 26;
+      ctx.beginPath();
+      ctx.ellipse(ring.x, ring.y, ring.rx, ring.ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([18, 16]);
+      ctx.lineDashOffset = -(this.time * 18) % 34;
+      ctx.beginPath();
+      ctx.ellipse(ring.x, ring.y, ring.rx, ring.ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+    for (const diagonal of layout?.diagonals ?? []) {
+      const dx = diagonal.x2 - diagonal.x;
+      const dy = diagonal.y2 - diagonal.y;
+      const length = Math.max(1, Math.hypot(dx, dy));
+      ctx.save();
+      ctx.translate(diagonal.x, diagonal.y);
+      ctx.rotate(Math.atan2(dy, dx));
+      ctx.fillStyle = surface;
+      roundRect(ctx, 0, -diagonal.w / 2, length, diagonal.w, 10);
+      ctx.fill();
+      ctx.fillStyle = line;
+      for (let x = 20; x < length - 14; x += 44) ctx.fillRect(x, -2, 24, 4);
+      ctx.restore();
+    }
+    for (const ring of layout?.roundabouts ?? []) {
+      ctx.fillStyle = surface;
+      ctx.beginPath();
+      ctx.arc(ring.x, ring.y, ring.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = biome?.grass ?? '#25452f';
+      ctx.beginPath();
+      ctx.arc(ring.x, ring.y, ring.island ?? ring.r * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(ring.x, ring.y, (ring.r + (ring.island ?? ring.r * 0.45)) / 2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    this.drawBridges(ctx, layout);
   }
 
-  drawParks(ctx) {
-    for (const park of PARKS) {
-      ctx.fillStyle = '#1d3527';
-      roundRect(ctx, park.x, park.y, park.w, park.h, 16);
+  drawParks(ctx, layout) {
+    const foliage = layout?.biome?.foliage;
+    for (const park of layout?.parks ?? []) {
+      ctx.fillStyle = foliage?.dark ?? '#1d3527';
+      roundRect(ctx, park.x, park.y, park.w, park.h, park.rx ?? 16);
       ctx.fill();
-      ctx.fillStyle = '#25452f';
-      for (let i = 0; i < 10; i += 1) {
-        const x = park.x + 24 + ((i * 97) % (park.w - 48));
-        const y = park.y + 24 + ((i * 53) % (park.h - 48));
+      ctx.fillStyle = foliage?.mid ?? '#25452f';
+      for (const [index, tree] of (park.trees ?? []).entries()) {
         ctx.beginPath();
-        ctx.arc(x, y, 10 + (i % 3) * 3, 0, Math.PI * 2);
+        ctx.arc(tree.x, tree.y, tree.r, 0, Math.PI * 2);
         ctx.fill();
+        if (index % 2 === 0) {
+          ctx.fillStyle = foliage?.light ?? '#315840';
+          ctx.beginPath();
+          ctx.arc(tree.x - tree.r * 0.4, tree.y - tree.r * 0.4, tree.r * 0.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = foliage?.mid ?? '#25452f';
+        }
       }
     }
   }
@@ -1087,7 +1220,7 @@ export class CityMap {
       return;
     }
 
-    const rects = buildingRects(district);
+    const rects = buildingRects(district, this.layout);
     const state = this.state;
 
     rects.forEach((buildingRect, index) => {
@@ -1195,8 +1328,8 @@ export class CityMap {
         ctx.fill();
       }
 
-      // Roof highlight + windows
-      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      // Roof highlight + windows, tinted by the city's own palette.
+      ctx.fillStyle = this.layout?.biome?.roof ?? 'rgba(255,255,255,0.18)';
       roundRect(ctx, buildingRect.x + 8, bodyY + 6, buildingRect.w - 16, Math.max(6, bodyH * 0.16), 4);
       ctx.fill();
 
@@ -1565,10 +1698,14 @@ export class CityMap {
     }
   }
 
-  drawTraffic(ctx, dtMs) {
+  drawTraffic(ctx, dtMs, layout) {
     const speedFactor = (dtMs / 1000) * 40;
-    const roadsY = [592, 1192];
-    const roadsX = [812, 1592, 2372];
+    // Every lane is one of the active city's generated road centers, so the
+    // cars always follow the roads that city actually has.
+    const roadsY = layout?.traffic?.horizontal ?? [];
+    const roadsX = layout?.traffic?.vertical ?? [];
+    if (!roadsY.length || !roadsX.length) return;
+    const colors = layout?.biome?.cars ?? ['#e0574f', '#f5c451', '#6fd8f5', '#9fb0c9', '#62c98a', '#c58bf0'];
 
     for (const car of this.cars) {
       car.offset = (car.offset + car.speed * speedFactor * 0.1 * car.direction + 2000) % 2000;
@@ -1577,11 +1714,11 @@ export class CityMap {
       let y;
       if (car.axis === 'h') {
         x = (along * 1.6) % WORLD.w;
-        y = roadsY[car.lane % roadsY.length] + (car.direction > 0 ? 14 : -14);
+        y = roadsY[car.lane % roadsY.length] + (car.direction > 0 ? 12 : -12);
         ctx.save();
         ctx.translate(x, y);
         ctx.scale(car.direction, 1);
-        ctx.fillStyle = car.color;
+        ctx.fillStyle = colors[car.index % colors.length];
         roundRect(ctx, -11, -5, 22, 10, 4);
         ctx.fill();
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
@@ -1589,13 +1726,13 @@ export class CityMap {
         ctx.restore();
       } else {
         const laneIndex = car.lane % roadsX.length;
-        x = roadsX[laneIndex] + (car.direction > 0 ? 14 : -14);
+        x = roadsX[laneIndex] + (car.direction > 0 ? 12 : -12);
         y = (along * 1.2) % WORLD.h;
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(Math.PI / 2);
         ctx.scale(car.direction, 1);
-        ctx.fillStyle = car.color;
+        ctx.fillStyle = colors[car.index % colors.length];
         roundRect(ctx, -11, -5, 22, 10, 4);
         ctx.fill();
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
@@ -1605,13 +1742,97 @@ export class CityMap {
     }
   }
 
+  /** One signature procedural landmark on the city's focal plaza. */
+  drawLandmark(ctx, layout) {
+    const landmark = layout?.landmark;
+    if (!landmark) return;
+    const { x, y, r } = landmark;
+    const biome = layout.biome;
+    const t = this.time;
+    ctx.save();
+    const glow = ctx.createRadialGradient(x, y, 8, x, y, r * 1.9);
+    glow.addColorStop(0, `${biome.accent}59`);
+    glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, y, r * 1.9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(6, 10, 15, 0.42)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 8, r, r * 0.32, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = biome.ground?.[1] ?? '#181f2a';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `${biome.accent}99`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    const drawer = LANDMARK_DRAWERS[landmark.key];
+    ctx.save();
+    ctx.translate(x, y);
+    if (drawer) drawer(ctx, t, biome);
+    else LANDMARK_DRAWERS.clocktower(ctx, t, biome);
+    ctx.restore();
+    ctx.fillStyle = biome.accent;
+    ctx.font = '700 10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(landmark.name, x, y + r + 20);
+    ctx.textAlign = 'start';
+    ctx.restore();
+  }
+
+  /** The clean landmark banner: name, city flavor and local perk. */
+  drawLandmarkTip(ctx, layout) {
+    const tip = this.landmarkTip;
+    if (!tip || !layout?.landmark) return;
+    const age = performance.now() - tip.at;
+    if (age > 4600) {
+      this.landmarkTip = null;
+      return;
+    }
+    const fade = age < 320 ? age / 320 : age > 4200 ? 1 - (age - 4200) / 400 : 1;
+    const { x, y, r } = layout.landmark;
+    const width = 310;
+    const bx = Math.max(8, Math.min(WORLD.w - width - 8, x - width / 2));
+    const by = Math.max(8, y - r - 128);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, fade));
+    ctx.fillStyle = 'rgba(7, 11, 17, 0.94)';
+    roundRect(ctx, bx, by, width, 104, 14);
+    ctx.fill();
+    ctx.strokeStyle = `${layout.biome.accent}cc`;
+    ctx.lineWidth = 2;
+    roundRect(ctx, bx, by, width, 104, 14);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    const center = bx + width / 2;
+    ctx.fillStyle = layout.biome.accent;
+    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.fillText(tip.name, center, by + 24);
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.font = 'italic 500 10px system-ui, sans-serif';
+    ctx.fillText(`${tip.cityName} — ${tip.flavor}`, center, by + 45);
+    ctx.fillStyle = '#f5e6b8';
+    ctx.font = '600 10px system-ui, sans-serif';
+    ctx.fillText(tip.perk, center, by + 66);
+    ctx.fillStyle = 'rgba(255,255,255,0.42)';
+    ctx.font = '500 9px system-ui, sans-serif';
+    ctx.fillText('tap for a tip', center, by + 87);
+    ctx.restore();
+    ctx.textAlign = 'start';
+  }
+
   drawPeople(ctx, dtMs) {
+    const colors = this.layout?.biome?.cars ?? ['#cbd5e1', '#f5c451', '#62c98a', '#e0574f'];
     for (const person of this.people) {
       person.x += person.vx * (dtMs / 1000);
       person.y += person.vy * (dtMs / 1000);
       if (person.x < 40 || person.x > WORLD.w - 40) person.vx *= -1;
       if (person.y < 40 || person.y > WORLD.h - 40) person.vy *= -1;
-      ctx.fillStyle = person.color;
+      ctx.fillStyle = colors[person.colorIndex % colors.length];
       ctx.globalAlpha = 0.75;
       ctx.beginPath();
       ctx.arc(person.x, person.y, 2.4, 0, Math.PI * 2);
@@ -1620,4 +1841,669 @@ export class CityMap {
     }
   }
 }
+
+/* ------------------------------------------------------- landmark drawers */
+
+function landmarkSlab(ctx, x, y, w, h, color, radius = 3) {
+  ctx.fillStyle = color;
+  roundRect(ctx, x, y, w, h, radius);
+  ctx.fill();
+}
+
+function landmarkDot(ctx, x, y, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/**
+ * One unique procedural sculpture per city, keyed by the landmark id. Each
+ * drawer is centered on the plaza; the base sits at y = 0 and the silhouette
+ * reaches up to about y = -120. The palette is the active city's own biome.
+ */
+const LANDMARK_DRAWERS = {
+  clocktower(ctx, t, b) {
+    landmarkSlab(ctx, -22, -96, 44, 96, '#3a4351', 4);
+    landmarkSlab(ctx, -29, -106, 58, 12, '#525e6f', 4);
+    landmarkDot(ctx, 0, -70, 15, '#0d1118');
+    ctx.strokeStyle = b.accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -70, 15, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(0, -70);
+    ctx.rotate(Math.sin(t * 0.4) * 0.6);
+    ctx.strokeStyle = '#f5e6b8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -9);
+    ctx.moveTo(0, 0);
+    ctx.lineTo(7, 3);
+    ctx.stroke();
+    ctx.restore();
+    landmarkSlab(ctx, -10, -8, 20, 8, '#2b3240', 2);
+    landmarkDot(ctx, 0, -126, 3.4 + Math.sin(t * 2) * 1.2, b.accent);
+  },
+  lighthouse(ctx, t, b) {
+    ctx.fillStyle = '#e8e2d2';
+    ctx.beginPath();
+    ctx.moveTo(-17, 0);
+    ctx.lineTo(-10, -86);
+    ctx.lineTo(10, -86);
+    ctx.lineTo(17, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = b.accent;
+    for (let stripe = 0; stripe < 3; stripe += 1) ctx.fillRect(-13 + stripe * 0.2, -24 - stripe * 22, 26 - stripe * 0.4, 8);
+    landmarkSlab(ctx, -14, -104, 28, 18, '#22303a', 4);
+    landmarkDot(ctx, 0, -95, 6, `rgba(255, 236, 180, ${0.7 + Math.sin(t * 3) * 0.25})`);
+    ctx.strokeStyle = 'rgba(255, 236, 180, 0.5)';
+    ctx.beginPath();
+    ctx.moveTo(-6, -95);
+    ctx.lineTo(-58, -104);
+    ctx.moveTo(6, -95);
+    ctx.lineTo(58, -86);
+    ctx.stroke();
+    landmarkSlab(ctx, 20, -18, 34, 8, '#6b4a2c', 2);
+    ctx.strokeStyle = 'rgba(232, 226, 210, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(34, -14);
+    ctx.lineTo(34, -34);
+    ctx.arc(34, -38, 4, Math.PI * 0.5, Math.PI * 1.5);
+    ctx.stroke();
+  },
+  'sun-obelisk'(ctx, t, b) {
+    ctx.fillStyle = '#b06b3c';
+    ctx.beginPath();
+    ctx.moveTo(-14, 0);
+    ctx.lineTo(-8, -108);
+    ctx.lineTo(8, -108);
+    ctx.lineTo(14, 0);
+    ctx.closePath();
+    ctx.fill();
+    landmarkSlab(ctx, -5, -104, 10, 16, b.accent, 2);
+    landmarkDot(ctx, 0, -128, 12, `rgba(255, 190, 90, ${0.75 + Math.sin(t * 2) * 0.2})`);
+    landmarkDot(ctx, 0, -128, 5, '#fff3c4');
+    ctx.strokeStyle = 'rgba(255, 214, 150, 0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.save();
+    ctx.translate(0, -128);
+    ctx.rotate(t * 0.35);
+    for (let ray = 0; ray < 8; ray += 1) {
+      ctx.beginPath();
+      ctx.moveTo(16, 0);
+      ctx.lineTo(26, 0);
+      ctx.stroke();
+      ctx.rotate(Math.PI / 4);
+    }
+    ctx.restore();
+    landmarkSlab(ctx, -18, -6, 36, 6, '#8a5230', 2);
+  },
+  'timber-lodge'(ctx, t, b) {
+    landmarkSlab(ctx, -34, -50, 68, 50, '#7a5230', 4);
+    ctx.fillStyle = 'rgba(40, 26, 16, 0.4)';
+    for (let log = 0; log < 5; log += 1) ctx.fillRect(-34, -46 + log * 10, 68, 2);
+    ctx.fillStyle = '#8a5f38';
+    ctx.beginPath();
+    ctx.moveTo(-44, -50);
+    ctx.lineTo(0, -82);
+    ctx.lineTo(44, -50);
+    ctx.closePath();
+    ctx.fill();
+    landmarkDot(ctx, 0, -30, 6, '#f5e6b8');
+    ctx.fillStyle = 'rgba(150, 220, 255, 0.75)';
+    const drop = (t * 90) % 46;
+    ctx.fillRect(48, -32 + drop, 9, 10);
+    ctx.fillRect(48, -32, 9, 46 + drop);
+    ctx.fillStyle = 'rgba(120, 200, 240, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(52, 20, 17, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    landmarkDot(ctx, 0, -92, 3 + Math.sin(t * 2) * 1, b.accent);
+  },
+  'data-spire'(ctx, t, b) {
+    ctx.strokeStyle = b.accent;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, -4);
+    ctx.lineTo(0, -118);
+    ctx.stroke();
+    for (let ring = 0; ring < 3; ring += 1) {
+      const wobble = Math.sin(t * 1.4 + ring * 1.2);
+      ctx.strokeStyle = `rgba(140, 235, 255, ${0.55 - ring * 0.12})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(0, -30 - ring * 28, 20 + wobble * 8, 8 + wobble * 3, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    landmarkDot(ctx, 0, -118, 7 + Math.sin(t * 3) * 2, '#e8fdff');
+    const beam = ctx.createLinearGradient(0, -118, 0, -150);
+    beam.addColorStop(0, 'rgba(120, 235, 255, 0.45)');
+    beam.addColorStop(1, 'rgba(120, 235, 255, 0)');
+    ctx.fillStyle = beam;
+    ctx.fillRect(-24, -150, 48, 34);
+    landmarkSlab(ctx, -16, -8, 32, 8, '#1b2330', 2);
+  },
+  'harvest-wheel'(ctx, t, b) {
+    ctx.strokeStyle = '#8a5a2c';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, -60, 52, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 210, 150, 0.8)';
+    ctx.lineWidth = 1.6;
+    ctx.save();
+    ctx.translate(0, -60);
+    ctx.rotate(t * 0.5);
+    for (let spoke = 0; spoke < 8; spoke += 1) {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, -52);
+      ctx.stroke();
+      landmarkDot(ctx, 0, -52, 5, b.accent);
+      ctx.rotate(Math.PI / 4);
+    }
+    ctx.restore();
+    landmarkDot(ctx, 0, -60, 6, '#f5e6b8');
+    landmarkSlab(ctx, -3, -60, 6, 60, '#6b452a', 2);
+    landmarkSlab(ctx, -20, -8, 40, 8, '#6b452a', 3);
+  },
+  'geothermal-core'(ctx, t, b) {
+    ctx.fillStyle = '#2b2320';
+    ctx.beginPath();
+    ctx.moveTo(-46, 0);
+    ctx.lineTo(-14, -84);
+    ctx.lineTo(14, -84);
+    ctx.lineTo(46, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = `rgba(255, 120, 60, ${0.7 + Math.sin(t * 2.6) * 0.25})`;
+    ctx.beginPath();
+    ctx.moveTo(-16, -66);
+    ctx.lineTo(0, -18);
+    ctx.lineTo(16, -66);
+    ctx.closePath();
+    ctx.fill();
+    landmarkSlab(ctx, -6, -84, 12, 24, '#4a3a34', 3);
+    for (let puff = 0; puff < 4; puff += 1) {
+      const life = (t * 0.35 + puff * 0.25) % 1;
+      landmarkDot(ctx, Math.sin(t + puff) * 10, -96 - life * 40, 6 + life * 12, `rgba(120, 116, 110, ${0.32 * (1 - life)})`);
+    }
+    landmarkDot(ctx, 0, -86, 4 + Math.sin(t * 3) * 1.2, '#ffcf7a');
+  },
+  'ice-citadel'(ctx, t, b) {
+    const spires = [[-30, 54], [0, 96], [30, 54]];
+    spires.forEach(([x, h], index) => {
+      ctx.fillStyle = index === 1 ? 'rgba(224, 246, 255, 0.95)' : 'rgba(184, 224, 240, 0.92)';
+      ctx.beginPath();
+      ctx.moveTo(x - 14, 0);
+      ctx.lineTo(x - 5, -h);
+      ctx.lineTo(x + 5, -h);
+      ctx.lineTo(x + 14, 0);
+      ctx.closePath();
+      ctx.fill();
+      landmarkDot(ctx, x, -h - 3, 3, '#ffffff');
+    });
+    ctx.strokeStyle = 'rgba(120, 190, 230, 0.7)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-30, -30);
+    ctx.lineTo(0, -54);
+    ctx.lineTo(30, -30);
+    ctx.stroke();
+    landmarkSlab(ctx, -44, -8, 88, 8, 'rgba(206, 236, 248, 0.9)', 3);
+    landmarkDot(ctx, 0, -110, 2.6 + Math.sin(t * 2) * 1, b.accent);
+  },
+  'island-bridge'(ctx, t, b) {
+    landmarkSlab(ctx, -70, -56, 12, 56, '#5f5044', 3);
+    landmarkSlab(ctx, 58, -56, 12, 56, '#5f5044', 3);
+    ctx.strokeStyle = 'rgba(240, 236, 220, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-70, -48);
+    ctx.quadraticCurveTo(0, 2, 70, -48);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(240, 236, 220, 0.5)';
+    ctx.lineWidth = 1.4;
+    for (let cable = 1; cable < 8; cable += 1) {
+      const x = -70 + cable * 17.5;
+      const y = -48 + Math.sin((cable / 8) * Math.PI) * 26;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x, -48);
+      ctx.stroke();
+    }
+    landmarkSlab(ctx, -78, -50, 156, 8, '#7a6a58', 4);
+    landmarkDot(ctx, -70, -60, 3, '#ffd66e');
+    landmarkDot(ctx, 70, -60, 3 + Math.sin(t * 3) * 1.2, '#ffd66e');
+  },
+  smokestack(ctx, t, b) {
+    landmarkSlab(ctx, -40, -44, 80, 44, '#5a4a3a', 4);
+    ctx.fillStyle = '#8a5a44';
+    ctx.beginPath();
+    ctx.moveTo(-14, -44);
+    ctx.lineTo(-9, -104);
+    ctx.lineTo(9, -104);
+    ctx.lineTo(14, -44);
+    ctx.closePath();
+    ctx.fill();
+    landmarkSlab(ctx, -12, -110, 24, 8, '#3a2e26', 3);
+    for (let puff = 0; puff < 3; puff += 1) {
+      const life = (t * 0.4 + puff * 0.33) % 1;
+      landmarkDot(ctx, Math.sin(t * 1.4 + puff * 2) * 8, -116 - life * 34, 5 + life * 9, `rgba(130, 128, 124, ${0.35 * (1 - life)})`);
+    }
+    ctx.fillStyle = 'rgba(255, 214, 140, 0.8)';
+    for (let window = 0; window < 4; window += 1) ctx.fillRect(-28 + window * 16, -32, 8, 7);
+    landmarkDot(ctx, 0, -112, 3 + Math.sin(t * 2.2) * 1, b.accent);
+  },
+  'savanna-gate'(ctx, t, b) {
+    ctx.strokeStyle = '#b8945a';
+    ctx.lineWidth = 12;
+    ctx.beginPath();
+    ctx.arc(0, -24, 46, Math.PI, 0);
+    ctx.stroke();
+    landmarkSlab(ctx, -52, -24, 14, 24, '#b8945a', 3);
+    landmarkSlab(ctx, 38, -24, 14, 24, '#b8945a', 3);
+    landmarkDot(ctx, 0, -84, 13, `rgba(255, 220, 130, ${0.7 + Math.sin(t * 1.6) * 0.25})`);
+    ctx.strokeStyle = 'rgba(255, 220, 130, 0.4)';
+    ctx.lineWidth = 1.6;
+    ctx.save();
+    ctx.translate(0, -84);
+    ctx.rotate(t * 0.4);
+    for (let ray = 0; ray < 6; ray += 1) {
+      ctx.beginPath();
+      ctx.moveTo(18, 0);
+      ctx.lineTo(30, 0);
+      ctx.stroke();
+      ctx.rotate(Math.PI / 3);
+    }
+    ctx.restore();
+    landmarkSlab(ctx, -56, -6, 112, 6, '#8a6a3a', 3);
+  },
+  'lantern-bridge'(ctx, t, b) {
+    ctx.fillStyle = '#3a4a3a';
+    ctx.beginPath();
+    ctx.moveTo(-64, 0);
+    ctx.quadraticCurveTo(0, -58, 64, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(240, 250, 230, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-64, -2);
+    ctx.quadraticCurveTo(0, -66, 64, -2);
+    ctx.stroke();
+    for (let lantern = 0; lantern < 5; lantern += 1) {
+      const t0 = (lantern + 0.5) / 5;
+      const x = -64 + t0 * 128;
+      const y = -2 - Math.sin(t0 * Math.PI) * 58;
+      const glow = 0.55 + Math.sin(t * 2 + lantern) * 0.25;
+      landmarkDot(ctx, x, y, 6, `rgba(255, 220, 130, ${glow})`);
+      landmarkDot(ctx, x, y - 4, 3, '#fff6d2');
+      ctx.strokeStyle = 'rgba(240, 250, 230, 0.5)';
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x, y - 12);
+      ctx.stroke();
+    }
+  },
+  'torii-temple'(ctx, t, b) {
+    ctx.strokeStyle = '#d05a6a';
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.moveTo(-40, 0);
+    ctx.lineTo(-40, -84);
+    ctx.moveTo(40, 0);
+    ctx.lineTo(40, -84);
+    ctx.stroke();
+    ctx.strokeStyle = '#e87a88';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(-52, -84);
+    ctx.quadraticCurveTo(0, -96, 52, -84);
+    ctx.moveTo(-46, -62);
+    ctx.lineTo(46, -62);
+    ctx.stroke();
+    landmarkSlab(ctx, -26, -46, 52, 46, '#6b4a3a', 3);
+    ctx.fillStyle = '#8a5a44';
+    ctx.beginPath();
+    ctx.moveTo(-36, -46);
+    ctx.lineTo(0, -66);
+    ctx.lineTo(36, -46);
+    ctx.closePath();
+    ctx.fill();
+    for (let petal = 0; petal < 7; petal += 1) {
+      const life = (t * 0.22 + petal * 0.14) % 1;
+      landmarkDot(ctx, Math.sin(t * 0.7 + petal * 2) * 46, -100 + life * 100, 2.4, 'rgba(255, 190, 210, 0.65)');
+    }
+    landmarkDot(ctx, 0, -104, 3 + Math.sin(t * 2) * 1, b.accent);
+  },
+  'solar-array'(ctx, t, b) {
+    ctx.strokeStyle = '#8a7a5a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -66);
+    ctx.stroke();
+    for (const [x, y, scale] of [[-34, -30, 0.7], [0, -66, 1], [34, -30, 0.7]]) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(-0.5);
+      ctx.fillStyle = 'rgba(220, 236, 255, 0.92)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 24 * scale, 10 * scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = b.accent;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 230, 150, 0.5)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 8 * scale, 3 * scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    landmarkDot(ctx, 0, -74, 5 + Math.sin(t * 2) * 1.6, '#ffe9a8');
+    ctx.strokeStyle = 'rgba(255, 230, 150, 0.35)';
+    ctx.lineWidth = 2;
+    for (let ray = 0; ray < 6; ray += 1) {
+      const angle = (ray / 6) * Math.PI + Math.PI;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(angle) * 14, -74 + Math.sin(angle) * 14);
+      ctx.lineTo(Math.cos(angle) * 30, -74 + Math.sin(angle) * 30);
+      ctx.stroke();
+    }
+    landmarkSlab(ctx, -20, -8, 40, 8, '#6a5a44', 3);
+  },
+  'canal-lock'(ctx, t, b) {
+    landmarkSlab(ctx, -52, -10, 104, 10, '#4a5f66', 3);
+    landmarkSlab(ctx, -48, -58, 10, 48, '#6b5a4a', 2);
+    landmarkSlab(ctx, 38, -58, 10, 48, '#6b5a4a', 2);
+    ctx.fillStyle = 'rgba(120, 190, 210, 0.6)';
+    ctx.fillRect(-38, -52, 76, 42);
+    const open = (Math.sin(t * 0.8) + 1) / 2;
+    landmarkSlab(ctx, -38, -52, 32, 42, '#8a7a62', 2);
+    landmarkSlab(ctx, 6, -52 + open * 6, 32, 42 - open * 6, '#8a7a62', 2);
+    for (let flow = 0; flow < 4; flow += 1) {
+      const y = -46 + flow * 10;
+      ctx.fillStyle = 'rgba(230, 250, 255, 0.35)';
+      ctx.fillRect(-38, y, 76, 2);
+    }
+    landmarkDot(ctx, 0, -66, 3 + Math.sin(t * 2) * 1, b.accent);
+  },
+  'crystal-cavern'(ctx, t, b) {
+    ctx.fillStyle = 'rgba(20, 60, 60, 0.85)';
+    ctx.beginPath();
+    ctx.arc(0, -6, 56, Math.PI, 0);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(110, 240, 220, 0.6)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -6, 56, Math.PI, 0);
+    ctx.stroke();
+    const shards = [[-34, 34], [-16, 50], [6, 42], [24, 54], [38, 30]];
+    shards.forEach(([x, h], index) => {
+      const pulse = 0.55 + Math.sin(t * 2 + index) * 0.3;
+      ctx.fillStyle = `rgba(100, 240, 220, ${0.55 * pulse + 0.25})`;
+      ctx.beginPath();
+      ctx.moveTo(x - 7, -6);
+      ctx.lineTo(x, -6 - h);
+      ctx.lineTo(x + 7, -6);
+      ctx.closePath();
+      ctx.fill();
+    });
+    landmarkDot(ctx, 0, -52, 8 + Math.sin(t * 1.5) * 2, 'rgba(170, 255, 240, 0.75)');
+    landmarkSlab(ctx, -56, -8, 112, 6, 'rgba(50, 100, 96, 0.9)', 3);
+  },
+  'cliff-villa'(ctx, t, b) {
+    ctx.fillStyle = '#8a7a64';
+    ctx.beginPath();
+    ctx.moveTo(-58, 0);
+    ctx.lineTo(-38, -46);
+    ctx.lineTo(50, -46);
+    ctx.lineTo(62, 0);
+    ctx.closePath();
+    ctx.fill();
+    landmarkSlab(ctx, -30, -80, 62, 34, '#ece2ce', 4);
+    landmarkSlab(ctx, -36, -88, 74, 8, '#b06a52', 3);
+    ctx.fillStyle = 'rgba(60, 120, 160, 0.8)';
+    ctx.fillRect(-20, -72, 12, 12);
+    ctx.fillRect(0, -72, 12, 12);
+    ctx.fillStyle = 'rgba(255, 244, 220, 0.85)';
+    ctx.fillRect(-14, -40, 12, 22);
+    ctx.fillStyle = 'rgba(40, 120, 160, 0.45)';
+    ctx.fillRect(52, -4, 46, 10);
+    landmarkDot(ctx, 76, -6, 2.4, '#ffffff');
+    landmarkDot(ctx, 0, -96, 3 + Math.sin(t * 2) * 1, b.accent);
+  },
+  'gear-tower'(ctx, t, b) {
+    landmarkSlab(ctx, -16, -106, 32, 106, '#6b5640', 4);
+    for (const [x, y, r, speed] of [[-30, -54, 22, 0.5], [30, -74, 26, -0.4], [0, -110, 16, 0.7]]) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(t * speed);
+      ctx.strokeStyle = 'rgba(224, 190, 130, 0.9)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let tooth = 0; tooth < 8; tooth += 1) {
+        const angle = (tooth / 8) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(angle) * r * 0.7, Math.sin(angle) * r * 0.7);
+        ctx.lineTo(Math.cos(angle) * r, Math.sin(angle) * r);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    for (let puff = 0; puff < 3; puff += 1) {
+      const life = (t * 0.35 + puff * 0.3) % 1;
+      landmarkDot(ctx, Math.sin(t + puff) * 8, -116 - life * 30, 5 + life * 8, `rgba(210, 205, 195, ${0.3 * (1 - life)})`);
+    }
+    landmarkDot(ctx, 0, -112, 3 + Math.sin(t * 2) * 1, b.accent);
+  },
+  'bamboo-pagoda'(ctx, t, b) {
+    const tiers = [[44, 34], [34, 30], [24, 26]];
+    let base = 0;
+    tiers.forEach(([w, h], tier) => {
+      ctx.fillStyle = tier % 2 === 0 ? '#5f8a4a' : '#4a6f3a';
+      ctx.beginPath();
+      ctx.moveTo(-w / 2, base - 22);
+      ctx.lineTo(0, base - 22 - h);
+      ctx.lineTo(w / 2, base - 22);
+      ctx.closePath();
+      ctx.fill();
+      landmarkSlab(ctx, -w / 2, base - 4, w, 6, '#3a5a2e', 2);
+      base -= h + 6;
+    });
+    landmarkDot(ctx, 0, base - 18, 3 + Math.sin(t * 2) * 1, b.accent);
+    for (let stalk = 0; stalk < 4; stalk += 1) {
+      const x = -52 + stalk * 32;
+      ctx.strokeStyle = 'rgba(120, 176, 90, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.quadraticCurveTo(x + Math.sin(t + stalk) * 8, -34, x + Math.sin(t + stalk) * 12, -58);
+      ctx.stroke();
+    }
+  },
+  'prism-spire'(ctx, t, b) {
+    ctx.save();
+    ctx.rotate(Math.sin(t * 0.3) * 0.18);
+    const faces = [[-26, 0, '#7fd8f0'], [0, -14, '#b8f0ff'], [26, 0, '#5fa8d0']];
+    for (const [x, y, color] of faces) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x - 14, y + 4);
+      ctx.lineTo(x, -104 + y);
+      ctx.lineTo(x + 14, y + 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(150, 230, 255, 0.35)';
+    ctx.lineWidth = 2;
+    for (let beam = 0; beam < 4; beam += 1) {
+      const angle = t * 0.4 + (beam / 4) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -70);
+      ctx.lineTo(Math.cos(angle) * 70, -70 + Math.sin(angle) * 46);
+      ctx.stroke();
+    }
+    landmarkSlab(ctx, -30, -8, 60, 8, 'rgba(120, 170, 200, 0.85)', 3);
+  },
+  'canyon-arch'(ctx, t, b) {
+    ctx.lineWidth = 14;
+    ctx.strokeStyle = '#a5524a';
+    ctx.beginPath();
+    ctx.moveTo(-58, 0);
+    ctx.bezierCurveTo(-58, -100, 58, -100, 58, 0);
+    ctx.stroke();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(230, 170, 140, 0.7)';
+    ctx.beginPath();
+    ctx.moveTo(-58, -8);
+    ctx.bezierCurveTo(-58, -108, 58, -108, 58, -8);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+    ctx.beginPath();
+    ctx.moveTo(-58, 0);
+    ctx.bezierCurveTo(-58, -100, 58, -100, 58, 0);
+    ctx.lineTo(58, -8);
+    ctx.bezierCurveTo(58, -108, -58, -108, -58, -8);
+    ctx.closePath();
+    ctx.fill();
+    landmarkDot(ctx, 0, -82, 4 + Math.sin(t * 1.6) * 1.2, b.accent);
+  },
+  'sky-dock'(ctx, t, b) {
+    landmarkSlab(ctx, -56, -10, 112, 10, '#5f5a52', 3);
+    landmarkSlab(ctx, -34, -74, 68, 64, '#3a3f48', 4);
+    landmarkSlab(ctx, -42, -82, 84, 10, '#8a9aa8', 3);
+    const lift = Math.sin(t * 0.4) * 10;
+    ctx.strokeStyle = 'rgba(240, 248, 255, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -82);
+    ctx.lineTo(0, -128 + lift);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(240, 248, 255, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(0, -118 + lift, 68, 14, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = b.accent;
+    ctx.beginPath();
+    ctx.ellipse(0, -122 + lift, 30, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    for (let moor = 0; moor < 3; moor += 1) {
+      landmarkDot(ctx, -64 + moor * 64, -6 - (moor === 1 ? 6 : 0), 5, 'rgba(255, 200, 120, 0.85)');
+    }
+  },
+  ziggurat(ctx, t, b) {
+    const steps = [92, 72, 52, 32];
+    for (let step = 0; step < steps.length; step += 1) {
+      const w = steps[step];
+      const h = 20;
+      landmarkSlab(ctx, -w / 2, -h * (step + 1), w, h, step % 2 === 0 ? '#a68a5a' : '#8a6a44', 2);
+    }
+    landmarkSlab(ctx, -10, -98, 20, 26, '#6a5030', 3);
+    ctx.fillStyle = b.accent;
+    ctx.beginPath();
+    ctx.moveTo(-18, -22);
+    ctx.lineTo(0, -38);
+    ctx.lineTo(18, -22);
+    ctx.lineTo(0, -18);
+    ctx.closePath();
+    ctx.fill();
+    landmarkDot(ctx, 0, -96, 4 + Math.sin(t * 3) * 1.4, '#ffcf7a');
+    ctx.strokeStyle = 'rgba(90, 70, 40, 0.85)';
+    ctx.lineWidth = 1.5;
+    for (let stair = 0; stair < 5; stair += 1) {
+      ctx.beginPath();
+      ctx.moveTo(-12, -16 - stair * 16);
+      ctx.lineTo(12, -16 - stair * 16);
+      ctx.stroke();
+    }
+  },
+  launchpad(ctx, t, b) {
+    landmarkSlab(ctx, -52, -8, 104, 8, '#4a4f5a', 3);
+    landmarkSlab(ctx, -34, -16, 68, 8, '#6a6f7a', 3);
+    ctx.fillStyle = 'rgba(140, 200, 255, 0.25)';
+    ctx.beginPath();
+    ctx.ellipse(0, -18, 32, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e8eef8';
+    ctx.beginPath();
+    ctx.moveTo(-10, -22);
+    ctx.lineTo(-6, -100);
+    ctx.lineTo(0, -120);
+    ctx.lineTo(0, -22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#b8c8dc';
+    ctx.beginPath();
+    ctx.moveTo(0, -22);
+    ctx.lineTo(0, -120);
+    ctx.lineTo(6, -100);
+    ctx.lineTo(10, -22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = b.accent;
+    ctx.beginPath();
+    ctx.moveTo(-6, -46);
+    ctx.lineTo(0, -58);
+    ctx.lineTo(6, -46);
+    ctx.closePath();
+    ctx.fill();
+    ctx.save();
+    ctx.translate(-22, -40);
+    ctx.fillStyle = '#6a6f7a';
+    ctx.fillRect(0, 0, 6, 40);
+    ctx.restore();
+    if (t % 6 < 0.6) {
+      ctx.fillStyle = `rgba(255, 220, 140, ${0.75 - (t % 6) * 0.4})`;
+      ctx.beginPath();
+      ctx.moveTo(-8, -22);
+      ctx.lineTo(0, 12);
+      ctx.lineTo(8, -22);
+      ctx.closePath();
+      ctx.fill();
+    }
+    landmarkDot(ctx, 0, -126, 3 + Math.sin(t * 4) * 1.5, '#ffd66e');
+  },
+  'halo-dome'(ctx, t, b) {
+    const glow = ctx.createRadialGradient(0, -46, 6, 0, -46, 92);
+    glow.addColorStop(0, 'rgba(255, 226, 140, 0.5)');
+    glow.addColorStop(1, 'rgba(255, 226, 140, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(-92, -138, 184, 184);
+    ctx.fillStyle = '#f0c65a';
+    ctx.beginPath();
+    ctx.arc(0, -46, 48, Math.PI, 0);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 244, 200, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -46, 48, Math.PI, 0);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(0, -58);
+    ctx.rotate(t * 0.3);
+    ctx.strokeStyle = 'rgba(255, 236, 170, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 62, 16, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    landmarkSlab(ctx, -48, -10, 96, 10, '#c9a44a', 3);
+    landmarkSlab(ctx, -16, -64, 32, 18, '#8a6a2a', 3);
+    landmarkDot(ctx, 0, -48, 9, '#fff6d2');
+    landmarkDot(ctx, 0, -96, 4 + Math.sin(t * 2) * 1.2, b.accent);
+  },
+};
 

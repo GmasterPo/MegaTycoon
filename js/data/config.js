@@ -12,6 +12,12 @@
 import { createConfig } from '../../game-dev/tycoon-toolkit/src/config.js';
 import { CITY_CURRENCIES } from './world.js';
 
+export {
+  CITY_GENERATION_DEFAULTS,
+  cityGenerationFromRows,
+  normalizeCityGenerationConfig,
+} from './cityGen.js';
+
 /**
  * The built-in balance. `GAME` below exposes two values through getters, so
  * the remote `game_config.economy` row can tune them without a rebuild.
