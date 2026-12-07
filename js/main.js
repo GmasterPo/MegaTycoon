@@ -851,6 +851,24 @@ function collectFrontier(node) {
   refresh(true);
 }
 
+/** Pick one scavenger trinket; the last one in the city completes the set. */
+function collectScavengerPick(item) {
+  const result = MapMech.collectScavenger(game.state, game.state.world.activeCityId, item);
+  if (!result.ok) {
+    toast(result.reason === 'already-collected' ? 'Already picked up' : 'Collect this after opening the district', 'warn');
+    refresh(true);
+    return;
+  }
+  sound('gold');
+  if (result.completed) {
+    toast(`Scavenger set complete — +${formatNumber(result.gems)} Gems & +${Math.round(result.bonusPct * 100)}% permanent prestige bonus`, 'gold');
+  } else {
+    toast(`${result.item.icon} Scavenger find — +${formatNumber(result.gems)} Gems (${result.found}/${result.required})`, 'gold');
+  }
+  safeSave();
+  refresh(true);
+}
+
 /** A connector marker opens its own build panel. */
 function openTransitPanel(linkId) {
   const link = game.cityMap?.transitLink(linkId);
@@ -874,6 +892,10 @@ function handlePick(pick) {
   }
   if (pick.type === 'discovery') {
     collectFrontier(pick.node);
+    return;
+  }
+  if (pick.type === 'scavenger') {
+    collectScavengerPick(pick.item);
     return;
   }
   if (pick.type === 'transit') {

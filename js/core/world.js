@@ -8,12 +8,13 @@
  * bunkers, Gems) lives only on `state.world` / `state.bunkers`.
  */
 
-import { CITIES, CITY_BY_ID, FIRST_CITY_ID, PRESTIGE, activeCity, cityById, prestigeMultiplier, prestigeRequirement } from '../data/world.js';
+import { CITIES, CITY_BY_ID, FIRST_CITY_ID, PRESTIGE, activeCity, cityById, prestigeRequirement } from '../data/world.js';
 import {
   applyActiveCityCurrency,
   citiesAtPrestige,
   cityUnlocked,
   nextCity,
+  prestigeIncomeFactor,
   prestigeInfo,
   syncCityUnlocks,
 } from './meta.js';
@@ -365,7 +366,9 @@ export function prestigeReset(state, now = Date.now()) {
     ok: true,
     from: oldLevel,
     level: newLevel,
-    multiplier: prestigeMultiplier(newLevel),
+    // The toast and history record the effective multiplier, including every
+    // completed scavenger set's permanent prestige bonus.
+    multiplier: prestigeIncomeFactor(state),
     newlyUnlocked,
     info: prestigeInfo(state),
   };

@@ -689,6 +689,7 @@ export function modalPrestige(state) {
       <div><small>City 1 districts met</small><strong>${info.districtsMet}/${info.districtsRequired}</strong></div>
       <div><small>Prestige points</small><strong>${info.maxed ? 'MAXED' : pct(info.pendingPoints / 100)}</strong></div>
     </div>
+    <p class="notice small">Scavenger sets completed <strong>${info.scavengerSets}/25</strong> — permanent prestige bonus <strong>+${Math.round(info.scavengerBonus * 100)}%</strong>.</p>
     <h4 class="prestige-districts-head">District run targets · City 1</h4>
     <p class="muted small">All seven districts of City 1 must reach their required target this run. Each target is base × your global income multiplier (1 + Prestige × per-level), so the requirement always grows with your income and never runs away from it. Districts 2–7 are re-locked by the reset, so they must be reopened and funded again before Prestige enables.</p>
     <div class="prestige-districts">
@@ -713,7 +714,7 @@ export function modalPrestige(state) {
     </div>
     <div class="prestige-columns">
       <div><h4>Reset to City 1, District 1</h4><ul><li>All current-run district earnings</li><li>Districts 2–7 re-locked</li><li>City currencies and wallets</li><li>Businesses, stations and upgrades</li><li>Ownership and leases</li><li>Worker assignments</li><li>VP, boosts and rebuilds</li><li>Delinquency, strikes and local history</li></ul></div>
-      <div><h4>Permanent</h4><ul><li>Prestige level and global income multiplier</li><li>Gems</li><li>VIP status and Founder's Monolith perks</li><li>Workers, their levels, upgrades and draw order</li><li>Crisis Bunker unlocks and completions</li><li>Bunker shop upgrades and currencies</li><li>Recurring Gem entitlement</li><li>Settings and save metadata</li></ul></div>
+      <div><h4>Permanent</h4><ul><li>Prestige level and global income multiplier</li><li>Completed scavenger sets and their prestige bonus</li><li>Gems</li><li>VIP status and Founder's Monolith perks</li><li>Workers, their levels, upgrades and draw order</li><li>Crisis Bunker unlocks and completions</li><li>Bunker shop upgrades and currencies</li><li>Recurring Gem entitlement</li><li>Settings and save metadata</li></ul></div>
     </div>
     ${info.unlockCities.length ? `<p class="prestige-unlock">Unlocks next: <strong>${info.unlockCities.map((city) => esc(city.name)).join(', ')}</strong></p>` : ''}
     ${info.eligible ? '' : `<p class="notice">Still short in ${shortShown.join(', ')}${short.length > shortShown.length ? ` and ${short.length - shortShown.length} more district${short.length - shortShown.length === 1 ? '' : 's'}` : ''}.</p>`}

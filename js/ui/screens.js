@@ -304,11 +304,13 @@ function districtPanel(state, districtId) {
   const cityId = state.world?.activeCityId;
   const trait = MapMech.districtTerrainForCityId(cityId, districtId);
   const connected = MapMech.districtConnected(state, cityId, districtId);
+  const scavenger = MapMech.scavengerProgress(state, cityId);
 
   const header = `<div class="panel-head">
     <div class="panel-title"><span class="panel-icon" style="--c:${district.theme.accent}">${unlocked ? '🏙️' : '🔒'}</span>
       <div><strong>${esc(district.name)}</strong><small>${esc(district.tagline)} · ${esc(CURRENCIES[district.currency].name)}</small>
         ${unlocked ? `<span class="terrain-badge" title="${esc(trait.blurb)}">${esc(MapMech.terrainBadge(trait))}${connected ? ' 🔗 linked' : ''}</span>` : ''}
+        <span class="terrain-badge" title="Scavenger collectibles found in ${esc(CITY_BY_ID[cityId]?.name ?? 'this city')}">🔍 ${scavenger.found}/${scavenger.required}${scavenger.completed ? ' ✓' : ''}</span>
       </div>
     </div>
     <button type="button" class="icon-btn" data-action="closePanel" aria-label="Close">✕</button>
@@ -1005,7 +1007,12 @@ export function workersScreen(state, options = {}) {
 /* ------------------------------------------------------- city management */
 
 export function cityManagementScreen(state) {
+  const scavenger = MapMech.scavengerProgress(state);
+  const scavengerNote = `<div class="panel-note">🔍 Scavenger set <strong>${scavenger.found}/${scavenger.required}</strong> — ${scavenger.completed
+    ? `complete, granting <strong>+${Math.round(scavenger.bonusPct * 100)}% permanent prestige bonus</strong>.`
+    : `finish it for a permanent +${Math.round(scavenger.bonusPct * 100)}% prestige bonus.`}</div>`;
   return `<div class="crisis-overview">${eventHistoryCard(state, { limit: 8 })}</div>
+  ${scavengerNote}
   <div class="district-cards">
     ${DISTRICTS.map((district) => {
       const info = districtUnlockInfo(state, district.id);

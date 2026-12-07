@@ -101,6 +101,7 @@ export const MAP_MECHANICS_DEFAULTS = Object.freeze({
     kindMultipliers: { storm: 1, bottleneck: 1.2, power: 1.5 },
   },
   discoveries: { nodesPerZone: 2, gems: 8, cash: 4_000, cashGrowth: 0.45 },
+  scavenger: { perCityCount: 5, gems: 4, prestigeBonus: 0.02 },
 });
 
 export const MAP_TERRAIN_IDS = Object.freeze(Object.keys(DEFAULT_TRAITS));
@@ -196,8 +197,9 @@ function normalizeStage(value, fallback, index) {
 export function normalizeMapMechanicsConfig(value) {
   const source = objectValue(value) ?? {};
   const transitSource = objectValue(source.transit) ?? {};
-  const eventsSource = objectValue(source.events) ?? {};
-  const discoverySource = objectValue(source.discoveries) ?? objectValue(source.frontier) ?? {};
+  const eventsSource = objectValue(source.events) ?? objectValue(source.mapEvents) ?? objectValue(source.map_events) ?? {};
+  const discoverySource = objectValue(source.discoveries) ?? objectValue(source.frontierDiscoveries) ?? objectValue(source.frontier_discoveries) ?? objectValue(source.frontier) ?? {};
+  const scavengerSource = objectValue(source.scavenger) ?? objectValue(source.scavengerCollectibles) ?? objectValue(source.scavenger_collectibles) ?? {};
   const landmarkSource = objectValue(source.landmark) ?? {};
 
   const traitsSource = objectValue(source.traits) ?? objectValue(source.biomeTraits) ?? objectValue(source.biome_traits) ?? {};
@@ -261,7 +263,10 @@ export function normalizeMapMechanicsConfig(value) {
       maxActive: Math.floor(clampNumber(eventsSource.maxActive ?? eventsSource.max_active, 1, 6, MAP_MECHANICS_DEFAULTS.events.maxActive)),
       gemReward: clampNumber(eventsSource.gemReward ?? eventsSource.gem_reward, 0, 1e6, MAP_MECHANICS_DEFAULTS.events.gemReward),
       overdriveMultiplier: clampNumber(
-        eventsSource.overdriveMultiplier ?? eventsSource.overdrive_multiplier,
+        eventsSource.overdriveMultiplier
+          ?? eventsSource.overdrive_multiplier
+          ?? source.overdriveMultiplier
+          ?? source.overdrive_multiplier,
         1,
         10,
         MAP_MECHANICS_DEFAULTS.events.overdriveMultiplier,
@@ -290,6 +295,26 @@ export function normalizeMapMechanicsConfig(value) {
         MAP_MECHANICS_DEFAULTS.discoveries.cashGrowth,
       ),
     },
+    scavenger: {
+      perCityCount: Math.floor(clampNumber(
+        scavengerSource.perCityCount ?? scavengerSource.per_city_count ?? scavengerSource.count,
+        1,
+        7,
+        MAP_MECHANICS_DEFAULTS.scavenger.perCityCount,
+      )),
+      gems: clampNumber(
+        scavengerSource.gems ?? scavengerSource.gemReward ?? scavengerSource.gem_reward,
+        0,
+        1e6,
+        MAP_MECHANICS_DEFAULTS.scavenger.gems,
+      ),
+      prestigeBonus: clampNumber(
+        scavengerSource.prestigeBonus ?? scavengerSource.prestige_bonus,
+        0,
+        0.5,
+        MAP_MECHANICS_DEFAULTS.scavenger.prestigeBonus,
+      ),
+    },
   };
 }
 
@@ -315,6 +340,16 @@ export function mapMechanicsFromRows(rows) {
     const key = String(row.key).trim();
     if (key === 'map_mechanics_config' || key === 'map_mechanics') {
       Object.assign(merged, objectValue(row.value) ?? {});
+      continue;
+    }
+    // The dashboard may also publish these as their own top-level rows, e.g.
+    // `scavenger_collectibles.per_city_count`.
+    const alias = key.match(/^(frontier_discoveries|map_events|overdrive_multiplier|scavenger_collectibles)(?:[.:]([\w.]+))?$/i);
+    if (alias) {
+      const section = alias[1].toLowerCase();
+      const value = objectValue(row.value) ?? row.value;
+      if (alias[2]) assignPath(merged, [section, ...alias[2].split('.').filter(Boolean)], value);
+      else merged[section] = value;
       continue;
     }
     const match = key.match(/^map_mechanics(?:_config)?[.:]([\w.]+)$/i);
@@ -353,6 +388,8 @@ function normalizeCityRecord(raw) {
     transit: {},
     landmark: { stage: 0, upgradedAt: null },
     discoveries: {},
+    scavengers: {},
+    scavengerSetAt: null,
     events: {},
     spawnCount: 0,
     nextEventAt: 0,
@@ -380,6 +417,14 @@ function normalizeCityRecord(raw) {
     if (!value) continue;
     record.discoveries[id.slice(0, 64)] = { collectedAt: Math.max(0, Number(value.collectedAt) || 0) };
   }
+  const scavengers = objectValue(source.scavengers) ?? {};
+  for (const [id, entry] of Object.entries(scavengers)) {
+    const value = objectValue(entry);
+    if (!value) continue;
+    record.scavengers[id.slice(0, 64)] = { collectedAt: Math.max(0, Number(value.collectedAt) || 0) };
+  }
+  const setAt = Math.max(0, Number(source.scavengerSetAt) || 0);
+  if (setAt > 0) record.scavengerSetAt = setAt;
   const events = objectValue(source.events) ?? {};
   for (const [id, entry] of Object.entries(events)) {
     const value = objectValue(entry);
@@ -744,6 +789,113 @@ export function collectDiscovery(state, cityId, node, now = Date.now()) {
   if (gems > 0) addMoney(state, 'gems', gems);
   if (cash > 0) addMoney(state, 'cash', cash);
   return { ok: true, gems, cash, node };
+}
+
+/* ------------------------------------------------------------- scavengers */
+
+const SCAVENGER_ICONS = ['🔧', '🔑', '🪙', '📼', '🧭', '🗝️', '⚙️'];
+const SCAVENGER_CACHE = new WeakMap();
+
+/** One subtle spot per district, kept clear of the business plots. */
+function scavengerSpots(layout) {
+  const cached = SCAVENGER_CACHE.get(layout);
+  if (cached) return cached;
+  const rand = seededRandom(hashSeed('scavenger', layout.cityNumber, layout.seed));
+  const spots = [];
+  for (const district of layout.districtList ?? []) {
+    let spot = null;
+    for (let attempt = 0; attempt < 60 && !spot; attempt += 1) {
+      const x = district.rect.x + 26 + rand() * Math.max(1, district.rect.w - 52);
+      const y = district.rect.y + 72 + rand() * Math.max(1, district.rect.h - 96);
+      if ((district.slots ?? []).some((slot) => (
+        x > slot.x - 12 && x < slot.x + slot.w + 12 && y > slot.y - 12 && y < slot.y + slot.h + 12
+      ))) continue;
+      const landmark = layout.landmark;
+      if (landmark && Math.hypot(x - landmark.x, y - landmark.y) < landmark.r + 40) continue;
+      spot = { x, y };
+    }
+    spots.push({
+      districtId: district.id,
+      x: spot?.x ?? district.rect.x + district.rect.w / 2,
+      y: spot?.y ?? district.rect.y + district.rect.h - 20,
+    });
+  }
+  SCAVENGER_CACHE.set(layout, spots);
+  return spots;
+}
+
+/** `scavenger_collectibles.per_city_count`, clamped to the seven districts. */
+export function scavengerSetSize() {
+  return Math.max(1, Math.min(7, Math.floor(LIVE.scavenger.perCityCount)));
+}
+
+/** The uncollected/collected set for one city, with its revealed flag. */
+export function scavengerCollectibles(layout, state) {
+  if (!layout) return [];
+  const cityId = activeCityId(state);
+  const record = cityRecord(state, cityId);
+  return scavengerSpots(layout).slice(0, scavengerSetSize()).map((spot, index) => {
+    const id = `${layout.cityNumber}:scav:${index + 1}`;
+    return {
+      ...spot,
+      id,
+      cityNumber: layout.cityNumber,
+      icon: SCAVENGER_ICONS[index % SCAVENGER_ICONS.length],
+      collected: Boolean(record?.scavengers?.[id]),
+      unlocked: Boolean(state?.districts?.[spot.districtId]?.unlocked),
+    };
+  });
+}
+
+export function scavengerProgress(state, cityId = activeCityId(state)) {
+  const record = cityRecord(state, cityId);
+  const required = scavengerSetSize();
+  const found = Math.min(required, Object.keys(record?.scavengers ?? {}).length);
+  return { found, required, completed: Boolean(record?.scavengerSetAt), bonusPct: LIVE.scavenger.prestigeBonus };
+}
+
+/** How many cities have completed their scavenger set. */
+export function scavengerSetCount(state) {
+  const cities = state?.mapMechanics?.cities ?? {};
+  let completed = 0;
+  for (const record of Object.values(cities)) {
+    if (record && Number(record.scavengerSetAt) > 0) completed += 1;
+  }
+  return completed;
+}
+
+/** Permanent prestige bonus from every completed city set. */
+export function scavengerPrestigeBonus(state) {
+  return scavengerSetCount(state) * LIVE.scavenger.prestigeBonus;
+}
+
+/** Pick one collectible: Gems now, plus the set bonus on the final piece. */
+export function collectScavenger(state, cityId, item, now = Date.now()) {
+  if (!item?.id) return { ok: false, reason: 'unknown-item' };
+  if (!state?.districts?.[item.districtId]?.unlocked) return { ok: false, reason: 'district-locked' };
+  const record = cityRecord(state, cityId, true);
+  record.scavengers = record.scavengers ?? {};
+  if (record.scavengers[item.id]) return { ok: false, reason: 'already-collected' };
+  record.scavengers[item.id] = { collectedAt: now };
+  const gems = Math.max(0, Math.round(LIVE.scavenger.gems));
+  if (gems > 0) addMoney(state, 'gems', gems);
+  const progress = scavengerProgress(state, cityId);
+  let completed = false;
+  let bonusPct = 0;
+  if (!record.scavengerSetAt && progress.found >= progress.required) {
+    record.scavengerSetAt = now;
+    completed = true;
+    bonusPct = LIVE.scavenger.prestigeBonus;
+  }
+  return {
+    ok: true,
+    gems,
+    found: progress.found,
+    required: progress.required,
+    completed,
+    bonusPct,
+    item,
+  };
 }
 
 /* ----------------------------------------------------------------- events */

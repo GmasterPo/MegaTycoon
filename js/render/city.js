@@ -902,6 +902,11 @@ export class CityMap {
       if (MapMechanics.discoveryCollected(this.state, this.cityId(), node.id)) continue;
       if (Math.hypot(x - node.x, y - node.y) <= 28) return { type: 'discovery', node };
     }
+    // Subtle scavenger collectibles sit inside their district, above the plots.
+    for (const item of MapMech.scavengerCollectibles(this.layout, this.state)) {
+      if (!item.unlocked || item.collected) continue;
+      if (Math.hypot(x - item.x, y - item.y) <= 24) return { type: 'scavenger', item };
+    }
     // A connector marker opens its build panel; built links stay tappable too.
     for (const link of this.layout?.transitLinks ?? []) {
       const quote = MapMechanics.transitQuote(this.state, this.cityId(), link);
@@ -992,6 +997,7 @@ export class CityMap {
     this.drawPeople(ctx, dtMs);
     this.drawZoneFog(ctx, layout);
     this.drawDiscoveries(ctx, layout);
+    this.drawScavengers(ctx, layout);
     this.drawMapEvents(ctx, layout);
     this.drawMonument(ctx);
     this.drawSecret(ctx);
@@ -1516,6 +1522,38 @@ export class CityMap {
       ctx.fillStyle = 'rgba(255,255,255,0.8)';
       ctx.font = '600 9px system-ui, sans-serif';
       ctx.fillText(node.kind === 'expedition' ? 'EXPEDITION' : 'TREASURE', 0, 30);
+      ctx.textAlign = 'start';
+      ctx.restore();
+    }
+  }
+
+  /** One subtle scavenger trinket per district, only while uncollected. */
+  drawScavengers(ctx, layout) {
+    if (!this.state) return;
+    for (const item of MapMech.scavengerCollectibles(layout, this.state)) {
+      if (!item.unlocked || item.collected) continue;
+      const pulse = 0.5 + Math.sin(this.time * 1.8 + item.x * 0.02) * 0.5;
+      ctx.save();
+      ctx.translate(item.x, item.y);
+      ctx.globalAlpha = 0.58 + pulse * 0.22;
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 26);
+      glow.addColorStop(0, 'rgba(255, 236, 180, 0.32)');
+      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(10, 14, 20, 0.88)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 226, 150, 0.7)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffefc9';
+      ctx.fillText(item.icon, 0, 4);
       ctx.textAlign = 'start';
       ctx.restore();
     }

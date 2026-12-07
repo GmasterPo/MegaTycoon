@@ -4194,6 +4194,63 @@ check('map mechanics: spatial progress is account-wide and excluded from city sn
   assert(!broken.mapMechanics.cities.notacity, 'unknown cities are dropped');
 });
 
+check('map mechanics: scavenger sets pay Gems and a permanent prestige bonus', () => {
+  MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
+  const state = createInitialState(T0);
+  for (const district of DISTRICTS) state.districts[district.id].unlocked = true;
+  const layout = cityLayout(1, 0, CITY_MAP_OPTS);
+  const cityId = state.world.activeCityId;
+  const items = MapMech.scavengerCollectibles(layout, state);
+  assert(items.length === MapMech.mapMechanics().scavenger.perCityCount, `five collectibles: ${items.length}`);
+  assert(new Set(items.map((item) => item.id)).size === items.length, 'collectible ids are unique');
+  for (const item of items) {
+    const area = layout.districts[item.districtId].rect;
+    assert(item.x >= area.x && item.x <= area.x + area.w && item.y >= area.y && item.y <= area.y + area.h, `${item.id} sits inside its district`);
+    assert(item.unlocked && !item.collected, `${item.id} starts uncollected and revealed`);
+    const slotHit = (layout.districts[item.districtId].slots ?? []).some((slot) => item.x > slot.x && item.x < slot.x + slot.w && item.y > slot.y && item.y < slot.y + slot.h);
+    assert(!slotHit, `${item.id} does not sit on a business plot`);
+  }
+  const gemsBefore = balanceOf(state, 'gems');
+  const first = MapMech.collectScavenger(state, cityId, items[0], T0);
+  assert(first.ok && first.gems > 0 && balanceOf(state, 'gems') === gemsBefore + first.gems, 'a pickup pays Gems');
+  assert(!MapMech.collectScavenger(state, cityId, items[0], T0).ok, 'a pickup pays once');
+  let last = null;
+  for (const item of items.slice(1)) last = MapMech.collectScavenger(state, cityId, item, T0);
+  assert(last.ok && last.completed && last.bonusPct > 0, 'the final pickup completes the set');
+  const progress = MapMech.scavengerProgress(state, cityId);
+  assert(progress.completed && progress.found === progress.required, 'the set reads as complete');
+  assert(Math.abs(MapMech.scavengerPrestigeBonus(state) - MapMech.mapMechanics().scavenger.prestigeBonus) < 1e-9, 'one completed city grants its bonus');
+  const info = prestigeInfo(state);
+  assert(info.scavengerSets === 1 && Math.abs(info.scavengerBonus - 0.02) < 1e-9, 'prestige info counts the completed set');
+  assert(Math.abs(info.multiplier - 1.02) < 1e-9, 'the permanent bonus lifts the current multiplier');
+  const panel = UI.cityPanel(state, { type: 'district', id: 'area1' });
+  assert(panel.includes('Scavenger') || panel.includes('🔍'), 'the district header shows scavenger progress');
+  assert(UI.cityManagementScreen(state).includes('Scavenger set'), 'city management shows the set progress');
+  const saved = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(MapMech.scavengerProgress(saved, cityId).completed, 'a completed set survives a save');
+  assert(Math.abs(MapMech.scavengerPrestigeBonus(saved) - 0.02) < 1e-9, 'the bonus survives a save');
+  MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
+});
+
+check('map mechanics: scavenger and event aliases parse from game_config rows', () => {
+  const rows = [
+    { key: 'map_events', value: { gem_reward: 7 } },
+    { key: 'frontier_discoveries', value: { gems: 11 } },
+    { key: 'scavenger_collectibles', value: { per_city_count: 3, prestige_bonus: 0.05 } },
+    { key: 'overdrive_multiplier', value: 4 },
+  ];
+  const applied = MapMech.applyMapMechanicsConfig(MapMech.mapMechanicsFromRows(rows));
+  assert(applied.events.gemReward === 7, 'map_events.gem_reward parses');
+  assert(applied.events.overdriveMultiplier === 4, 'a top-level overdrive_multiplier parses');
+  assert(MapMech.mapMechanicsFromRows([{ key: 'scavenger_collectibles.per_city_count', value: 4 }]).scavenger_collectibles.per_city_count === 4, 'a dotted scavenger row parses');
+  assert(applied.discoveries.gems === 11, 'frontier_discoveries.gems parses');
+  assert(applied.scavenger.perCityCount === 3, 'scavenger_collectibles.per_city_count parses');
+  assert(applied.scavenger.prestigeBonus === 0.05, 'scavenger_collectibles.prestige_bonus parses');
+  assert(MapMech.scavengerSetSize() === 3, 'the collectible set follows the live count');
+  MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
+  assert(MapMech.scavengerSetSize() === 5, 'defaults restore five collectibles');
+});
+
 /* ------------------------------------------------------------------ done */
 
 console.log(`\n${passed} checks passed${failures.length ? `, ${failures.length} failed` : ''}.`);

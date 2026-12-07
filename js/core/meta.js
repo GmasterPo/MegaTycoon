@@ -1,8 +1,8 @@
 /**
  * Account-level meta-progression: world map unlocks, prestige values and the two
- * permanent Crisis Bunker records. This module is deliberately free of gameplay
- * imports so the active city economy can depend on prestige multipliers without
- * creating a cycle.
+ * permanent Crisis Bunker records. The active city economy depends on prestige
+ * multipliers, so this module only reads the account-wide map mechanics (the
+ * completed scavenger sets) and never imports a gameplay system back.
  */
 
 import { DISTRICTS, DISTRICT_BY_ID } from '../data/config.js';
@@ -21,6 +21,7 @@ import {
 import { BUNKERS, BUNKER_COOLDOWN_MS, createBunkerMeta, createBunkerState } from '../data/bunkers.js';
 import { MAX_MANAGER_TIER } from '../data/managers.js';
 import { TRADE } from '../data/trade.js';
+import { scavengerPrestigeBonus, scavengerSetCount } from '../map/mechanics.js';
 
 export { activeCity, cityById, createWorldMeta, prestigeMultiplier, prestigeRequirement };
 
@@ -158,6 +159,12 @@ export function prestigeInfo(state) {
   // requirement until that is met, then the 100% point, so the displayed
   // fraction can never exceed its denominator.
   const progressTarget = Math.max(1, requirement, earned);
+  // Completed scavenger sets are permanent, so they lift every multiplier the
+  // prestige panel shows — at any level, including a maxed one.
+  const scavengerBonus = scavengerPrestigeBonus(state);
+  const scavengerSets = scavengerSetCount(state);
+  const multiplier = prestigeMultiplier(level) * (1 + scavengerBonus);
+  const nextMultiplier = prestigeMultiplier(maxed ? level : nextLevel) * (1 + scavengerBonus);
   return {
     level,
     nextLevel,
@@ -168,8 +175,10 @@ export function prestigeInfo(state) {
     progress: maxed ? 1 : Math.min(1, earned / progressTarget),
     remaining: Math.max(0, requirement - earned),
     eligible: !maxed && districtsMet === districts.length,
-    multiplier: prestigeMultiplier(level),
-    nextMultiplier: maxed ? prestigeMultiplier(level) : prestigeMultiplier(nextLevel),
+    multiplier,
+    nextMultiplier,
+    scavengerBonus,
+    scavengerSets,
     unlockCities: citiesAtPrestige(nextLevel).filter((city) => !state.world?.cities?.[city.id]?.unlocked),
     nextLockedCity: CITIES.find((city) => !state.world?.cities?.[city.id]?.unlocked) ?? null,
     unlockedCount: unlockedCities(state).length,
@@ -188,7 +197,7 @@ export function prestigeInfo(state) {
 
 /** Prestige income multiplier used by every production pipeline exactly once. */
 export function prestigeIncomeFactor(state) {
-  return prestigeMultiplier(state?.world?.prestigeLevel ?? 0);
+  return prestigeMultiplier(state?.world?.prestigeLevel ?? 0) * (1 + scavengerPrestigeBonus(state));
 }
 
 /** Keep only known `cityId:districtId` pairs with a positive run total. */
