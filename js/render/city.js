@@ -925,7 +925,7 @@ export class CityMap {
       if (Math.hypot(x - node.x, y - node.y) <= 28) return { type: 'discovery', node };
     }
     // Subtle scavenger collectibles sit inside their district, above the plots.
-    for (const item of MapMech.scavengerCollectibles(this.layout, this.state)) {
+    for (const item of MapMechanics.scavengerCollectibles(this.layout, this.state)) {
       if (!item.unlocked || item.collected) continue;
       if (Math.hypot(x - item.x, y - item.y) <= 24) return { type: 'scavenger', item };
     }
@@ -1552,7 +1552,7 @@ export class CityMap {
   /** One subtle scavenger trinket per district, only while uncollected. */
   drawScavengers(ctx, layout) {
     if (!this.state) return;
-    for (const item of MapMech.scavengerCollectibles(layout, this.state)) {
+    for (const item of MapMechanics.scavengerCollectibles(layout, this.state)) {
       if (!item.unlocked || item.collected) continue;
       const pulse = 0.5 + Math.sin(this.time * 1.8 + item.x * 0.02) * 0.5;
       ctx.save();

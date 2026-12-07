@@ -4232,6 +4232,13 @@ check('map mechanics: scavenger sets pay Gems and a permanent prestige bonus', (
   MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
 });
 
+check('map mechanics: the city renderer uses its imported mechanics binding', () => {
+  // A stale `MapMech.` alias here throws on the first render frame and kills
+  // the shared animation loop, blanking the map after a tab switch.
+  const renderer = readFileSync(new URL('../js/render/city.js', import.meta.url), 'utf8');
+  assert(!/\bMapMech\./.test(renderer), 'no undefined MapMech alias in the city renderer');
+});
+
 check('map mechanics: event and frontier cards preview rewards, timers and stamps', () => {
   MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
   const state = createInitialState(T0);
