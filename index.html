@@ -8,7 +8,7 @@
       // A new build drops the previously cached shell before the modules load.
       // Without this a reload can pair the new HTML with stale JS modules.
       (() => {
-        const BUILD = '2026-12-07-74';
+        const BUILD = '2026-12-07-76';
         const STORED = 'mct-build';
         try {
           const had = localStorage.getItem(STORED);
@@ -46,6 +46,7 @@
       <header id="hud">
         <div id="hud-currencies" class="hud-currencies" aria-label="Currencies"></div>
         <div id="hud-rate" class="hud-rate" title="Current district income per second">$0/s</div>
+        <div id="hud-explorer" class="hud-explorer"></div>
       </header>
 
       <main id="main">
@@ -60,6 +61,7 @@
               <button type="button" data-action="zoom" data-dir="reset" aria-label="Reset camera">⌂</button>
             </div>
           </div>
+          <div id="map-alert" class="map-alert" aria-live="polite"></div>
           <div id="objective-banner" class="objective-banner"></div>
           <aside id="city-panel" class="city-panel" hidden></aside>
           <div class="map-hint">Drag to pan · scroll or pinch to zoom · tap a building</div>

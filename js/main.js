@@ -574,6 +574,8 @@ function renderHud() {
   const state = game.state;
   setHTML($('hud-currencies'), UI.hudCurrencies(state));
   setHTML($('hud-rate'), UI.hudRate(state));
+  setHTML($('hud-explorer'), UI.hudExplorer(state));
+  setHTML($('map-alert'), UI.mapAlert(state, game.cityMap));
 }
 
 function refresh(force = false) {
@@ -592,7 +594,10 @@ function refresh(force = false) {
   if (modal && !modal.hidden) {
     // Actions re-render the sheet themselves; the idle tick keeps its live
     // countdowns and reinforcement rows current in the meantime.
-    if (!force) updateOpenDesk(now);
+    if (!force) {
+      updateOpenDesk(now);
+      updateOpenMapCard(now);
+    }
     return;
   }
 
@@ -824,17 +829,30 @@ function openLandmarkPanel(cityNumber) {
 }
 
 /** Resolve a storm, bottleneck or power surge for Gems and overdrive. */
-function resolveMapEvent(pick) {
-  const result = MapMech.resolveMapEvent(game.state, game.state.world.activeCityId, pick.eventId);
+function resolveMapEventNow(eventId) {
+  const result = MapMech.resolveMapEvent(game.state, game.state.world.activeCityId, eventId);
   if (!result.ok) {
     toast('That event has already passed', 'warn');
     refresh(true);
-    return;
+    return false;
   }
   sound('gold');
   toast(`${result.event.label} resolved — +${formatNumber(result.gems)} Gems · ×${result.overdrive.multiplier} overdrive for ${durationLabel(result.overdrive.expiresAt - Date.now())}`, 'gold');
   safeSave();
   refresh(true);
+  return true;
+}
+
+function openMapEventPanel(eventId) {
+  if (!eventId) return;
+  game.pendingMapEventId = eventId;
+  openModal(UI.modalMapEvent(game.state, eventId, Date.now()));
+}
+
+function openDiscoveryPanel(node) {
+  if (!node) return;
+  game.pendingMapNode = node;
+  openModal(UI.modalDiscovery(game.state, node));
 }
 
 /** Collect a frontier treasure or expedition cache. */
@@ -887,15 +905,19 @@ function handlePick(pick) {
     return;
   }
   if (pick.type === 'map-event') {
-    resolveMapEvent(pick);
+    openMapEventPanel(pick.eventId);
     return;
   }
   if (pick.type === 'discovery') {
-    collectFrontier(pick.node);
+    openDiscoveryPanel(pick.node);
     return;
   }
   if (pick.type === 'scavenger') {
     collectScavengerPick(pick.item);
+    return;
+  }
+  if (pick.type === 'district' && (pick.locked || !game.state.districts[pick.id]?.unlocked)) {
+    openModal(UI.modalUnlockDistrict(game.state, pick.id));
     return;
   }
   if (pick.type === 'transit') {
@@ -982,6 +1004,19 @@ function updateOpenDesk(now) {
         target.disabled = slot.disabled;
       }
     }
+  }
+}
+
+function updateOpenMapCard(now) {
+  const modal = $('modal');
+  if (!modal || modal.hidden) return;
+  for (const slot of modal.querySelectorAll('[data-map-countdown]')) {
+    const until = Number(slot.dataset.until) || 0;
+    const left = until - now;
+    const next = left > 0 ? UI.fmtTime(left) : 'Expired';
+    if (slot.textContent !== next) slot.textContent = next;
+    const button = slot.closest('.map-sheet')?.querySelector('[data-action="resolveMappedEvent"]');
+    if (button && button.disabled !== (left <= 0)) button.disabled = left <= 0;
   }
 }
 
@@ -2095,6 +2130,25 @@ const actions = {
   },
   unlockDistrict(el) {
     openModal(UI.modalUnlockDistrict(game.state, el.dataset.id));
+  },
+  focusMapEvent(el) {
+    if (!game.cityMap?.focusEvent(el.dataset.id)) return;
+    openMapEventPanel(el.dataset.id);
+    refresh(true);
+  },
+  resolveMappedEvent(el) {
+    const id = el.dataset.id || game.pendingMapEventId;
+    if (!id) return;
+    if (resolveMapEventNow(id)) closeModal();
+  },
+  deployDiscovery() {
+    const node = game.pendingMapNode;
+    if (!node) return;
+    closeModal();
+    collectFrontier(node);
+  },
+  openStampBook() {
+    openModal(UI.modalStampBook(game.state));
   },
   confirmUnlockDistrict(el) {
     const id = el.dataset.id;

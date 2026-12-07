@@ -4232,6 +4232,49 @@ check('map mechanics: scavenger sets pay Gems and a permanent prestige bonus', (
   MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
 });
 
+check('map mechanics: event and frontier cards preview rewards, timers and stamps', () => {
+  MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
+  const state = createInitialState(T0);
+  for (const district of DISTRICTS) state.districts[district.id].unlocked = true;
+  const layout = cityLayout(1, 0, CITY_MAP_OPTS);
+  const cityId = state.world.activeCityId;
+  const spawnAt = Date.now();
+  // The first pass creates the city record with its next-event timer in the
+  // future; zero it so this test can spawn deterministically now.
+  MapMech.syncMapEvents(state, layout, spawnAt);
+  state.mapMechanics.cities[cityId].nextEventAt = 0;
+  const events = MapMech.syncMapEvents(state, layout, spawnAt);
+  assert(events.length >= 1, 'an event is spawned for the card');
+  const event = events[0];
+  const eventQuote = MapMech.mapEventQuote(state, cityId, event.id, spawnAt);
+  assert(eventQuote.ok && eventQuote.active, 'the event card quote is active');
+  assert(eventQuote.remainingMs > 0 && eventQuote.gems > 0 && eventQuote.overdriveMultiplier > 1, 'the event card previews Gems and overdrive');
+  const eventCard = UI.modalMapEvent(state, event.id, spawnAt);
+  assert(eventCard.includes('data-map-countdown') && eventCard.includes('Resolve event'), 'the event card has a live countdown and Resolve');
+  assert(eventCard.includes('Overdrive') && eventCard.includes('Burst Gems'), 'the event card previews its rewards');
+  const expired = UI.modalMapEvent(state, event.id, event.expiresAt + 1);
+  assert(expired.includes('Expired') && expired.includes('disabled'), 'an expired event card disables Resolve');
+
+  const node = MapMech.frontierNodes(layout, state).find((row) => row.unlocked);
+  const nodeQuote = MapMech.discoveryQuote(state, cityId, node);
+  assert(nodeQuote.ok && nodeQuote.gems > 0 && nodeQuote.cash > 0, 'the frontier card previews Gems and cash');
+  const nodeCard = UI.modalDiscovery(state, node);
+  assert(nodeCard.includes('Deploy expedition') || nodeCard.includes('Recover cache'), 'the frontier card has a Deploy/Recover action');
+
+  const unlockCard = UI.modalUnlockDistrict(state, 'area2');
+  assert(unlockCard.includes('Expand into') && unlockCard.includes('Expand district'), 'a fog sector opens an expand sheet');
+  const landmarkCard = UI.modalLandmark(state, cityId, 1);
+  assert(landmarkCard.includes('stage-bar') && landmarkCard.includes('Stage 0/3') && landmarkCard.includes('Construct'), 'the landmark sheet shows stage progress and a Construct action');
+  const transitCard = UI.modalTransitLink(state, cityId, layout.transitLinks[0]);
+  assert(transitCard.includes('map-route-preview') && (transitCard.includes('Build Monorail Link') || transitCard.includes('Build Bridge') || transitCard.includes('Build Ferry Dock')), 'the connector sheet previews the route and build');
+
+  const stampCard = UI.modalStampBook(state);
+  assert(stampCard.includes('City Explorer Stamp Book') && (stampCard.match(/stamp-row/g) ?? []).length === 25, 'the stamp book lists all 25 cities');
+  assert(UI.hudExplorer(state).includes('0/5') && UI.hudExplorer(state).includes('Found'), 'the HUD shows the current city collectible counter');
+  assert(UI.mapAlert(state, { mapEvents: events, edgeDirection: () => ({ arrow: '⬅' }) }).includes('⬅'), 'the HUD alert points toward an active event');
+  MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
+});
+
 check('map mechanics: scavenger and event aliases parse from game_config rows', () => {
   const rows = [
     { key: 'map_events', value: { gem_reward: 7 } },

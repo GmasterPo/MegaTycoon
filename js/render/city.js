@@ -840,6 +840,28 @@ export class CityMap {
     );
   }
 
+  /** HUD arrow toward an event the camera cannot currently see. */
+  edgeDirection(event) {
+    const viewport = { w: this.width, h: this.height };
+    const point = this.camera.worldToScreen({ x: event.x, y: event.y }, viewport);
+    const margin = 30;
+    if (point.x >= margin && point.x <= viewport.w - margin && point.y >= margin && point.y <= viewport.h - margin) {
+      return { onScreen: true, arrow: '✦' };
+    }
+    const angle = Math.atan2(point.y - viewport.h / 2, point.x - viewport.w / 2);
+    const arrows = ['➡', '↘', '⬇', '↙', '⬅', '↖', '⬆', '↗'];
+    const index = ((Math.round(angle / (Math.PI / 4)) % 8) + 8) % 8;
+    return { onScreen: false, arrow: arrows[index] };
+  }
+
+  /** Center the camera on one active event, for the HUD alert chip. */
+  focusEvent(eventId) {
+    const event = (this.mapEvents ?? []).find((row) => row.id === eventId);
+    if (!event) return false;
+    this.camera.centerOn({ x: event.x, y: event.y }, { w: this.width, h: this.height }, Math.max(0.45, this.camera.scale));
+    return true;
+  }
+
   /** Visible world rectangle, used to skip off-screen districts. */
   viewBounds() {
     const width = this.width / this.camera.scale;

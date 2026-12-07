@@ -163,6 +163,28 @@ export function hudRate(state) {
   return `${currencyPill(district.currency, rate)}<small>/s</small>${boost}`;
 }
 
+/** Compact current-city collectible counter that opens the stamp book. */
+export function hudExplorer(state) {
+  const progress = MapMech.scavengerProgress(state);
+  const city = CITY_BY_ID[state.world?.activeCityId];
+  return `<button type="button" class="hud-explorer" data-action="openStampBook" title="City Explorer Stamp Book · ${esc(city?.name ?? 'this city')}">
+    <span aria-hidden="true">🔍</span><strong>${progress.found}/${progress.required}</strong><small>Found</small>
+  </button>`;
+}
+
+/** Pulsing HUD chip pointing at the nearest active map event. */
+export function mapAlert(state, cityMap) {
+  const events = (cityMap?.mapEvents ?? []).filter((event) => event.expiresAt > Date.now());
+  if (!events.length) return '';
+  const event = events[0];
+  const edge = cityMap?.edgeDirection?.(event) ?? { arrow: '➡' };
+  const extra = events.length > 1 ? ` +${events.length - 1}` : '';
+  return `<button type="button" class="map-alert-chip" data-action="focusMapEvent" data-id="${esc(event.id)}" title="Pan to ${esc(event.label)}">
+    <span class="map-alert-arrow" aria-hidden="true">${edge.arrow}</span>
+    <span class="map-alert-copy"><strong>${event.icon} ${esc(event.label)}</strong><small>${fmtTime(event.expiresAt - Date.now())} left${extra}</small></span>
+  </button>`;
+}
+
 export function districtLabel(state) {
   const city = CITY_BY_ID[state.world?.activeCityId];
   const district = (DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0]).name;
@@ -305,11 +327,13 @@ function districtPanel(state, districtId) {
   const trait = MapMech.districtTerrainForCityId(cityId, districtId);
   const connected = MapMech.districtConnected(state, cityId, districtId);
   const scavenger = MapMech.scavengerProgress(state, cityId);
+  const linkBonus = Math.round(MapMech.mapMechanics().transit.connectedDistrictBonus * 100);
 
   const header = `<div class="panel-head">
     <div class="panel-title"><span class="panel-icon" style="--c:${district.theme.accent}">${unlocked ? '🏙️' : '🔒'}</span>
       <div><strong>${esc(district.name)}</strong><small>${esc(district.tagline)} · ${esc(CURRENCIES[district.currency].name)}</small>
-        ${unlocked ? `<span class="terrain-badge" title="${esc(trait.blurb)}">${esc(MapMech.terrainBadge(trait))}${connected ? ' 🔗 linked' : ''}</span>` : ''}
+        ${unlocked ? `<span class="terrain-badge" title="${esc(trait.blurb)}">${esc(MapMech.terrainBadge(trait))}</span>` : ''}
+        ${connected ? `<span class="terrain-badge is-linked" title="Transit synergy: +${linkBonus}% income"><span class="link-glow" aria-hidden="true">🔗</span> Linked +${linkBonus}%</span>` : ''}
         <span class="terrain-badge" title="Scavenger collectibles found in ${esc(CITY_BY_ID[cityId]?.name ?? 'this city')}">🔍 ${scavenger.found}/${scavenger.required}${scavenger.completed ? ' ✓' : ''}</span>
       </div>
     </div>
@@ -1022,6 +1046,7 @@ export function cityManagementScreen(state) {
         <div class="dc-head">
           <div><strong>${esc(district.name)}</strong><small>${esc(district.tagline)}</small>
             ${unlocked ? `<span class="terrain-badge">${esc(MapMech.terrainBadge(MapMech.districtTerrainForCityId(state.world?.activeCityId, district.id)))}</span>` : ''}
+            ${unlocked && MapMech.districtConnected(state, state.world?.activeCityId, district.id) ? `<span class="terrain-badge is-linked" title="Transit synergy active"><span class="link-glow" aria-hidden="true">🔗</span> Linked</span>` : ''}
           </div>
           ${unlocked ? tag('UNLOCKED', 'good') : tag('LOCKED')}
         </div>
@@ -2349,12 +2374,21 @@ export function modalBuyBuilding(state, businessId) {
 
 export function modalUnlockDistrict(state, districtId) {
   const info = districtUnlockInfo(state, districtId);
-  return `<div class="modal-card">
-    <div class="card-head"><h3>Unlock ${esc(info.district.name)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+  const cityId = state.world?.activeCityId;
+  const trait = MapMech.districtTerrainForCityId(cityId, districtId);
+  const seed = info.district.seed;
+  return `<div class="modal-card map-sheet">
+    <div class="card-head"><h3>Expand into ${esc(info.district.name)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
     <p class="muted small">${esc(info.district.description)}</p>
+    <div class="map-sheet-preview"><span aria-hidden="true">${trait.icon}</span><div><strong>${esc(trait.label)}</strong><small>${esc(trait.blurb)}</small></div></div>
+    <div class="stat-row">
+      ${stat('Terrain effect', esc(MapMech.terrainBadge(trait).replace(`${trait.icon} ${trait.label}`, '').replace(/^ · /, '')) || 'No bonus')}
+      ${stat('Seed capital', money(seed.currency, seed.amount))}
+      ${stat('New businesses', `${info.district.businessCount ?? 0} plots`)}
+    </div>
     <div class="checks">${info.checks.map((check) => `<div class="check ${check.met ? 'met' : ''}"><span class="check-mark">${check.met ? '✓' : '•'}</span><span>${esc(check.label)}</span><strong>${check.format(check.actual)} / ${check.format(check.required)}</strong></div>`).join('')}</div>
     <div class="panel-actions">
-      <button type="button" class="btn primary" data-action="confirmUnlockDistrict" data-id="${districtId}" ${info.canUnlock ? '' : 'disabled'}>Unlock district</button>
+      <button type="button" class="btn primary" data-action="confirmUnlockDistrict" data-id="${districtId}" ${info.canUnlock ? '' : 'disabled'}>${info.canUnlock ? `Expand district — ${money(info.currency, info.cost ?? 0)}` : 'Expand district'}</button>
       <button type="button" class="btn ghost" data-action="closeModal">Later</button>
     </div>
   </div>`;
@@ -2368,11 +2402,12 @@ export function modalTransitLink(state, cityId, link) {
   const fromTrait = MapMech.districtTerrainForCityId(cityId, link.fromId);
   const toTrait = MapMech.districtTerrainForCityId(cityId, link.toId);
   const bonus = Math.round(quote.bonusPct * 100);
-  return `<div class="modal-card">
+  return `<div class="modal-card map-sheet">
     <div class="card-head"><h3>${esc(link.label)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
     <p class="muted small">${quote.built
       ? `This ${esc(link.label.toLowerCase())} already joins ${esc(from?.name ?? '')} and ${esc(to?.name ?? '')}. Both districts earn +${bonus}% while it stands.`
       : `Build the ${esc(link.label.toLowerCase())} to join ${esc(from?.name ?? '')} (${esc(fromTrait.label)}) and ${esc(to?.name ?? '')} (${esc(toTrait.label)}). Linked districts earn +${bonus}% income.`}</p>
+    <div class="map-route-preview"><span>${esc(from?.name ?? 'District')}<small>${esc(fromTrait.icon)} ${esc(fromTrait.label)}</small></span><b aria-hidden="true">→</b><span>${esc(to?.name ?? 'District')}<small>${esc(toTrait.icon)} ${esc(toTrait.label)}</small></span></div>
     <div class="stat-row">
       ${stat('Cost', quote.built ? 'Built' : money(quote.currency, quote.cost))}
       ${stat('Linked bonus', `+${bonus}%`)}
@@ -2383,6 +2418,7 @@ export function modalTransitLink(state, cityId, link) {
       ${quote.built
         ? '<button type="button" class="btn primary" data-action="closeModal">Close</button>'
         : `<button type="button" class="btn primary" data-action="buildTransit" data-id="${esc(link.id)}" ${quote.affordable ? '' : 'disabled'}>Build ${esc(link.label)} — ${money(quote.currency, quote.cost)}</button>`}
+      ${quote.built ? '' : `<span class="map-sheet-note">${quote.gates.length} linked district${quote.gates.length === 1 ? '' : 's'} · +${bonus}% each</span>`}
       <button type="button" class="btn ghost" data-action="closeModal">Later</button>
     </div>
   </div>`;
@@ -2396,9 +2432,19 @@ export function modalLandmark(state, cityId, cityNumber) {
   const perks = MapMech.landmarkPerks(state, cityId);
   const stages = MapMech.landmarkStages();
   const active = [perks.incomePct ? `+${Math.round(perks.incomePct * 100)}% income` : '', perks.offlinePct ? `+${Math.round(perks.offlinePct * 100)}% offline` : '', perks.upgradePct ? `−${Math.round(perks.upgradePct * 100)}% upgrades` : ''].filter(Boolean);
-  return `<div class="modal-card">
+  return `<div class="modal-card map-sheet landmark-sheet">
     <div class="card-head"><h3>${esc(entry.landmark.name)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
     <p class="muted small">${esc(entry.landmark.name)} anchors ${esc(entry.name)}. Each stage changes the monument and unlocks a city-wide perk.</p>
+    <div class="landmark-preview" aria-hidden="true">🏛️</div>
+    <div class="stage-bar" aria-label="Landmark stage ${stage} of 3">
+      ${stages.map((item) => `<i class="${stage >= item.step ? 'on' : ''}" title="Stage ${item.step}: ${esc(item.name)}"></i>`).join('')}
+    </div>
+    <p class="stage-caption"><strong>Stage ${stage}/3</strong><span>${stage === 3 ? 'Mega-project complete' : `Next: ${esc(quote.next.name)}`}</span></p>
+    <div class="stat-row">
+      ${stat('Current buffs', active.length ? active.join(' · ') : 'None yet')}
+      ${stat('Next stage', quote.maxed ? 'MAX' : `${esc(quote.next.name)} · ${esc(quote.next.perk.label)}`)}
+      ${stat('Next cost', quote.maxed ? 'MAX' : money(quote.currency, quote.cost))}
+    </div>
     <div class="checks">
       ${stages.map((item) => {
         const reached = stage >= item.step;
@@ -2410,17 +2456,78 @@ export function modalLandmark(state, cityId, cityNumber) {
         </div>`;
       }).join('')}
     </div>
-    <div class="stat-row">
-      ${stat('Stage', `${stage}/3`)}
-      ${stat('City perks', active.length ? active.join(' · ') : 'None yet')}
-      ${stat('Next cost', quote.maxed ? 'MAX' : money(quote.currency, quote.cost))}
-    </div>
     <div class="panel-actions">
       ${quote.maxed
         ? '<button type="button" class="btn primary" data-action="closeModal">Close</button>'
-        : `<button type="button" class="btn primary" data-action="upgradeLandmark" ${quote.affordable ? '' : 'disabled'}>Upgrade to ${esc(quote.next.name)} — ${money(quote.currency, quote.cost)}</button>`}
+        : `<button type="button" class="btn primary" data-action="upgradeLandmark" ${quote.affordable ? '' : 'disabled'}>${stage === 0 ? 'Construct' : 'Upgrade stage'} — ${money(quote.currency, quote.cost)}</button>`}
       <button type="button" class="btn ghost" data-action="closeModal">Later</button>
     </div>
+  </div>`;
+}
+
+/** Frontier node action card: reward preview, zone and a gold Deploy button. */
+export function modalDiscovery(state, node) {
+  const quote = MapMech.discoveryQuote(state, state.world?.activeCityId, node);
+  if (!quote.ok) return '';
+  return `<div class="modal-card map-sheet">
+    <div class="card-head"><h3>${quote.icon} ${esc(quote.label)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <p class="muted small">${quote.kind === 'expedition'
+      ? `Send a survey team into the cleared sector around ${esc(quote.cityName)}. Expedition caches pay double Gems.`
+      : `A sealed cache left inside the cleared fog around ${esc(quote.cityName)}.`}</p>
+    <div class="map-sheet-preview"><span aria-hidden="true">${quote.icon}</span><div><strong>${quote.kind === 'expedition' ? 'Frontier expedition' : 'Hidden treasure'}</strong><small>No timer — the cache waits until claimed.</small></div></div>
+    <div class="stat-row">
+      ${stat('Gems', `❖ ${formatNumber(quote.gems)}`)}
+      ${stat('Cash warp', money('cash', quote.cash))}
+      ${stat('Status', quote.claimed ? 'Claimed' : 'Ready')}
+    </div>
+    <div class="panel-actions">
+      ${quote.claimed
+        ? '<button type="button" class="btn primary" data-action="closeModal">Close</button>'
+        : `<button type="button" class="btn primary" data-action="deployDiscovery">${quote.kind === 'expedition' ? 'Deploy expedition' : 'Recover cache'}</button>`}
+      <button type="button" class="btn ghost" data-action="closeModal">Later</button>
+    </div>
+  </div>`;
+}
+
+/** Map event action card: live countdown, reward preview and Resolve. */
+export function modalMapEvent(state, eventId, now = Date.now()) {
+  const quote = MapMech.mapEventQuote(state, state.world?.activeCityId, eventId, now);
+  if (!quote.ok) return '';
+  const district = DISTRICT_BY_ID[quote.districtId];
+  return `<div class="modal-card map-sheet">
+    <div class="card-head"><h3>${quote.icon} ${esc(quote.label)}</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <p class="muted small">${esc(quote.blurb)} ${district ? `Reported in ${esc(district.name)}.` : ''}</p>
+    <div class="map-sheet-preview"><span aria-hidden="true">${quote.icon}</span><div><strong data-map-countdown data-until="${quote.expiresAt}">${quote.active ? fmtTime(quote.remainingMs) : 'Expired'}</strong><small>${quote.active ? 'left to resolve' : 'this hazard has passed'}</small></div></div>
+    <div class="stat-row">
+      ${stat('Burst Gems', `❖ ${formatNumber(quote.gems)}`)}
+      ${stat('Overdrive', `×${quote.overdriveMultiplier} for ${fmtTime(quote.overdriveMs)}`)}
+      ${stat('Status', quote.active ? 'Active' : 'Expired')}
+    </div>
+    <div class="panel-actions">
+      <button type="button" class="btn primary" data-action="resolveMappedEvent" data-id="${esc(eventId)}" ${quote.active ? '' : 'disabled'}>Resolve event</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Later</button>
+    </div>
+  </div>`;
+}
+
+/** The 25-city collectible book, with every earned permanent bonus. */
+export function modalStampBook(state) {
+  const rows = MapMech.scavengerBook(state);
+  const completed = rows.filter((row) => row.completed).length;
+  const bonus = MapMech.scavengerPrestigeBonus(state);
+  return `<div class="modal-card stamp-book">
+    <div class="card-head"><h3>City Explorer Stamp Book</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <p class="muted small">Find every subtle collectible in a city to stamp its page. Each completed city permanently raises your prestige multiplier.</p>
+    <div class="stamp-total"><strong>${completed}/25</strong><span>cities stamped</span><strong>+${Math.round(bonus * 100)}%</strong><span>permanent prestige bonus</span></div>
+    <div class="stamp-grid">
+      ${rows.map((row) => `<div class="stamp-row ${row.completed ? 'is-stamped' : ''}">
+        <span class="stamp-name"><b>${row.number}</b> ${esc(row.name)}</span>
+        <span class="stamp-pips" aria-label="${row.found} of ${row.required} found">${'●'.repeat(row.found)}${'○'.repeat(Math.max(0, row.required - row.found))}</span>
+        <strong>${row.found}/${row.required}</strong>
+        ${row.completed ? `<span class="stamp-bonus">+${Math.round(row.bonusPct * 100)}%</span>` : '<span class="stamp-bonus muted">—</span>'}
+      </div>`).join('')}
+    </div>
+    <div class="panel-actions"><button type="button" class="btn primary" data-action="closeModal">Close</button></div>
   </div>`;
 }
 

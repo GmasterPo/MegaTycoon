@@ -17,7 +17,7 @@
  */
 
 import { DISTRICT_BY_ID, DISTRICTS } from '../data/config.js';
-import { CITY_BY_ID } from '../data/world.js';
+import { CITIES, CITY_BY_ID } from '../data/world.js';
 import { addMoney, balanceOf, spendMoney } from '../core/economy.js';
 import { cityMapEntry, cityMapVersion } from './cities.js';
 import { pointInRect } from './geometry.js';
@@ -775,6 +775,25 @@ export function discoveryCollected(state, cityId, nodeId) {
   return Boolean(cityRecord(state, cityId)?.discoveries?.[nodeId]);
 }
 
+/** Reward preview and claimed state for a frontier card. */
+export function discoveryQuote(state, cityId, node) {
+  if (!node?.id) return { ok: false };
+  const city = CITY_BY_ID[cityId] ?? CITY_BY_ID['founders-row'];
+  const cityScale = 1 + (clampCityNumber(city?.number) - 1) * LIVE.discoveries.cashGrowth;
+  const expedition = node.kind === 'expedition';
+  return {
+    ok: true,
+    claimed: Boolean(cityRecord(state, cityId)?.discoveries?.[node.id]),
+    unlocked: node.unlocked !== false,
+    kind: node.kind,
+    label: node.label ?? (expedition ? 'Expedition Cache' : 'Hidden Treasure'),
+    icon: node.icon ?? (expedition ? '🧭' : '💎'),
+    gems: Math.max(0, Math.round(LIVE.discoveries.gems * (expedition ? 2 : 1))),
+    cash: Math.max(0, Math.round(LIVE.discoveries.cash * cityScale)),
+    cityName: city?.name ?? 'this city',
+  };
+}
+
 /** Collect one frontier node: Gems plus a city-scaled cash find. */
 export function collectDiscovery(state, cityId, node, now = Date.now()) {
   if (!node?.id) return { ok: false, reason: 'unknown-node' };
@@ -845,6 +864,25 @@ export function scavengerCollectibles(layout, state) {
       unlocked: Boolean(state?.districts?.[spot.districtId]?.unlocked),
     };
   });
+}
+
+export function scavengerBook(state) {
+  const rows = [];
+  for (const city of CITIES) {
+    const record = cityRecord(state, city.id);
+    const required = scavengerSetSize();
+    const found = Math.min(required, Object.keys(record?.scavengers ?? {}).length);
+    rows.push({
+      id: city.id,
+      name: city.name,
+      number: city.number,
+      found,
+      required,
+      completed: Boolean(record?.scavengerSetAt),
+      bonusPct: LIVE.scavenger.prestigeBonus,
+    });
+  }
+  return rows;
 }
 
 export function scavengerProgress(state, cityId = activeCityId(state)) {
@@ -981,6 +1019,33 @@ export function resolveMapEvent(state, cityId, eventId, now = Date.now()) {
   ensureMapMechanicsState(state).overdrive = overdrive;
   if (gems > 0) addMoney(state, 'gems', gems);
   return { ok: true, gems, overdrive, kind: event.kind, event: eventConfigFor(event.kind) };
+}
+
+/** The live countdown, reward and overdrive preview for an event card. */
+export function mapEventQuote(state, cityId, eventId, now = Date.now()) {
+  const record = cityRecord(state, cityId);
+  const event = record?.events?.[eventId];
+  if (!event) return { ok: false, reason: 'unknown-event' };
+  const config = LIVE.events;
+  const kind = eventConfigFor(event.kind);
+  const active = event.status === 'active' && event.expiresAt > now;
+  const multiplier = config.kindMultipliers[event.kind] ?? 1;
+  return {
+    ok: true,
+    active,
+    expired: !active,
+    event,
+    kind: event.kind,
+    label: kind.label,
+    icon: kind.icon,
+    blurb: kind.blurb,
+    districtId: event.districtId,
+    expiresAt: event.expiresAt,
+    remainingMs: Math.max(0, event.expiresAt - now),
+    gems: Math.max(0, Math.round(config.gemReward * multiplier)),
+    overdriveMultiplier: config.overdriveMultiplier,
+    overdriveMs: config.overdriveMs,
+  };
 }
 
 /** Overdrive left on the clock, for the HUD. */
