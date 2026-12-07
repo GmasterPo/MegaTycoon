@@ -15,7 +15,7 @@ const wrapperDir = path.resolve(here, '..');
 const repoRoot = path.resolve(wrapperDir, '..');
 const target = path.join(wrapperDir, 'www');
 
-const ENTRIES = ['index.html', 'css', 'js', 'icons', 'manifest.webmanifest', 'game-dev'];
+const ENTRIES = ['index.html', 'css', 'js', 'data', 'icons', 'manifest.webmanifest', 'game-dev'];
 const EXCLUDED = new Set(['server', 'tests', 'freebuff-sites-build', 'mobile-wrapper', '.git', '.github']);
 
 // Native-only modules: never part of the web package, always part of the APK.

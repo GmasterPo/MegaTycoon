@@ -19,6 +19,17 @@ export {
   normalizeCityGenerationConfig,
 } from './cityGen.js';
 
+export {
+  applyCityMapOverrides,
+  cityMapEntry,
+  cityMapOverridesFromRows,
+  cityMapManifestSeed,
+  loadCityMapManifest,
+  normalizeCityMapManifest,
+  normalizeCityMapOverrides,
+  setCityMapManifest,
+} from '../map/cities.js';
+
 /**
  * The built-in balance. `GAME` below exposes two values through getters, so
  * the remote `game_config.economy` row can tune them without a rebuild.

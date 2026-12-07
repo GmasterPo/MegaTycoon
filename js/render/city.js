@@ -6,7 +6,10 @@
 
 import { DISTRICTS, DISTRICT_BY_ID, BUSINESS_BY_ID } from '../data/config.js';
 import { CITY_BY_ID } from '../data/world.js';
-import { cityGenerationConfig, cityLayout } from '../data/cityGen.js';
+import { cityGenerationConfig } from '../data/cityGen.js';
+import { cityLayout, cityPanBounds, cityZoneState, lockedZoneAt, lockedZoneDistrict } from '../map/layout.js';
+import { WorldCamera } from '../map/camera.js';
+import { pointAlong, polylineLength } from '../map/geometry.js';
 import { supplyRoutesForCity } from '../core/trade.js';
 import { hasLifetimeVip } from '../core/vip.js';
 import { ENVIRONMENT_BY_ID, FOUNDER_MONUMENT } from '../core/perks.js';
@@ -63,6 +66,8 @@ function plotOrder(index, cols, rows, flow) {
 const RECT_CACHE = new Map();
 
 export function buildingRects(district, layout = ACTIVE_LAYOUT) {
+  const placed = layout?.districts?.[district.id]?.slots;
+  if (Array.isArray(placed) && placed.length === district.businessCount) return placed;
   const city = layout?.cityNumber ?? 1;
   const prestige = layout?.prestigeCount ?? 0;
   const plot = layout?.plots?.[district.id];
@@ -107,8 +112,6 @@ function layoutFor(state) {
   const city = CITY_BY_ID[state?.world?.activeCityId] ?? CITY_BY_ID['founders-row'];
   return cityLayout(city?.number ?? 1, state?.world?.prestigeLevel ?? 0, {
     districts: DISTRICTS,
-    world: WORLD,
-    monument: FOUNDER_MONUMENT,
     config: cityGenerationConfig(),
   });
 }
@@ -168,7 +171,7 @@ export class CityMap {
     this.selection = null;
     this.layout = null;
     this.landmarkTip = null;
-    this.camera = { x: 600, y: 900, scale: 0.85 };
+    this.camera = new WorldCamera({ x: 600, y: 900, scale: 0.85 });
     this.dragging = null;
     this.pointers = new Map();
     this.lastPinch = 0;
@@ -188,6 +191,8 @@ export class CityMap {
     this.monolithTaps = [];
     this.layout = layoutFor(null);
     ACTIVE_LAYOUT = this.layout;
+    this.world = this.layout.world;
+    this.updatePanBounds();
     this.resize();
     this.bind();
   }
@@ -197,11 +202,14 @@ export class CityMap {
     const layout = layoutFor(this.state);
     const previous = this.layout;
     const changed = !previous
+      || layout !== previous
       || layout.cityNumber !== previous.cityNumber
       || layout.prestigeCount !== previous.prestigeCount
       || layout.seed !== previous.seed;
     this.layout = layout;
+    this.world = layout.world;
     ACTIVE_LAYOUT = layout;
+    this.updatePanBounds();
     if (!changed) return false;
     // A new map resets everything tied to the old coordinates.
     this.secretSpot = null;
@@ -211,6 +219,25 @@ export class CityMap {
     this.landmarkTip = null;
     this.cars = this.makeCars();
     return true;
+  }
+
+  /** Pan boundary = the territory zones the save has unlocked. */
+  updatePanBounds() {
+    const bounds = cityPanBounds(this.layout, this.state);
+    this.panBounds = bounds;
+    this.camera?.setBounds(bounds);
+    if (this.width && this.height) this.clampCamera();
+    return bounds;
+  }
+
+  /** The laid-out rectangle of a district in the active city. */
+  districtArea(district) {
+    return this.layout?.districts?.[district.id]?.rect ?? district.rect;
+  }
+
+  /** The city's zones with their live locked/unlocked state. */
+  zoneState() {
+    return cityZoneState(this.layout, this.state);
   }
 
   makeCars() {
@@ -332,7 +359,7 @@ export class CityMap {
    */
   drawMonument(ctx) {
     const lifetime = hasLifetimeVip(this.state);
-    const { x, y } = FOUNDER_MONUMENT;
+    const { x, y } = this.monument();
     const t = this.time;
     ctx.save();
     ctx.fillStyle = 'rgba(8, 10, 16, 0.6)';
@@ -484,7 +511,8 @@ export class CityMap {
   /** The golden armored van driving the central vertical highway. */
   drawVan(ctx) {
     const van = this.van;
-    if (!van || van.y < -100 || van.y > WORLD.h + 100) return;
+    const world = this.world ?? this.layout?.world ?? WORLD;
+    if (!van || van.y < -100 || van.y > world.h + 100 || van.x < -100 || van.x > world.w + 100) return;
     const t = this.time;
     ctx.save();
     ctx.translate(van.x, van.y);
@@ -549,9 +577,14 @@ export class CityMap {
     }
   }
 
+  /** The Founder's Monolith plot for the active archetype. */
+  monument() {
+    return this.layout?.monument ?? FOUNDER_MONUMENT;
+  }
+
   /** Golden fireworks above the Founder's Monolith after ten taps. */
   launchFireworks() {
-    const { x, y } = FOUNDER_MONUMENT;
+    const { x, y } = this.monument();
     const at = performance.now();
     this.delayedBursts.push(
       { at, x, y: y - 110, color: '#ffd66e', count: 70, speed: 320, gravity: 140 },
@@ -567,8 +600,13 @@ export class CityMap {
       this.vanWaitMs -= dtMs;
       if (this.vanWaitMs <= 0) this.spawnVan();
     } else {
-      this.van.y += this.van.speed * dt;
-      if (this.van.y > WORLD.h + 70) {
+      const path = this.layout?.vanPath ?? [];
+      const length = Math.max(1, polylineLength(path));
+      this.van.distance += this.van.speed * dt * (this.van.direction ?? 1);
+      const at = pointAlong(path, Math.max(0, Math.min(1, this.van.distance / length)));
+      this.van.x = at.x;
+      this.van.y = at.y;
+      if (this.van.distance < -90 || this.van.distance > length + 90) {
         this.van = null;
         this.vanWaitMs = mysteryVanIntervalMs();
       }
@@ -598,11 +636,16 @@ export class CityMap {
     const direction = this.vanCount % 2 === 0 ? 1 : -1;
     this.vanCount += 1;
     // The van drives the generated focal highway of the active city.
+    const path = this.layout?.vanPath ?? [];
+    const length = Math.max(1, polylineLength(path));
+    const start = direction > 0 ? 0 : length;
+    const at = pointAlong(path, direction > 0 ? 0 : 1);
     this.van = {
-      x: this.layout?.vanX ?? 1592,
-      y: direction > 0 ? -70 : WORLD.h + 70,
+      x: at.x,
+      y: at.y,
+      distance: start,
       direction,
-      speed: (WORLD.h + 140) / 20,
+      speed: length / 20,
     };
   }
 
@@ -757,22 +800,15 @@ export class CityMap {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.width = width;
     this.height = height;
+    if (this.camera?.bounds) this.clampCamera();
   }
 
   clampCamera() {
-    const viewW = this.width / this.camera.scale;
-    const viewH = this.height / this.camera.scale;
-    this.camera.x = Math.max(Math.min(this.camera.x, WORLD.w - viewW / 2), viewW / 2);
-    this.camera.y = Math.max(Math.min(this.camera.y, WORLD.h - viewH / 2), viewH / 2);
+    this.camera.clampTo(this.panBounds ?? this.layout?.bounds, { w: this.width, h: this.height });
   }
 
   zoomAt(factor, screenX, screenY) {
-    const before = this.screenToWorld(screenX, screenY);
-    this.camera.scale = Math.max(0.35, Math.min(1.9, this.camera.scale * factor));
-    const after = this.screenToWorld(screenX, screenY);
-    this.camera.x += before.x - after.x;
-    this.camera.y += before.y - after.y;
-    this.clampCamera();
+    this.camera.zoomAt(factor, screenX, screenY, { w: this.width, h: this.height });
   }
 
   zoom(direction) {
@@ -783,25 +819,22 @@ export class CityMap {
     this.zoomAt(direction === 'in' ? 1.2 : 0.82, this.width / 2, this.height / 2);
   }
 
-  /** Whole-metropolis view: every district visible at once. */
+  /** Whole-territory view: every unlocked zone fits at once. */
   overview() {
-    // Semantic zoom: the whole generated city fits at once, landmarks included.
-    const bounds = this.layout?.bounds ?? WORLD;
-    const scale = Math.min(this.width / (bounds.w * 1.04), this.height / (bounds.h * 1.04));
-    this.camera.scale = Math.max(0.3, Math.min(1.4, scale));
-    this.camera.x = bounds.x + bounds.w / 2;
-    this.camera.y = bounds.y + bounds.h / 2;
-    this.clampCamera();
+    const bounds = this.panBounds ?? cityPanBounds(this.layout, this.state);
+    this.camera.fit(bounds, { w: this.width, h: this.height }, 1.06);
   }
 
   focusDistrict(districtId) {
     const district = DISTRICT_BY_ID[districtId];
     if (!district) return;
-    const scale = Math.min(this.width / (district.rect.w * 1.35), this.height / (district.rect.h * 1.35), 1.4);
-    this.camera.scale = Math.max(0.4, scale);
-    this.camera.x = district.rect.x + district.rect.w / 2;
-    this.camera.y = district.rect.y + district.rect.h / 2;
-    this.clampCamera();
+    const area = this.districtArea(district);
+    const scale = Math.min(this.width / (area.w * 1.35), this.height / (area.h * 1.35), 1.4);
+    this.camera.centerOn(
+      { x: area.x + area.w / 2, y: area.y + area.h / 2 },
+      { w: this.width, h: this.height },
+      Math.max(0.3, scale),
+    );
   }
 
   /** Visible world rectangle, used to skip off-screen districts. */
@@ -812,10 +845,7 @@ export class CityMap {
   }
 
   screenToWorld(x, y) {
-    return {
-      x: (x - this.width / 2) / this.camera.scale + this.camera.x,
-      y: (y - this.height / 2) / this.camera.scale + this.camera.y,
-    };
+    return this.camera.screenToWorld(x, y, { w: this.width, h: this.height });
   }
 
   worldFrom(event) {
@@ -835,7 +865,7 @@ export class CityMap {
     if (this.van) {
       if (Math.abs(x - this.van.x) <= 27 && Math.abs(y - this.van.y) <= 42) return { type: 'mystery-van' };
     }
-    const monument = FOUNDER_MONUMENT;
+    const monument = this.monument();
     if (x >= monument.x - 54 && x <= monument.x + 54 && y >= monument.y - 104 && y <= monument.y + 50) {
       return { type: 'monolith' };
     }
@@ -844,7 +874,9 @@ export class CityMap {
       return { type: 'forest-secret', areaIndex: spot.areaIndex };
     }
     const landmark = this.layout?.landmark;
-    if (landmark && Math.hypot(x - landmark.x, y - landmark.y) <= landmark.r + 12) {
+    const landmarkZone = this.layout?.zones?.[landmark?.zone ?? 0];
+    const landmarkVisible = !landmarkZone || this.zoneState().find((zone) => zone.id === landmarkZone.id)?.unlocked !== false;
+    if (landmark && landmarkVisible && Math.hypot(x - landmark.x, y - landmark.y) <= landmark.r + 12) {
       return { type: 'landmark', cityNumber: landmark.cityNumber };
     }
     for (const district of DISTRICTS) {
@@ -858,10 +890,16 @@ export class CityMap {
       }
     }
     for (const district of DISTRICTS) {
-      const rect = district.rect;
+      const rect = this.districtArea(district);
       if (x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h) {
         return { type: 'district', id: district.id };
       }
+    }
+    // A tap anywhere on the fog opens the next district inside that territory.
+    const fog = lockedZoneAt(this.layout, this.state, x, y);
+    if (fog) {
+      const id = lockedZoneDistrict(this.layout, this.state, fog.id);
+      if (id) return { type: 'district', id, locked: true };
     }
     return null;
   }
@@ -893,19 +931,23 @@ export class CityMap {
     ctx.translate(-this.camera.x, -this.camera.y);
 
     this.drawGround(ctx, layout);
+    this.drawLand(ctx, layout);
     this.drawWater(ctx, layout);
     // Parks first: a park can span a road, and the asphalt has to stay on top
     // so the dark green blocks never cover the lanes.
     this.drawParks(ctx, layout);
     this.drawRoads(ctx, layout);
+    this.drawLocks(ctx, layout);
     // Traffic runs before the districts: a car in a road under a plaza is
     // hidden there, and no vehicle ever paints over a plot.
     this.drawTraffic(ctx, dtMs, layout);
+    this.drawBarges(ctx, layout);
+    this.drawFerries(ctx, layout);
     this.drawScenery(ctx, layout);
 
     const view = this.viewBounds();
     const visible = (district) => {
-      const rect = district.rect;
+      const rect = this.districtArea(district);
       return rect.x + rect.w > view.x && rect.x < view.x + view.w && rect.y + rect.h > view.y && rect.y < view.y + view.h;
     };
 
@@ -917,6 +959,7 @@ export class CityMap {
       if (!this.state.districts[district.id]?.unlocked && visible(district)) this.drawDistrict(ctx, district, false);
     }
     this.drawPeople(ctx, dtMs);
+    this.drawZoneFog(ctx, layout);
     this.drawMonument(ctx);
     this.drawSecret(ctx);
     this.drawVan(ctx);
@@ -933,16 +976,36 @@ export class CityMap {
 
   drawGround(ctx, layout) {
     const biome = layout?.biome;
-    ctx.fillStyle = biome?.ground?.[0] ?? '#11161f';
-    ctx.fillRect(0, 0, WORLD.w, WORLD.h);
+    const world = layout?.world ?? this.world ?? WORLD;
+    const base = layout?.ocean
+      ? biome?.waterDeep ?? '#0d3a4a'
+      : layout?.space
+        ? '#05060d'
+        : biome?.ground?.[0] ?? '#11161f';
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, world.w, world.h);
+    if (layout?.space) {
+      // Orbital void: deterministic star field, no animation cost.
+      ctx.save();
+      for (let index = 0; index < 190; index += 1) {
+        const x = (index * 7919) % world.w;
+        const y = (index * 104729) % world.h;
+        ctx.globalAlpha = 0.18 + ((index * 37) % 50) / 160;
+        ctx.fillStyle = index % 7 === 0 ? '#9fd8ff' : '#e8f2ff';
+        ctx.fillRect(x, y, index % 5 === 0 ? 2 : 1.4, index % 5 === 0 ? 2 : 1.4);
+      }
+      ctx.restore();
+    }
     // The city's own accent washes the ground, then its grass greens it.
     ctx.save();
     ctx.globalAlpha = 0.06;
     ctx.fillStyle = biome?.accent ?? '#62c98a';
-    ctx.fillRect(0, 0, WORLD.w, WORLD.h);
-    ctx.globalAlpha = 0.1;
-    ctx.fillStyle = biome?.grass ?? '#2f6b45';
-    ctx.fillRect(0, 0, WORLD.w, WORLD.h);
+    ctx.fillRect(0, 0, world.w, world.h);
+    if (!layout?.ocean && !layout?.space) {
+      ctx.globalAlpha = 0.1;
+      ctx.fillStyle = biome?.grass ?? '#2f6b45';
+      ctx.fillRect(0, 0, world.w, world.h);
+    }
     ctx.restore();
     for (const patch of layout?.groundPatches ?? []) {
       ctx.save();
@@ -955,10 +1018,160 @@ export class CityMap {
     }
   }
 
-  /** Rivers, harbors and lakes: each city's own tinted, animated water. */
+  /**
+   * Islands, mesas, orbital platforms and the central plaza. Land is drawn
+   * before water so a canal can cut into it and an ocean can surround it.
+   */
+  drawLand(ctx, layout) {
+    const biome = layout?.biome;
+    const world = layout?.world ?? this.world ?? WORLD;
+    for (const land of layout?.land ?? []) {
+      if (land.shape === 'mesa') {
+        const cliff = Math.max(16, land.h * 0.08);
+        ctx.fillStyle = 'rgba(4, 6, 9, 0.42)';
+        roundRect(ctx, land.x + 10, land.y + cliff + 16, land.w, land.h, land.rx ?? 60);
+        ctx.fill();
+        const face = ctx.createLinearGradient(0, land.y, 0, land.y + land.h);
+        face.addColorStop(0, biome?.ground?.[1] ?? '#3a3630');
+        face.addColorStop(0.09, biome?.grass ?? '#6b4a2c');
+        face.addColorStop(1, biome?.ground?.[0] ?? '#1d120c');
+        ctx.fillStyle = face;
+        roundRect(ctx, land.x, land.y, land.w, land.h, land.rx ?? 60);
+        ctx.fill();
+        // Strata bands make the elevation legible at any zoom.
+        ctx.save();
+        ctx.globalAlpha = 0.2;
+        ctx.strokeStyle = biome?.roadLine ?? 'rgba(255, 210, 150, 0.4)';
+        ctx.lineWidth = 3;
+        for (let band = 1; band < 5; band += 1) {
+          const y = land.y + (land.h * band) / 5;
+          ctx.beginPath();
+          ctx.moveTo(land.x + 26, y);
+          ctx.lineTo(land.x + land.w - 26, y);
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.strokeStyle = `${biome?.accent ?? '#e08a4f'}55`;
+        ctx.lineWidth = 2;
+        roundRect(ctx, land.x + 2, land.y + 2, land.w - 4, land.h - 4, land.rx ?? 60);
+        ctx.stroke();
+        continue;
+      }
+      if (land.shape === 'platform') {
+        ctx.fillStyle = 'rgba(4, 7, 12, 0.5)';
+        roundRect(ctx, land.x + 8, land.y + 10, land.w, land.h, land.rx ?? 46);
+        ctx.fill();
+        const deck = ctx.createLinearGradient(land.x, land.y, land.x + land.w, land.y + land.h);
+        deck.addColorStop(0, '#1b2434');
+        deck.addColorStop(1, '#0c111c');
+        ctx.fillStyle = deck;
+        roundRect(ctx, land.x, land.y, land.w, land.h, land.rx ?? 46);
+        ctx.fill();
+        ctx.strokeStyle = `${biome?.accent ?? '#8fb8ff'}cc`;
+        ctx.lineWidth = 2.5;
+        roundRect(ctx, land.x + 3, land.y + 3, land.w - 6, land.h - 6, land.rx ?? 46);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(140, 200, 255, 0.14)';
+        for (let plate = 0; plate < 4; plate += 1) {
+          ctx.fillRect(land.x + 18, land.y + 18 + plate * 22, land.w - 36, 2);
+        }
+        ctx.fillStyle = biome?.accent ?? '#8fb8ff';
+        for (const corner of [[land.x + 12, land.y + 12], [land.x + land.w - 12, land.y + 12], [land.x + 12, land.y + land.h - 12], [land.x + land.w - 12, land.y + land.h - 12]]) {
+          ctx.beginPath();
+          ctx.arc(corner[0], corner[1], 3.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        continue;
+      }
+      if (land.shape === 'disc') {
+        ctx.fillStyle = biome?.ground?.[1] ?? '#1b242f';
+        ctx.beginPath();
+        ctx.ellipse(land.x + land.w / 2, land.y + land.h / 2, land.w / 2, land.h / 2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `${biome?.accent ?? '#f4b942'}88`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(land.x + land.w / 2, land.y + land.h / 2, land.w / 2 - 6, land.h / 2 - 6, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        continue;
+      }
+      // Island: a sand shelf, then the city's own green or rock plateau.
+      const rx = land.rx ?? 100;
+      ctx.fillStyle = 'rgba(4, 8, 10, 0.42)';
+      roundRect(ctx, land.x + 8, land.y + 16, land.w, land.h, rx);
+      ctx.fill();
+      ctx.fillStyle = biome?.roadLine ?? 'rgba(240, 226, 180, 0.4)';
+      roundRect(ctx, land.x, land.y, land.w, land.h, rx);
+      ctx.fill();
+      ctx.fillStyle = biome?.ground?.[1] ?? '#1b242f';
+      roundRect(ctx, land.x + 18, land.y + 18, land.w - 36, land.h - 36, Math.max(20, rx - 14));
+      ctx.fill();
+      ctx.save();
+      ctx.globalAlpha = 0.22;
+      ctx.strokeStyle = biome?.grass ?? '#2a7a4a';
+      ctx.lineWidth = 10;
+      roundRect(ctx, land.x + 20, land.y + 20, land.w - 40, land.h - 40, Math.max(20, rx - 16));
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (layout?.space) {
+      ctx.save();
+      ctx.globalAlpha = 0.3;
+      ctx.strokeStyle = biome?.accent ?? '#8fb8ff';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([8, 22]);
+      ctx.strokeRect(20, 20, world.w - 40, world.h - 40);
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+
+  /** Rivers, harbors, canals and lakes: each city's own animated water. */
   drawWater(ctx, layout) {
     const biome = layout?.biome;
     const features = layout?.water ?? [];
+    const tracePath = (points, width) => {
+      if (!points?.length) return;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let index = 1; index < points.length; index += 1) ctx.lineTo(points[index].x, points[index].y);
+      ctx.strokeStyle = biome?.waterDeep ?? '#0d3a4a';
+      ctx.lineWidth = width;
+      ctx.stroke();
+      ctx.strokeStyle = biome?.water ?? '#1d5f78';
+      ctx.lineWidth = Math.max(6, width - 14);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(240, 250, 255, ${0.16 + Math.sin(this.time * 0.8) * 0.05})`;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([18, 34]);
+      ctx.lineDashOffset = -(this.time * 26) % 52;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    };
+    for (const path of layout?.waterPaths ?? []) tracePath(path.points, path.width ?? 120);
+    for (const canal of layout?.canals ?? []) tracePath(canal.points, 36);
+    for (const [index, ring] of (layout?.waterRings ?? []).entries()) {
+      ctx.save();
+      ctx.strokeStyle = biome?.waterDeep ?? '#0d3a4a';
+      ctx.lineWidth = ring.width ?? 30;
+      ctx.beginPath();
+      ctx.ellipse(ring.x, ring.y, ring.rx, ring.ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = biome?.water ?? '#1d5f78';
+      ctx.lineWidth = Math.max(8, (ring.width ?? 30) - 10);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(255,255,255,${0.2 + Math.sin(this.time + index) * 0.06})`;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([12, 26]);
+      ctx.lineDashOffset = -(this.time * 20) % 38;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
     if (!features.length) return;
     for (const [index, feature] of features.entries()) {
       if (feature.shape === 'lake') {
@@ -1025,9 +1238,23 @@ export class CityMap {
     const bridges = layout?.bridges ?? [];
     if (!bridges.length) return;
     for (const bridge of bridges) {
+      // A bridge unlocks with the far shore: until then it is a dashed plan.
+      const open = !bridge.gates || bridge.gates.every((id) => this.state?.districts?.[id]?.unlocked);
+      ctx.save();
+      ctx.globalAlpha = open ? 1 : 0.44;
       ctx.fillStyle = 'rgba(22, 28, 36, 0.96)';
       roundRect(ctx, bridge.x, bridge.y, bridge.w, bridge.h, 6);
       ctx.fill();
+      if (!open) {
+        ctx.strokeStyle = layout?.biome?.accent ?? '#f5c451';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([10, 10]);
+        roundRect(ctx, bridge.x + 2, bridge.y + 2, bridge.w - 4, bridge.h - 4, 5);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+        continue;
+      }
       ctx.fillStyle = layout?.biome?.roadLine ?? 'rgba(244, 185, 66, 0.35)';
       const horizontal = bridge.w > bridge.h;
       for (let step = 10; step < (horizontal ? bridge.w : bridge.h) - 8; step += 16) {
@@ -1037,6 +1264,166 @@ export class CityMap {
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
       ctx.lineWidth = 2;
       ctx.strokeRect(bridge.x + 1, bridge.y + 1, bridge.w - 2, bridge.h - 2);
+      ctx.restore();
+    }
+  }
+
+  /** Animated ferries on an island city's sea lanes. */
+  drawFerries(ctx, layout) {
+    const zones = this.zoneState();
+    for (const [index, ferry] of (layout?.ferries ?? []).entries()) {
+      if (ferry.zone !== undefined && zones[ferry.zone] && !zones[ferry.zone].unlocked) continue;
+      const points = ferry.points ?? [ferry.from, ferry.to];
+      ctx.save();
+      ctx.strokeStyle = `${ferry.color ?? '#6fd8f5'}55`;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([12, 16]);
+      ctx.lineDashOffset = -(this.time * 14) % 28;
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let step = 1; step < points.length; step += 1) ctx.lineTo(points[step].x, points[step].y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const t = (this.time * (ferry.speed ?? 0.014) + index * 0.37) % 1;
+      const at = pointAlong(points, t);
+      const ahead = pointAlong(points, Math.min(1, t + 0.01));
+      ctx.translate(at.x, at.y);
+      ctx.rotate(Math.atan2(ahead.y - at.y, ahead.x - at.x));
+      ctx.fillStyle = 'rgba(4, 8, 12, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(0, 7, 20, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f2f6fb';
+      ctx.beginPath();
+      ctx.moveTo(17, 0);
+      ctx.lineTo(-10, -9);
+      ctx.lineTo(-10, 9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = ferry.color ?? '#6fd8f5';
+      ctx.fillRect(-7, -5, 10, 10);
+      ctx.restore();
+    }
+  }
+
+  /** Cargo barges sliding along the delta's river and canals. */
+  drawBarges(ctx, layout) {
+    for (const [index, barge] of (layout?.barges ?? []).entries()) {
+      const points = barge.points ?? [];
+      if (points.length < 2) continue;
+      const t = (this.time * (barge.speed ?? 0.012) + index * 0.31) % 1;
+      const at = pointAlong(points, t);
+      const ahead = pointAlong(points, Math.min(1, t + 0.01));
+      ctx.save();
+      ctx.translate(at.x, at.y);
+      ctx.rotate(Math.atan2(ahead.y - at.y, ahead.x - at.x));
+      ctx.fillStyle = 'rgba(4, 8, 10, 0.4)';
+      ctx.beginPath();
+      ctx.ellipse(0, 8, 27, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = barge.color ?? '#d9a06b';
+      roundRect(ctx, -22, -10, 44, 20, 5);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(20, 26, 32, 0.8)';
+      roundRect(ctx, -14, -6, 20, 12, 3);
+      ctx.fill();
+      ctx.fillStyle = '#f2e6c8';
+      ctx.fillRect(12, -4, 7, 8);
+      ctx.restore();
+    }
+  }
+
+  /** Shipping locks on the delta canals. */
+  drawLocks(ctx, layout) {
+    for (const [index, lock] of (layout?.locks ?? []).entries()) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(24, 32, 38, 0.95)';
+      roundRect(ctx, lock.x, lock.y, lock.w, lock.h, 4);
+      ctx.fill();
+      ctx.strokeStyle = `${layout?.biome?.accent ?? '#5cc8d8'}bb`;
+      ctx.lineWidth = 2;
+      for (let gate = 0; gate < 2; gate += 1) {
+        const y = lock.y + 8 + gate * (lock.h - 16);
+        ctx.beginPath();
+        ctx.moveTo(lock.x + 3, y);
+        ctx.lineTo(lock.x + lock.w - 3, y);
+        ctx.stroke();
+      }
+      ctx.fillStyle = `rgba(140, 240, 255, ${0.25 + Math.sin(this.time * 2 + index) * 0.18})`;
+      ctx.fillRect(lock.x + lock.w / 2 - 2, lock.y + 6, 4, lock.h - 12);
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Fog of war over expansion zones that are still locked. The cloud bank
+   * covers the whole territory (ring or island regions) and names the next
+   * district that opens it.
+   */
+  drawZoneFog(ctx, layout) {
+    const zones = this.zoneState();
+    const currency = this.city?.currency ?? 'cash';
+    for (const zone of zones) {
+      if (zone.unlocked) continue;
+      const lockedInZone = (zone.districts ?? []).filter((id) => !this.state?.districts?.[id]?.unlocked);
+      const districtName = DISTRICT_BY_ID[lockedInZone[0]]?.name ?? zone.label;
+      ctx.save();
+      ctx.fillStyle = 'rgba(72, 84, 102, 0.52)';
+      if (zone.ring) {
+        ctx.beginPath();
+        ctx.arc(zone.ring.x, zone.ring.y, zone.ring.r1, 0, Math.PI * 2);
+        ctx.arc(zone.ring.x, zone.ring.y, zone.ring.r0, 0, Math.PI * 2, true);
+        ctx.fill();
+      } else {
+        for (const region of zone.regions ?? []) {
+          roundRect(ctx, region.x, region.y, region.w, region.h, 90);
+          ctx.fill();
+        }
+      }
+      // Drifting cloud puffs give the fog depth without hiding its edge.
+      ctx.save();
+      ctx.beginPath();
+      if (zone.ring) {
+        ctx.arc(zone.ring.x, zone.ring.y, zone.ring.r1, 0, Math.PI * 2);
+        ctx.arc(zone.ring.x, zone.ring.y, zone.ring.r0, 0, Math.PI * 2, true);
+      } else {
+        for (const region of zone.regions ?? []) roundRect(ctx, region.x, region.y, region.w, region.h, 90);
+      }
+      ctx.clip();
+      for (let puff = 0; puff < 18; puff += 1) {
+        const phase = this.time * 0.05 + puff * 1.7;
+        const px = (zone.regions?.[0]?.x ?? zone.ring.x - zone.ring.r1) + ((phase * 90) % (zone.regions?.[0]?.w ?? zone.ring.r1 * 2));
+        const py = (zone.regions?.[0]?.y ?? zone.ring.y - zone.ring.r1) + ((puff * 167) % (zone.regions?.[0]?.h ?? zone.ring.r1 * 2));
+        ctx.fillStyle = `rgba(190, 204, 220, ${0.05 + (puff % 3) * 0.02})`;
+        ctx.beginPath();
+        ctx.ellipse(px, py, 130 + (puff % 4) * 34, 54 + (puff % 3) * 22, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      const label = zone.ring
+        ? { x: zone.ring.x, y: zone.ring.y + (zone.ring.r0 + zone.ring.r1) / 2 }
+        : zone.regions?.[0]
+          ? { x: zone.regions[0].x + zone.regions[0].w / 2, y: zone.regions[0].y + zone.regions[0].h / 2 }
+          : { x: 0, y: 0 };
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(9, 13, 20, 0.86)';
+      roundRect(ctx, label.x - 150, label.y - 46, 300, 92, 14);
+      ctx.fill();
+      ctx.strokeStyle = `${layout?.biome?.accent ?? '#f5c451'}aa`;
+      ctx.lineWidth = 2;
+      roundRect(ctx, label.x - 150, label.y - 46, 300, 92, 14);
+      ctx.stroke();
+      ctx.fillStyle = layout?.biome?.accent ?? '#f5c451';
+      ctx.font = '700 14px system-ui, sans-serif';
+      ctx.fillText(`🔒 ${zone.label}`.toUpperCase(), label.x, label.y - 18);
+      ctx.fillStyle = 'rgba(255,255,255,0.82)';
+      ctx.font = '600 12px system-ui, sans-serif';
+      ctx.fillText(`Unlock ${districtName}`, label.x, label.y + 5);
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.font = '500 10px system-ui, sans-serif';
+      ctx.fillText(zone.unlockCost > 0 ? `Survey estimate ${this.money(currency, zone.unlockCost)}` : 'Surveyed territory', label.x, label.y + 26);
+      ctx.textAlign = 'start';
+      ctx.restore();
     }
   }
 
@@ -1044,6 +1431,22 @@ export class CityMap {
   drawScenery(ctx, layout) {
     const palette = layout?.biome?.foliage ?? { trunk: '#3b2d21', dark: '#1d3728', mid: '#264734', light: '#315840' };
     for (const item of layout?.scenery ?? []) {
+      if (item.kind === 'shard') {
+        ctx.save();
+        ctx.translate(item.x, item.y);
+        ctx.fillStyle = `${layout?.biome?.accent ?? '#8fb8ff'}33`;
+        ctx.beginPath();
+        ctx.moveTo(0, -item.r * 2.4);
+        ctx.lineTo(item.r, item.r);
+        ctx.lineTo(-item.r, item.r);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = `${layout?.biome?.accent ?? '#8fb8ff'}99`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
       if (item.kind === 'shrub') {
         ctx.fillStyle = palette.dark;
         ctx.beginPath();
@@ -1143,6 +1546,48 @@ export class CityMap {
       ctx.arc(ring.x, ring.y, (ring.r + (ring.island ?? ring.r * 0.45)) / 2, 0, Math.PI * 2);
       ctx.stroke();
     }
+    // Highway switchbacks, radial transit spokes, docking arms and rail lines.
+    const trace = (points, width, dash = null) => {
+      if (!points?.length) return;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let index = 1; index < points.length; index += 1) ctx.lineTo(points[index].x, points[index].y);
+      ctx.strokeStyle = 'rgba(3, 5, 8, 0.55)';
+      ctx.lineWidth = width + 8;
+      ctx.stroke();
+      ctx.strokeStyle = surface;
+      ctx.lineWidth = width;
+      ctx.stroke();
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 2;
+      ctx.setLineDash(dash ?? [26, 22]);
+      ctx.lineDashOffset = -(this.time * 22) % 48;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    };
+    for (const path of layout?.paths ?? []) trace(path.points, path.width ?? 42);
+    for (const connector of layout?.connectors ?? []) trace(connector.points, connector.width ?? 24, [10, 12]);
+    for (const rail of layout?.railPaths ?? []) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(10, 14, 20, 0.85)';
+      ctx.lineWidth = rail.width ?? 20;
+      ctx.beginPath();
+      ctx.moveTo(rail.points[0].x, rail.points[0].y);
+      for (let index = 1; index < rail.points.length; index += 1) ctx.lineTo(rail.points[index].x, rail.points[index].y);
+      ctx.stroke();
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 3;
+      ctx.setLineDash([14, 16]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+    for (const spoke of layout?.spokes ?? []) trace([{ x: spoke.x1, y: spoke.y1 }, { x: spoke.x2, y: spoke.y2 }], 16, [8, 18]);
     this.drawBridges(ctx, layout);
   }
 
@@ -1169,7 +1614,8 @@ export class CityMap {
   }
 
   drawDistrict(ctx, district, unlocked) {
-    const { rect, theme } = district;
+    const { theme } = district;
+    const rect = this.districtArea(district);
     ctx.save();
 
     ctx.shadowColor = 'rgba(0,0,0,0.45)';
@@ -1549,7 +1995,7 @@ export class CityMap {
 
   /** A locked district is fogged, gated and labelled — no per-building detail. */
   drawLockedDistrict(ctx, district) {
-    const { rect } = district;
+    const rect = this.districtArea(district);
     ctx.save();
     ctx.fillStyle = 'rgba(5, 8, 13, 0.9)';
     roundRect(ctx, rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 8, 20);
@@ -1624,6 +2070,7 @@ export class CityMap {
    */
   drawSupplyRoutes(ctx) {
     if (!this.state || !this.city) return;
+    const world = this.layout?.world ?? this.world ?? WORLD;
     const infos = supplyRoutesForCity(this.state, this.city.id);
     for (const info of infos) {
       const outgoing = info.route.from === this.city.id;
@@ -1633,12 +2080,12 @@ export class CityMap {
       const edge = hash % 4;
       const margin = 34;
       const gate = edge === 0
-        ? { x: margin, y: Math.max(margin, Math.min(WORLD.h - margin, endpoint.y)) }
+        ? { x: margin, y: Math.max(margin, Math.min(world.h - margin, endpoint.y)) }
         : edge === 1
-          ? { x: WORLD.w - margin, y: Math.max(margin, Math.min(WORLD.h - margin, endpoint.y)) }
+          ? { x: world.w - margin, y: Math.max(margin, Math.min(world.h - margin, endpoint.y)) }
           : edge === 2
-            ? { x: Math.max(margin, Math.min(WORLD.w - margin, endpoint.x)), y: margin }
-            : { x: Math.max(margin, Math.min(WORLD.w - margin, endpoint.x)), y: WORLD.h - margin };
+            ? { x: Math.max(margin, Math.min(world.w - margin, endpoint.x)), y: margin }
+            : { x: Math.max(margin, Math.min(world.w - margin, endpoint.x)), y: world.h - margin };
       const start = outgoing ? endpoint : gate;
       const end = outgoing ? gate : endpoint;
       const dx = end.x - start.x;
@@ -1700,12 +2147,35 @@ export class CityMap {
 
   drawTraffic(ctx, dtMs, layout) {
     const speedFactor = (dtMs / 1000) * 40;
+    const colors = layout?.biome?.cars ?? ['#e0574f', '#f5c451', '#6fd8f5', '#9fb0c9', '#62c98a', '#c58bf0'];
+    // Ring roads, spokes and switchbacks are polylines: cars follow those.
+    const paths = layout?.trafficPaths ?? [];
+    if (paths.length) {
+      for (const car of this.cars) {
+        car.offset = (car.offset + car.speed * speedFactor * 0.1 * car.direction + 2000) % 2000;
+        const path = paths[car.index % paths.length];
+        if (!path || path.length < 2) continue;
+        const t = ((car.offset / 2000) + car.index * 0.117) % 1;
+        const at = pointAlong(path, t);
+        const ahead = pointAlong(path, (t + 0.006) % 1);
+        ctx.save();
+        ctx.translate(at.x, at.y);
+        ctx.rotate(Math.atan2(ahead.y - at.y, ahead.x - at.x));
+        ctx.fillStyle = colors[car.index % colors.length];
+        roundRect(ctx, -11, -5, 22, 10, 4);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.fillRect(4, -3, 5, 6);
+        ctx.restore();
+      }
+      return;
+    }
     // Every lane is one of the active city's generated road centers, so the
     // cars always follow the roads that city actually has.
     const roadsY = layout?.traffic?.horizontal ?? [];
     const roadsX = layout?.traffic?.vertical ?? [];
     if (!roadsY.length || !roadsX.length) return;
-    const colors = layout?.biome?.cars ?? ['#e0574f', '#f5c451', '#6fd8f5', '#9fb0c9', '#62c98a', '#c58bf0'];
+    const world = layout?.world ?? this.world ?? WORLD;
 
     for (const car of this.cars) {
       car.offset = (car.offset + car.speed * speedFactor * 0.1 * car.direction + 2000) % 2000;
@@ -1713,7 +2183,7 @@ export class CityMap {
       let x;
       let y;
       if (car.axis === 'h') {
-        x = (along * 1.6) % WORLD.w;
+        x = (along * 1.6) % world.w;
         y = roadsY[car.lane % roadsY.length] + (car.direction > 0 ? 12 : -12);
         ctx.save();
         ctx.translate(x, y);
@@ -1727,7 +2197,7 @@ export class CityMap {
       } else {
         const laneIndex = car.lane % roadsX.length;
         x = roadsX[laneIndex] + (car.direction > 0 ? 12 : -12);
-        y = (along * 1.2) % WORLD.h;
+        y = (along * 1.2) % world.h;
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(Math.PI / 2);
@@ -1746,6 +2216,8 @@ export class CityMap {
   drawLandmark(ctx, layout) {
     const landmark = layout?.landmark;
     if (!landmark) return;
+    const zone = layout.zones?.[landmark.zone ?? 0];
+    if (zone && this.zoneState().find((item) => item.id === zone.id)?.unlocked === false) return;
     const { x, y, r } = landmark;
     const biome = layout.biome;
     const t = this.time;
@@ -1796,7 +2268,8 @@ export class CityMap {
     const fade = age < 320 ? age / 320 : age > 4200 ? 1 - (age - 4200) / 400 : 1;
     const { x, y, r } = layout.landmark;
     const width = 310;
-    const bx = Math.max(8, Math.min(WORLD.w - width - 8, x - width / 2));
+    const world = layout?.world ?? this.world ?? WORLD;
+    const bx = Math.max(8, Math.min(world.w - width - 8, x - width / 2));
     const by = Math.max(8, y - r - 128);
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, fade));
@@ -1830,8 +2303,9 @@ export class CityMap {
     for (const person of this.people) {
       person.x += person.vx * (dtMs / 1000);
       person.y += person.vy * (dtMs / 1000);
-      if (person.x < 40 || person.x > WORLD.w - 40) person.vx *= -1;
-      if (person.y < 40 || person.y > WORLD.h - 40) person.vy *= -1;
+      const world = this.layout?.world ?? this.world ?? WORLD;
+      if (person.x < 40 || person.x > world.w - 40) person.vx *= -1;
+      if (person.y < 40 || person.y > world.h - 40) person.vy *= -1;
       ctx.fillStyle = colors[person.colorIndex % colors.length];
       ctx.globalAlpha = 0.75;
       ctx.beginPath();

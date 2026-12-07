@@ -19,10 +19,12 @@ import {
   SUPPLY_CHAIN_DEFAULTS,
   betaFromRows,
   cityGenerationFromRows,
+  cityMapOverridesFromRows,
   currencyExchangeFromRows,
   economyFromRows,
   normalizeBetaConfig,
   normalizeCityGenerationConfig,
+  normalizeCityMapOverrides,
   normalizeCurrencyExchangeConfig,
   normalizeEconomyConfig,
   normalizePrestigeConfig,
@@ -400,6 +402,7 @@ export function cachedGameConfig() {
   const cachedExchange = normalizeCurrencyExchangeConfig(readConfigCache()?.currencyExchange);
   const cachedSupply = normalizeSupplyChainConfig(readConfigCache()?.supplyChain);
   const cachedCity = normalizeCityGenerationConfig(readConfigCache()?.cityGeneration);
+  const cachedCityMap = normalizeCityMapOverrides(readConfigCache()?.cityMapOverrides);
   const cachedPrestige = normalizePrestigeConfig(readConfigCache()?.prestige);
   const cachedBeta = normalizeBetaConfig(readConfigCache()?.beta);
   return {
@@ -407,6 +410,7 @@ export function cachedGameConfig() {
     currencyExchange: { ...CURRENCY_EXCHANGE_DEFAULTS, ...cachedExchange },
     supplyChain: { ...SUPPLY_CHAIN_DEFAULTS, ...cachedSupply },
     cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...cachedCity },
+    cityMapOverrides: cachedCityMap,
     prestige: { ...PRESTIGE_TUNING_DEFAULTS, ...cachedPrestige },
     beta: withBetaDefaults(cachedBeta),
   };
@@ -782,6 +786,7 @@ export async function fetchGameConfig() {
   const cachedExchange = normalizeCurrencyExchangeConfig(readConfigCache()?.currencyExchange);
   const cachedSupply = normalizeSupplyChainConfig(readConfigCache()?.supplyChain);
   const cachedCity = normalizeCityGenerationConfig(readConfigCache()?.cityGeneration);
+  const cachedCityMap = normalizeCityMapOverrides(readConfigCache()?.cityMapOverrides);
   const cachedPrestige = normalizePrestigeConfig(readConfigCache()?.prestige);
   const cachedBeta = normalizeBetaConfig(readConfigCache()?.beta);
   const fallback = () => ({
@@ -789,9 +794,10 @@ export async function fetchGameConfig() {
     currencyExchange: { ...exchangeDefaults, ...cachedExchange },
     supplyChain: { ...supplyDefaults, ...cachedSupply },
     cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...cachedCity },
+    cityMapOverrides: cachedCityMap,
     prestige: { ...PRESTIGE_TUNING_DEFAULTS, ...cachedPrestige },
     beta: withBetaDefaults(cachedBeta),
-    source: Object.keys(cached).length || Object.keys(cachedExchange).length || Object.keys(cachedSupply).length || Object.keys(cachedCity).length || Object.keys(cachedPrestige).length ? 'cache' : 'defaults',
+    source: Object.keys(cached).length || Object.keys(cachedExchange).length || Object.keys(cachedSupply).length || Object.keys(cachedCity).length || Object.keys(cachedCityMap).length || Object.keys(cachedPrestige).length ? 'cache' : 'defaults',
   });
   if (reportsOffline()) console.info('Cloud: the platform reports offline, trying anyway');
 
@@ -821,16 +827,18 @@ export async function fetchGameConfig() {
   const remoteExchange = currencyExchangeFromRows(rows);
   const remoteSupply = supplyChainFromRows(rows);
   const remoteCity = cityGenerationFromRows(rows);
+  const remoteCityMap = cityMapOverridesFromRows(rows);
   const remotePrestige = prestigeFromRows(rows);
   const remoteBeta = betaFromRows(rows);
   // No tuning values yet: the built-in defaults ARE the live values, and a
   // stale cache must not be applied over a table that was just read.
-  if (!Object.keys(remote).length && !Object.keys(remoteExchange).length && !Object.keys(remoteSupply).length && !Object.keys(remoteCity).length && !Object.keys(remotePrestige).length && !Object.keys(remoteBeta).length) {
+  if (!Object.keys(remote).length && !Object.keys(remoteExchange).length && !Object.keys(remoteSupply).length && !Object.keys(remoteCity).length && !Object.keys(remoteCityMap).length && !Object.keys(remotePrestige).length && !Object.keys(remoteBeta).length) {
     return {
       economy: { ...defaults },
       currencyExchange: { ...exchangeDefaults },
       supplyChain: { ...supplyDefaults },
       cityGeneration: { ...CITY_GENERATION_DEFAULTS },
+      cityMapOverrides: {},
       prestige: { ...PRESTIGE_TUNING_DEFAULTS },
       beta: withBetaDefaults({}),
       source: 'defaults',
@@ -840,6 +848,7 @@ export async function fetchGameConfig() {
   console.log('[game_config] parsed currency_exchange:', JSON.stringify(remoteExchange));
   console.log('[game_config] parsed supply_chain_routes:', JSON.stringify(remoteSupply));
   console.log('[game_config] parsed city_generation_config:', JSON.stringify(remoteCity));
+  console.log('[game_config] parsed city_map_overrides:', JSON.stringify(remoteCityMap));
   console.log('[game_config] parsed prestige:', JSON.stringify(remotePrestige));
   console.log('[game_config] parsed beta:', JSON.stringify(remoteBeta));
   const config = {
@@ -847,6 +856,7 @@ export async function fetchGameConfig() {
     currencyExchange: { ...exchangeDefaults, ...remoteExchange },
     supplyChain: { ...supplyDefaults, ...remoteSupply },
     cityGeneration: { ...CITY_GENERATION_DEFAULTS, ...remoteCity },
+    cityMapOverrides: remoteCityMap,
     prestige: { ...PRESTIGE_TUNING_DEFAULTS, ...remotePrestige },
     beta: withBetaDefaults(remoteBeta),
     source: 'remote',

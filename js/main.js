@@ -56,9 +56,14 @@ import { isNativePlatform } from './net/nativeBridge.js';
 import * as Support from './core/incidentSupport.js';
 import { playSound } from './core/audio.js';
 import { CityMap } from './render/city.js';
+import { applyCityMapOverrides, loadCityMapManifest } from './map/cities.js';
 import { InteriorView } from './render/interior.js';
 import * as UI from './ui/screens.js';
 import * as WorldUI from './ui/worldScreens.js';
+
+// The 25-city manifest loads in the background: the built-in blueprint paints
+// the first frame, then any updated file re-lays the active city.
+const cityManifestReady = loadCityMapManifest().catch(() => null);
 
 const game = {
   state: null,
@@ -2570,12 +2575,13 @@ function refreshGameConfig() {
       const prestige = applyPrestigeConfig(config?.prestige);
       const beta = applyBetaConfig(config?.beta);
       const cityGeneration = applyCityGenerationConfig(config?.cityGeneration);
-      // The active city repaints from the new generation config; a name or
-      // landmark override lands without a rebuild or a relaunch.
+      const cityMapOverrides = applyCityMapOverrides(config?.cityMapOverrides);
+      // The active city repaints from the new map overrides; an archetype,
+      // palette or expansion-cost edit lands without a relaunch.
       game.cityMap?.setState(game.state);
       console.log(
         `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000} · exchange_enabled=${currencyExchange.enabled} · supply_chain_enabled=${supplyChain.enabled} · beta_top_up=${beta.enabled && beta.reusable}`,
-        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain, prestige, beta, cityGeneration },
+        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain, prestige, beta, cityGeneration, cityMapOverrides },
       );
       return config;
     })
@@ -2588,6 +2594,8 @@ function refreshGameConfig() {
       applyPrestigeConfig(cached.prestige);
       applyBetaConfig(cached.beta);
       applyCityGenerationConfig(cached.cityGeneration);
+      applyCityMapOverrides(cached.cityMapOverrides);
+      game.cityMap?.setState(game.state);
       console.warn('Remote game_config unavailable, using the cached tuning:', error?.message ?? error);
       return null;
     });
@@ -2603,6 +2611,7 @@ async function start() {
   applyPrestigeConfig(cachedConfig.prestige);
   applyBetaConfig(cachedConfig.beta);
   applyCityGenerationConfig(cachedConfig.cityGeneration);
+  applyCityMapOverrides(cachedConfig.cityMapOverrides);
   // The server is authoritative when reachable: its save wins over the local
   // cache, which only exists for offline play and recovery.
   let server = null;
@@ -2702,6 +2711,7 @@ async function start() {
 
   game.cityMap = new CityMap($('city-canvas'), { onPick: handlePick });
   game.cityMap.setState(game.state);
+  cityManifestReady.then(() => game.cityMap?.setState(game.state));
   game.interior = new InteriorView($('interior-canvas'), {
     onStation: (index) => {
       if (!game.businessId) return;

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { applyCityGenerationConfig as applyCityFromConfig } from '../js/data/config.js';
 
 /**
@@ -93,19 +94,40 @@ import * as Bunkers from '../js/core/bunkers.js';
 import * as Net from '../js/net/server.js';
 import { CITIES, CITY_BY_ID, PRESTIGE, prestigeMultiplier } from '../js/data/world.js';
 import {
-  CITY_ARCHETYPES,
   CITY_BIOMES,
   CITY_GENERATION_DEFAULTS,
   applyCityGenerationConfig,
   cityBiome,
   cityGenerationConfig,
   cityGenerationFromRows,
-  cityLayout,
   citySeed,
   mulberry32,
   normalizeCityGenerationConfig,
-  WORLD_SIZE,
 } from '../js/data/cityGen.js';
+import {
+  ARCHETYPE_WORLD,
+  CITY_MAP_ARCHETYPES,
+  CITY_MAP_ARCHETYPE_BY_ID,
+} from '../js/map/archetypes.js';
+import {
+  applyCityMapOverrides,
+  cityMapEntry,
+  cityMapManifestSeed,
+  cityMapOverridesFromRows,
+  defaultCityBlueprint,
+  loadCityMapManifest,
+  normalizeCityMapManifest,
+  normalizeCityMapOverrides,
+  setCityMapManifest,
+} from '../js/map/cities.js';
+import {
+  cityLayout,
+  cityPanBounds,
+  cityZoneState,
+  lockedZoneAt,
+} from '../js/map/layout.js';
+import { arrangeSlots, districtMetrics } from '../js/map/geometry.js';
+import { WorldCamera } from '../js/map/camera.js';
 import { BUNKERS, BUNKER_CHALLENGE_MS, BUNKER_COOLDOWN_MS } from '../js/data/bunkers.js';
 import { prestigeInfo } from '../js/core/meta.js';
 
@@ -3506,11 +3528,7 @@ check('secrets: ten monolith taps inside five seconds fire the fireworks', () =>
 
 /* ------------------------------------------------ city map generation */
 
-const CITY_MAP_OPTS = {
-  districts: DISTRICTS,
-  world: WORLD_SIZE,
-  monument: { x: 1200, y: 330 },
-};
+const CITY_MAP_OPTS = { districts: DISTRICTS };
 
 check('city map: config.js re-exports the live city generation tuner for main.js', () => {
   assert(typeof applyCityFromConfig === 'function', 'main.js can apply the live city generation config');
@@ -3548,89 +3566,189 @@ check('city map: 25 distinct biomes, palettes and landmarks, no two neighbours a
   assert(cityBiome(25).theme === 'golden-elysium', 'city 25 is golden elysium');
 });
 
-check('city map: City 1 is locked to the classic grid until the first prestige', () => {
-  const locked = cityLayout(1, 0, CITY_MAP_OPTS);
-  assert(locked.locked && locked.archetype.id === 'classic-grid', 'classic onboarding map');
-  assert(locked.landmark.key === 'clocktower', 'the clocktower still stands');
-  const evolved = cityLayout(1, 1, CITY_MAP_OPTS);
-  assert(!evolved.locked, 'the first prestige unlocks the city');
-  assert(evolved.archetype.id === 'classic-grid', 'subtle keeps the road archetype recognizable');
-  assert(evolved.roads.length > 0 && evolved.landmark.key === 'clocktower', 'the grid and clocktower stay');
-  const shifted = evolved.plots.area1;
-  assert(shifted && typeof shifted.flow === 'string', 'secondary plots shift per prestige');
-  const unlockedByConfig = cityLayout(1, 0, {
-    ...CITY_MAP_OPTS,
-    config: { lockCity1OnPrestige: false },
-  });
-  assert(!unlockedByConfig.locked, 'the live config can unlock City 1');
+check('city map: the manifest defines all 25 cities, five archetypes and three zones each', () => {
+  const manifest = cityMapManifestSeed();
+  assert(manifest.cities.length === 25, '25 city blueprints');
+  assert(manifest.cities.every((city, index) => city.id === `city_${index + 1}` && city.number === index + 1), 'city_1 … city_25');
+  const archetypes = new Set(manifest.cities.map((city) => city.archetype));
+  assert(archetypes.size === 5, 'all five spatial archetypes are used');
+  for (const archetype of CITY_MAP_ARCHETYPES) {
+    assert(manifest.cities.some((city) => city.archetype === archetype.id), `${archetype.id} appears`);
+  }
+  const landmarkKeys = new Set(manifest.cities.map((city) => city.landmark.key));
+  assert(landmarkKeys.size === 25, 'every city has its own landmark');
+  for (const city of manifest.cities) {
+    assert(Object.keys(city.districtPlan).length === 7, `${city.id} maps all seven district ids`);
+    assert(city.expansionZones.length === 3, `${city.id} has three expansion zones`);
+    assert(city.expansionZones.every((zone, index) => zone.id === `zone${index + 1}`), `${city.id} zone ids`);
+    assert(city.expansionZones.every((zone) => Number.isFinite(zone.unlockCost) && zone.unlockCost >= 0), `${city.id} costs`);
+    assert(city.biome.ground.length === 2 && city.biome.accent.startsWith('#'), `${city.id} palette`);
+  }
+  const onDisk = JSON.parse(readFileSync(new URL('../data/cities_25.json', import.meta.url), 'utf8'));
+  assert(onDisk.cities.length === 25, 'the shipped JSON holds 25 cities');
+  assert(onDisk.cities.every((city, index) => (
+    city.archetype === manifest.cities[index].archetype
+    && city.biome.id === manifest.cities[index].biome.id
+    && city.landmark.key === manifest.cities[index].landmark.key
+  )), 'the shipped JSON matches the built-in blueprint');
 });
 
-check('city map: subtle shuffles plots, parks and props while full redraws the roads', () => {
-  const a = cityLayout(7, 1, CITY_MAP_OPTS);
-  const b = cityLayout(7, 2, CITY_MAP_OPTS);
-  assert(a.archetype.id === b.archetype.id, 'subtle keeps the city archetype');
-  assert(a.biome.theme === b.biome.theme, 'subtle keeps the biome');
-  assert(JSON.stringify(a.plots) !== JSON.stringify(b.plots), 'subtle shifts every plot');
-  assert(JSON.stringify(a.scenery) !== JSON.stringify(b.scenery), 'subtle shifts the props');
-  applyCityGenerationConfig({ prestigeShuffleMode: 'full' });
-  try {
-    const roadsSeen = new Set();
-    for (let prestige = 1; prestige <= 6; prestige += 1) {
-      const layout = cityLayout(7, prestige, CITY_MAP_OPTS);
-      roadsSeen.add(layout.roads.map((road) => `${road.x}:${road.y}:${road.w}:${road.h}`).join('|'));
+check('city map: manifest normalization fills missing cities and rejects unknown archetypes', () => {
+  const normalized = normalizeCityMapManifest({ cities: [
+    { number: 3, name: 'Custom Ridge', archetype: 'not-a-place' },
+  ] });
+  assert(normalized.cities.length === 25, 'missing cities take their defaults');
+  assert(normalized.cities[2].name === 'Custom Ridge', 'a partial entry keeps its name');
+  assert(normalized.cities[2].archetype === defaultCityBlueprint(3).archetype, 'an unknown archetype falls back');
+  assert(normalized.cities[4].landmark.key === defaultCityBlueprint(5).landmark.key, 'untouched cities stay default');
+  setCityMapManifest(null);
+  assert(cityMapEntry(1).archetype === defaultCityBlueprint(1).archetype, 'clearing the manifest restores defaults');
+});
+
+check('city map: district footprints use strips, plazas and L-blocks with clean slots', () => {
+  const shapes = new Set();
+  const slots = arrangeSlots({ x: 0, y: 0, w: 640, h: 420 }, 8, 'lshape');
+  assert(slots.length === 8, 'one slot per business');
+  assert(slots.every((slot) => slot.x >= 0 && slot.y >= 50 && slot.x + slot.w <= 640 && slot.y + slot.h <= 420), 'slots stay inside the plot');
+  for (let a = 0; a < slots.length; a += 1) {
+    for (let b = a + 1; b < slots.length; b += 1) {
+      const first = slots[a];
+      const second = slots[b];
+      assert(first.x + first.w <= second.x + 1 || second.x + second.w <= first.x + 1 || first.y + first.h <= second.y + 1 || second.y + second.h <= first.y + 1, 'slots do not overlap');
     }
-    assert(roadsSeen.size > 1, 'full mode generates a fresh road network per prestige');
-  } finally {
-    applyCityGenerationConfig({ prestigeShuffleMode: 'subtle', cityOverrides: {} });
   }
-  const none = cityGenerationConfig();
-  assert(none.prestigeShuffleMode === 'subtle', 'the live mode is restored');
+  const metrics = districtMetrics(35, 'block');
+  assert(metrics.cols * metrics.rows >= 35 && metrics.w > 300 && metrics.h > 300, 'a 35-business district gets a wide block');
+  for (let city = 1; city <= 25; city += 1) {
+    const layout = cityLayout(city, 0, CITY_MAP_OPTS);
+    for (const district of DISTRICTS) {
+      const record = layout.districts[district.id];
+      shapes.add(record.shape);
+      assert(record.slots.length === district.businessCount, `city ${city}: ${district.id} has a slot per business`);
+      for (const slot of record.slots) {
+        assert(slot.x >= record.rect.x && slot.y >= record.rect.y
+          && slot.x + slot.w <= record.rect.x + record.rect.w
+          && slot.y + slot.h <= record.rect.y + record.rect.h, `city ${city}: ${district.id} slot stays in its footprint`);
+      }
+    }
+  }
+  assert(shapes.size >= 3, 'strips, plazas and L-blocks all appear');
 });
 
-check('city map: every road archetype appears across cities 2–25', () => {
-  const seen = new Set();
-  for (let city = 2; city <= 25; city += 1) seen.add(cityLayout(city, 0, CITY_MAP_OPTS).archetype.id);
-  for (const archetype of CITY_ARCHETYPES.slice(1)) {
-    assert(seen.has(archetype.id), `the ${archetype.id} archetype is used`);
-  }
-  const consecutive = new Set();
-  for (let city = 2; city < 25; city += 1) {
-    consecutive.add(cityLayout(city, 0, CITY_MAP_OPTS).archetype.id);
-  }
-  assert(consecutive.size >= 5, 'the road network actually varies');
+check('city map: each archetype builds its signature geometry', () => {
+  const cityFor = (id) => cityMapManifestSeed().cities.find((city) => city.archetype === id).number;
+  const archipelago = cityLayout(cityFor('archipelago'), 0, CITY_MAP_OPTS);
+  assert(archipelago.ocean && archipelago.land.length >= 7, 'islands in open ocean');
+  assert(archipelago.ferries.length >= 2, 'ferry routes are animated');
+  assert(archipelago.bridges.length >= 6, 'islands are bridged in unlock order');
+  const spiral = cityLayout(cityFor('spiral_metropolis'), 0, CITY_MAP_OPTS);
+  assert(spiral.rings.length >= 4 && spiral.spokes.length >= 8, 'concentric rings and radial spokes');
+  assert(spiral.waterRings.length >= 1, 'a ring canal circles the monument');
+  const canyon = cityLayout(cityFor('canyon_ridge'), 0, CITY_MAP_OPTS);
+  assert(canyon.land.filter((land) => land.shape === 'mesa').length >= 3, 'multi-tier mesas');
+  assert(canyon.paths.length >= 1 && canyon.railPaths.length >= 1, 'switchback highway and rail tunnel');
+  const delta = cityLayout(cityFor('grand_delta'), 0, CITY_MAP_OPTS);
+  assert(delta.waterPaths.length >= 3 && delta.canals.length === 7, 'branching river and canals');
+  assert(delta.locks.length >= 3 && delta.barges.length >= 2, 'locks and cargo barges');
+  const arcology = cityLayout(cityFor('arcology_ring'), 0, CITY_MAP_OPTS);
+  assert(arcology.space && arcology.connectors.length === 7, 'docking arms on an orbital ring');
+  assert(arcology.land.filter((land) => land.shape === 'platform').length === 7, 'seven docked platforms');
 });
 
-check('city map: generated roads, water, parks and landmarks never overlap a district', () => {
-  const hit = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-  for (let city = 2; city <= 25; city += 1) {
+check('city map: all 25 cities lay out seven non-overlapping districts and three zones', () => {
+  for (let city = 1; city <= 25; city += 1) {
     for (let prestige = 0; prestige <= 2; prestige += 1) {
       const layout = cityLayout(city, prestige, CITY_MAP_OPTS);
-      for (const district of DISTRICTS) {
-        for (const road of layout.roads) {
-          assert(!hit(district.rect, road), `city ${city}: a road stays off ${district.id}`);
-        }
-        for (const feature of layout.water) {
-          assert(!hit(district.rect, feature), `city ${city}: water stays off ${district.id}`);
-        }
-        for (const park of layout.parks) {
-          assert(!hit(district.rect, park), `city ${city}: parks stay off ${district.id}`);
+      assert(layout.districtList.length === 7, `city ${city}: seven districts`);
+      assert(layout.world.w === ARCHETYPE_WORLD[layout.archetype.id].w, `city ${city}: archetype world width`);
+      assert(layout.zones.length === 3, `city ${city}: three expansion zones`);
+      assert(layout.zones.map((zone) => zone.districts.length).join(',') === '2,3,2', `city ${city}: zones follow the ladder`);
+      assert(layout.zones.every((zone) => zone.regions.length > 0), `city ${city}: fog regions exist`);
+      for (let a = 0; a < layout.districtList.length; a += 1) {
+        for (let b = a + 1; b < layout.districtList.length; b += 1) {
+          const first = layout.districtList[a].rect;
+          const second = layout.districtList[b].rect;
+          const overlap = first.x < second.x + second.w && first.x + first.w > second.x
+            && first.y < second.y + second.h && first.y + first.h > second.y;
+          assert(!overlap, `city ${city}: ${layout.districtList[a].id} and ${layout.districtList[b].id} never overlap`);
         }
       }
       const landmark = layout.landmark;
       const footprint = { x: landmark.x - landmark.r, y: landmark.y - landmark.r, w: landmark.r * 2, h: landmark.r * 2 };
-      assert(footprint.x > 0 && footprint.y > 0 && footprint.x + footprint.w < WORLD_SIZE.w, 'the landmark stays on the map');
-      for (const district of DISTRICTS) assert(!hit(district.rect, footprint), `city ${city}: landmark clear of ${district.id}`);
-      assert(layout.traffic.horizontal.length > 0 && layout.traffic.vertical.length > 0, 'traffic lanes bind to the roads');
-      for (const lane of layout.traffic.horizontal) {
-        assert(layout.roads.some((road) => road.axis === 'h' && Math.abs(road.y + road.h / 2 - lane) < 1e-6), 'a horizontal lane sits on a road');
-      }
-      for (const lane of layout.traffic.vertical) {
-        assert(layout.roads.some((road) => road.axis === 'v' && Math.abs(road.x + road.w / 2 - lane) < 1e-6), 'a vertical lane sits on a road');
-      }
-      assert(layout.vanX > 0 && layout.vanX < WORLD_SIZE.w, 'the van drives a generated lane');
-      assert(layout.scenery.every((item) => item.x > 0 && item.x < WORLD_SIZE.w), 'props stay on the map');
+      assert(footprint.x > 0 && footprint.y > 0 && footprint.x + footprint.w < layout.world.w && footprint.y + footprint.h < layout.world.h, `city ${city}: landmark stays in the world`);
+      assert(layout.districtList.every((district) => (
+        footprint.x >= district.rect.x + district.rect.w
+        || footprint.x + footprint.w <= district.rect.x
+        || footprint.y >= district.rect.y + district.rect.h
+        || footprint.y + footprint.h <= district.rect.y
+      )), `city ${city}: landmark clear of every district`);
+      assert(layout.vanPath.length >= 2, `city ${city}: the van has a route`);
+      assert(layout.trafficPaths.length >= 1, `city ${city}: traffic has a route`);
+      assert(layout.scenery.every((item) => item.x > 0 && item.x < layout.world.w && item.y > 0 && item.y < layout.world.h), `city ${city}: props stay on the canvas`);
     }
   }
+});
+
+check('city map: prestige reseeds positions, roads and landmark placement', () => {
+  const a = cityLayout(7, 1, CITY_MAP_OPTS);
+  const b = cityLayout(7, 2, CITY_MAP_OPTS);
+  assert(a.seed !== b.seed, 'each run has a fresh seed');
+  assert(JSON.stringify(a.districts.area1.rect) !== JSON.stringify(b.districts.area1.rect), 'district footprints move');
+  const geometryKey = (layout) => JSON.stringify([layout.rings, layout.land, layout.paths, layout.railPaths, layout.waterPaths]);
+  assert(geometryKey(a) !== geometryKey(b), 'roads, rings and terrain rotate');
+  assert(a.landmark.key === b.landmark.key && (a.landmark.x !== b.landmark.x || a.landmark.y !== b.landmark.y), 'the same landmark sits in a new spot');
+  assert(cityLayout(7, 1, CITY_MAP_OPTS) === a, 'the same run is deterministic');
+  const evolved = cityLayout(1, 1, CITY_MAP_OPTS);
+  const evolvedAgain = cityLayout(1, 2, CITY_MAP_OPTS);
+  assert(evolved.archetype.id === 'spiral_metropolis', 'City 1 keeps its spiral identity');
+  assert(JSON.stringify(evolved.districts.area2.rect) !== JSON.stringify(evolvedAgain.districts.area2.rect), 'a new prestige shifts City 1');
+  applyCityGenerationConfig({ prestigeShuffleMode: 'none' });
+  try {
+    const frozenA = cityLayout(4, 1, CITY_MAP_OPTS);
+    const frozenB = cityLayout(4, 2, CITY_MAP_OPTS);
+    assert(frozenA === frozenB || JSON.stringify(frozenA.districts) === JSON.stringify(frozenB.districts), 'the `none` mode can freeze layout variation');
+  } finally {
+    applyCityGenerationConfig({ prestigeShuffleMode: 'subtle', cityOverrides: {} });
+  }
+});
+
+check('city map: expansion zones grow the pan boundary as districts unlock', () => {
+  const state = createInitialState(T0);
+  const layout = cityLayout(1, 0, CITY_MAP_OPTS);
+  const before = cityPanBounds(layout, state);
+  const zones = cityZoneState(layout, state);
+  assert(zones[0].unlocked, 'the starter zone is revealed');
+  assert(!zones[1].unlocked && !zones[2].unlocked, 'outer zones stay fogged');
+  const fogZone = layout.zones[1];
+  const fogPoint = fogZone.ring
+    ? { x: fogZone.ring.x + (fogZone.ring.r0 + fogZone.ring.r1) / 2, y: fogZone.ring.y }
+    : { x: fogZone.regions[0].x + fogZone.regions[0].w / 2, y: fogZone.regions[0].y + fogZone.regions[0].h / 2 };
+  assert(lockedZoneAt(layout, state, fogPoint.x, fogPoint.y)?.id === 'zone2', 'the fog is tappable');
+  state.districts.area3.unlocked = true;
+  const after = cityPanBounds(layout, state);
+  assert(after.w > before.w || after.h > before.h, 'unlocking a district expands the camera bounds');
+  assert(cityZoneState(layout, state)[1].unlocked, 'the middle zone is revealed');
+  // Outside the current territory is genuinely outside the pan boundary.
+  const far = layout.zones[2].regions[0];
+  assert(far.x + far.w > after.x + after.w || far.y + far.h > after.y + after.h, 'the outer zone is not pannable yet');
+});
+
+check('city map: the world camera pans, zooms and clamps to dynamic bounds', () => {
+  const camera = new WorldCamera();
+  const viewport = { w: 1200, h: 800 };
+  camera.setBounds({ x: 100, y: 100, w: 800, h: 600 });
+  camera.x = 4000;
+  camera.y = -2000;
+  camera.scale = 1;
+  camera.clampTo(camera.bounds, viewport);
+  assert(camera.x >= 100 && camera.x <= 900, 'the camera stays inside the x bounds');
+  assert(camera.y >= 100 && camera.y <= 700, 'the camera stays inside the y bounds');
+  const anchor = camera.screenToWorld(600, 400, viewport);
+  camera.zoomAt(1.6, 600, 400, viewport);
+  const anchored = camera.screenToWorld(600, 400, viewport);
+  assert(Math.abs(anchor.x - anchored.x) < 1 && Math.abs(anchor.y - anchored.y) < 1, 'pinch zoom keeps the focal point');
+  camera.fit({ x: 0, y: 0, w: 3400, h: 3400 }, viewport);
+  assert(camera.scale >= camera.minScale && camera.scale <= camera.maxScale, 'overview respects the zoom limits');
 });
 
 check('city map: a layout is cached, so a redraw never regenerates it', () => {
@@ -3640,14 +3758,53 @@ check('city map: a layout is cached, so a redraw never regenerates it', () => {
   assert(first.seed === citySeed(12, 3), 'the layout records its seed');
 });
 
-check('city map: game_config overrides parse from snake_case and JSON text', () => {
+check('city map: city_map_overrides retunes archetype, palette and expansion costs', () => {
+  applyCityMapOverrides({
+    2: { archetype: 'grand_delta', theme: 'neon-tech-hub', expansionCosts: [0, 1234, 5678], name: 'Tradewinds', landmarkName: 'Neon Beacon' },
+  });
+  try {
+    const entry = cityMapEntry(2);
+    assert(entry.archetype === 'grand_delta', 'the archetype is replaced');
+    assert(entry.biome.id === 'neon-tech-hub', 'the biome palette is replaced');
+    assert(entry.name === 'Tradewinds' && entry.landmark.name === 'Neon Beacon', 'names are replaced');
+    assert(entry.expansionZones.map((zone) => zone.unlockCost).join(',') === '0,1234,5678', 'territory costs are replaced');
+    const layout = cityLayout(2, 0, CITY_MAP_OPTS);
+    assert(layout.archetype.id === 'grand_delta' && layout.waterPaths.length >= 3, 'the live archetype reaches the canvas');
+    assert(layout.biome.accent === CITY_BIOMES[4].accent, 'the live palette reaches the canvas');
+    assert(layout.zones[2].unlockCost === 5678, 'the live cost reaches the fog');
+  } finally {
+    applyCityMapOverrides({});
+  }
+  assert(cityMapEntry(2).archetype === defaultCityBlueprint(2).archetype, 'the override is cleared');
+});
+
+check('city map: city_map_overrides parse from game_config rows', () => {
+  const overrides = cityMapOverridesFromRows([
+    { key: 'city_map_overrides', value: { 4: { archetype: 'archipelago', theme: 'golden-elysium', expansion_costs: [0, 100, 200] } } },
+    { key: 'city_map_overrides.city_5.archetype', value: 'spiral_metropolis' },
+    { key: 'city_map_overrides.city_5.expansion_costs', value: [0, 9, 99] },
+    { key: 'city_map_overrides.city_99.archetype', value: 'archipelago' },
+    { key: 'unrelated', value: 'ignored' },
+  ]);
+  assert(overrides[4].archetype === 'archipelago' && overrides[4].theme === 'golden-elysium', 'an object row parses');
+  assert(overrides[4].expansionCosts.join(',') === '0,100,200', 'costs parse from a snake_case array');
+  assert(overrides[5].archetype === 'spiral_metropolis', 'a per-field row parses');
+  assert(overrides[5].expansionCosts.join(',') === '0,9,99', 'per-field costs parse');
+  assert(!overrides[99], 'out-of-range cities are dropped');
+  const applied = applyCityMapOverrides(overrides);
+  assert(applied[5].archetype === 'spiral_metropolis', 'the parsed overrides can be applied');
+  applyCityMapOverrides({});
+  assert(Object.keys(normalizeCityMapOverrides({ 6: { archetype: 'nope', theme: 'nope' } })).length === 0, 'unknown values are dropped');
+});
+
+check('city map: city_generation overrides still rename and retint a city', () => {
   const parsed = normalizeCityGenerationConfig(JSON.stringify({
     prestige_shuffle_mode: 'full',
     lock_city_1_on_prestige: 'false',
     landmark_tap_cooldown_sec: '45',
     landmark_tap_bonus_multiplier: '2.5',
     city_overrides: {
-      2: { name: 'Tradewinds', theme: 'neon-tech-hub', archetype: 'diagonal-grand-avenue', landmark_name: 'Neon Beacon' },
+      2: { name: 'Tradewinds', theme: 'neon-tech-hub', archetype: 'canyon_ridge', landmark_name: 'Neon Beacon' },
       25: { name: 'Final Harbor' },
       99: { name: 'Ignored' },
       3: { theme: 'no-such-theme', archetype: 'no-such-road' },
@@ -3659,13 +3816,24 @@ check('city map: game_config overrides parse from snake_case and JSON text', () 
   assert(parsed.landmarkTapBonusMultiplier === 2.5, 'the multiplier parses');
   assert(parsed.cityOverrides[2].name === 'Tradewinds', 'names parse');
   assert(parsed.cityOverrides[2].theme === 'neon-tech-hub', 'themes parse');
-  assert(parsed.cityOverrides[2].archetype === 'diagonal-grand-avenue', 'archetypes parse');
+  assert(parsed.cityOverrides[2].archetype === 'canyon_ridge', 'archetypes parse');
   assert(parsed.cityOverrides[2].landmarkName === 'Neon Beacon', 'landmark names parse');
   assert(!parsed.cityOverrides[99], 'out-of-range cities are dropped');
   assert(!parsed.cityOverrides[3]?.theme && !parsed.cityOverrides[3]?.archetype, 'unknown themes and archetypes are dropped');
   const clamped = normalizeCityGenerationConfig({ landmarkTapCooldownSec: -5, landmarkTapBonusMultiplier: 999 });
   assert(clamped.landmarkTapCooldownSec === 0, 'a negative cooldown clamps to zero');
   assert(clamped.landmarkTapBonusMultiplier === 25, 'a huge multiplier clamps');
+  applyCityGenerationConfig(parsed);
+  try {
+    const biome = cityBiome(2);
+    assert(biome.name === 'Tradewinds', 'the legacy name applies');
+    assert(biome.theme === 'neon-tech-hub', 'the legacy theme applies');
+    const layout = cityLayout(2, 1, CITY_MAP_OPTS);
+    assert(layout.archetype.id === 'canyon_ridge', 'the legacy archetype reaches the canvas');
+    assert(layout.landmark.name === 'Neon Beacon', 'the legacy landmark name reaches the canvas');
+  } finally {
+    applyCityGenerationConfig({ prestigeShuffleMode: 'subtle', cityOverrides: {} });
+  }
 });
 
 check('city map: city_generation_config rows merge over the built-in defaults', () => {
@@ -3680,29 +3848,9 @@ check('city map: city_generation_config rows merge over the built-in defaults', 
   const applied = applyCityGenerationConfig(merged);
   assert(applied.prestigeShuffleMode === 'none', 'the live tuning follows the rows');
   assert(CITY_GENERATION_DEFAULTS.prestigeShuffleMode === 'subtle', 'the safe defaults are untouched');
-  const layout = cityLayout(4, 1, { ...CITY_MAP_OPTS, config: cityGenerationConfig() });
+  const layout = cityLayout(4, 1, CITY_MAP_OPTS);
   assert(layout.landmark.name === 'Timber Crown', 'the landmark name override reaches the map');
   applyCityGenerationConfig(CITY_GENERATION_DEFAULTS);
-});
-
-check('city map: overrides retint a city and reroute its roads live', () => {
-  applyCityGenerationConfig({
-    cityOverrides: {
-      2: { name: 'Tradewinds', theme: 'golden-elysium', archetype: 'twin-avenue' },
-    },
-  });
-  try {
-    const biome = cityBiome(2);
-    assert(biome.name === 'Tradewinds', 'the live name applies');
-    assert(biome.theme === 'golden-elysium', 'the live theme applies');
-    assert(biome.key === 'coastal-harbor', 'the city keeps its identity');
-    const layout = cityLayout(2, 1, { ...CITY_MAP_OPTS, config: cityGenerationConfig() });
-    assert(layout.archetype.id === 'twin-avenue', 'the live archetype applies');
-    assert(layout.biome.foliage.light === CITY_BIOMES[24].foliage.light, 'the live palette applies');
-  } finally {
-    applyCityGenerationConfig(CITY_GENERATION_DEFAULTS);
-  }
-  assert(cityBiome(2).theme === 'coastal-harbor', 'the default tuning is restored');
 });
 
 check('city map: a landmark tap pays its coin burst on the configured cooldown', () => {
