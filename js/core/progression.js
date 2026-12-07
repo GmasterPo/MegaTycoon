@@ -33,6 +33,7 @@ import {
 import { captureCitySnapshot } from './state.js';
 import { CITIES, CITY_BY_ID } from '../data/world.js';
 import { addDistrictRunEarnings } from './meta.js';
+import { mapOfflineMultiplier, mapPrestigeBonus } from '../map/mechanics.js';
 
 /** District whose local currency is `currency` (the first mirrors the city). */
 export function districtIdForCurrency(state, currency) {
@@ -209,7 +210,13 @@ export function creditWithCarry(state, currency, amount, districtId = null) {
     // Which district earned this run is tracked too: every unlocked district
     // must hit its own target before prestige unlocks.
     // The city is part of the key: district ids repeat in all 25 cities.
-    if (districtId) addDistrictRunEarnings(state, districtId, credited, state.cityId ?? null);
+    if (districtId) {
+      addDistrictRunEarnings(state, districtId, credited, state.cityId ?? null);
+      // High Mesa and Orbital Core count extra prestige value without paying
+      // extra cash, so the bonus is added to the run ledger only.
+      const bonus = mapPrestigeBonus(state, state.cityId ?? state.world?.activeCityId, districtId, credited);
+      if (bonus > 0) addDistrictRunEarnings(state, districtId, bonus, state.cityId ?? null);
+    }
   }
   return credited;
 }
@@ -267,6 +274,7 @@ export function applyOfflineIncome(state, offlineMs, now = Date.now()) {
   const lifetimeBank = hasLifetimeVip(state);
   const capMs = lifetimeBank ? GAME.lifetimeOfflineCapMs : GAME.offlineCapMs;
   const founderBonus = 1 + founderOfflineBonus(state);
+  const landmarkBonus = mapOfflineMultiplier(state);
   const rates = grossIncomeForAllCurrencies(state);
   const amounts = {};
   let total = 0;
@@ -283,7 +291,7 @@ export function applyOfflineIncome(state, offlineMs, now = Date.now()) {
     const credited = creditWithCarry(
       state,
       currency,
-      report.amount * offlineBonus * founderBonus,
+      report.amount * offlineBonus * founderBonus * landmarkBonus,
       districtIdForCurrency(state, currency),
     );
     if (credited > 0) {
@@ -410,7 +418,7 @@ export function accrueInactiveCity(state, city, record, now = Date.now()) {
     leases = settleLeases(working, now, { maxPeriods: GAME.leaseCatchUpPeriods });
 
     const rates = grossIncomeForAllCurrencies(working);
-    const offlineBonus = bunkerOfflineMultiplier(working) * (1 + founderOfflineBonus(state));
+    const offlineBonus = bunkerOfflineMultiplier(working) * (1 + founderOfflineBonus(state)) * mapOfflineMultiplier(state, city.id);
     for (const [currency, rate] of Object.entries(rates)) {
       if (!(rate > 0)) continue;
       const report = computeOfflineIncome({

@@ -9,6 +9,7 @@ import { CITY_BY_ID } from '../data/world.js';
 import { cityGenerationConfig } from '../data/cityGen.js';
 import { cityLayout, cityPanBounds, cityZoneState, lockedZoneAt, lockedZoneDistrict } from '../map/layout.js';
 import { WorldCamera } from '../map/camera.js';
+import * as MapMechanics from '../map/mechanics.js';
 import { pointAlong, polylineLength } from '../map/geometry.js';
 import { supplyRoutesForCity } from '../core/trade.js';
 import { hasLifetimeVip } from '../core/vip.js';
@@ -189,6 +190,7 @@ export class CityMap {
     this.secretSpot = null;
     this.secretTaps = 0;
     this.monolithTaps = [];
+    this.mapEvents = [];
     this.layout = layoutFor(null);
     ACTIVE_LAYOUT = this.layout;
     this.world = this.layout.world;
@@ -217,6 +219,7 @@ export class CityMap {
     this.van = null;
     this.vanWaitMs = Math.min(15_000, mysteryVanIntervalMs());
     this.landmarkTip = null;
+    this.mapEvents = [];
     this.cars = this.makeCars();
     return true;
   }
@@ -860,6 +863,16 @@ export class CityMap {
     this.canvas.style.cursor = pick ? 'pointer' : this.dragging ? 'grabbing' : 'grab';
   }
 
+  /** The active city's slug: spatial progress is stored per city. */
+  cityId() {
+    return this.state?.world?.activeCityId ?? 'founders-row';
+  }
+
+  /** One connector by id, for the build panel. */
+  transitLink(linkId) {
+    return (this.layout?.transitLinks ?? []).find((link) => link.id === linkId) ?? null;
+  }
+
   hitTest(x, y) {
     if (!this.state) return null;
     if (this.van) {
@@ -878,6 +891,23 @@ export class CityMap {
     const landmarkVisible = !landmarkZone || this.zoneState().find((zone) => zone.id === landmarkZone.id)?.unlocked !== false;
     if (landmark && landmarkVisible && Math.hypot(x - landmark.x, y - landmark.y) <= landmark.r + 12) {
       return { type: 'landmark', cityNumber: landmark.cityNumber };
+    }
+    // A live map event is the most urgent tap on the map.
+    for (const event of this.mapEvents ?? []) {
+      if (Math.hypot(x - event.x, y - event.y) <= 30) return { type: 'map-event', eventId: event.id, event };
+    }
+    // Frontier discoveries only exist inside territory the player has opened.
+    for (const node of MapMechanics.frontierNodes(this.layout, this.state)) {
+      if (!node.unlocked) continue;
+      if (MapMechanics.discoveryCollected(this.state, this.cityId(), node.id)) continue;
+      if (Math.hypot(x - node.x, y - node.y) <= 28) return { type: 'discovery', node };
+    }
+    // A connector marker opens its build panel; built links stay tappable too.
+    for (const link of this.layout?.transitLinks ?? []) {
+      const quote = MapMechanics.transitQuote(this.state, this.cityId(), link);
+      if (quote.locked && !quote.built) continue;
+      const mid = pointAlong(link.path, 0.5);
+      if (Math.hypot(x - mid.x, y - mid.y) <= 34) return { type: 'transit', linkId: link.id, built: quote.built };
     }
     for (const district of DISTRICTS) {
       if (!this.state.districts[district.id]?.unlocked) continue;
@@ -943,6 +973,7 @@ export class CityMap {
     this.drawTraffic(ctx, dtMs, layout);
     this.drawBarges(ctx, layout);
     this.drawFerries(ctx, layout);
+    this.drawTransit(ctx, layout);
     this.drawScenery(ctx, layout);
 
     const view = this.viewBounds();
@@ -960,6 +991,8 @@ export class CityMap {
     }
     this.drawPeople(ctx, dtMs);
     this.drawZoneFog(ctx, layout);
+    this.drawDiscoveries(ctx, layout);
+    this.drawMapEvents(ctx, layout);
     this.drawMonument(ctx);
     this.drawSecret(ctx);
     this.drawVan(ctx);
@@ -1333,6 +1366,205 @@ export class CityMap {
     }
   }
 
+  /**
+   * Transit connectors: dashed plans with a build marker, or the built line
+   * carrying an animated truck, ferry or monorail between its districts.
+   */
+  drawTransit(ctx, layout) {
+    const links = layout?.transitLinks ?? [];
+    if (!links.length || !this.state) return;
+    const cityId = this.cityId();
+    const trace = (points) => {
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let step = 1; step < points.length; step += 1) ctx.lineTo(points[step].x, points[step].y);
+    };
+    for (const [index, link] of links.entries()) {
+      const points = link.path ?? [];
+      if (points.length < 2) continue;
+      const quote = MapMechanics.transitQuote(this.state, cityId, link);
+      if (quote.locked && !quote.built) continue;
+      const color = link.kind === 'ferry' ? '#6fd8f5' : link.kind === 'monorail' ? '#c48bff' : '#f5c451';
+      const mid = pointAlong(points, 0.5);
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (!quote.built) {
+        ctx.globalAlpha = 0.62;
+        ctx.strokeStyle = `${color}88`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([12, 12]);
+        ctx.lineDashOffset = -(this.time * 12) % 24;
+        trace(points);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = 'rgba(8, 12, 18, 0.94)';
+        ctx.beginPath();
+        ctx.arc(mid.x, mid.y, 25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.font = '15px system-ui, sans-serif';
+        ctx.fillText(link.kind === 'ferry' ? '⛴️' : link.kind === 'monorail' ? '🚝' : '🌉', mid.x, mid.y + 5);
+        ctx.fillStyle = color;
+        ctx.font = '700 9px system-ui, sans-serif';
+        ctx.fillText(link.label.toUpperCase(), mid.x, mid.y + 40);
+        ctx.fillStyle = 'rgba(255,255,255,0.78)';
+        ctx.font = '600 9px system-ui, sans-serif';
+        ctx.fillText(`Build ${this.money(quote.currency, quote.cost)}`, mid.x, mid.y + 54);
+        ctx.textAlign = 'start';
+        ctx.restore();
+        continue;
+      }
+      // Built: a dark deck with a lit line, then the moving vehicle.
+      ctx.strokeStyle = 'rgba(6, 10, 15, 0.82)';
+      ctx.lineWidth = link.kind === 'monorail' ? 11 : 9;
+      trace(points);
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      trace(points);
+      ctx.stroke();
+      if (link.kind === 'monorail') {
+        ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 10]);
+        ctx.lineDashOffset = -(this.time * 30) % 14;
+        trace(points);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      const t = (this.time * 0.055 + index * 0.31) % 1;
+      const at = pointAlong(points, t);
+      const ahead = pointAlong(points, Math.min(1, t + 0.01));
+      ctx.translate(at.x, at.y);
+      ctx.rotate(Math.atan2(ahead.y - at.y, ahead.x - at.x));
+      if (link.kind === 'ferry') {
+        ctx.fillStyle = 'rgba(220, 248, 255, 0.18)';
+        ctx.beginPath();
+        ctx.ellipse(-24, 2, 20, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f2f6fb';
+        ctx.beginPath();
+        ctx.moveTo(16, 0);
+        ctx.lineTo(-10, -8);
+        ctx.lineTo(-10, 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = color;
+        ctx.fillRect(-6, -4, 9, 8);
+      } else if (link.kind === 'monorail') {
+        ctx.fillStyle = 'rgba(196, 139, 255, 0.2)';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 26, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e8f2ff';
+        roundRect(ctx, -18, -6, 20, 12, 5);
+        ctx.fill();
+        roundRect(ctx, 4, -6, 15, 12, 5);
+        ctx.fill();
+        ctx.fillStyle = color;
+        ctx.fillRect(-14, -3, 8, 6);
+        ctx.fillRect(7, -3, 8, 6);
+      } else {
+        ctx.fillStyle = 'rgba(4, 8, 12, 0.4)';
+        ctx.beginPath();
+        ctx.ellipse(0, 7, 15, 4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = color;
+        roundRect(ctx, -13, -6, 26, 12, 3);
+        ctx.fill();
+        ctx.fillStyle = '#f2e6c8';
+        ctx.fillRect(8, -4, 6, 5);
+      }
+      ctx.restore();
+    }
+  }
+
+  /** Tappable treasures and expedition caches in opened territory. */
+  drawDiscoveries(ctx, layout) {
+    if (!this.state) return;
+    const cityId = this.cityId();
+    for (const node of MapMechanics.frontierNodes(layout, this.state)) {
+      if (!node.unlocked) continue;
+      if (MapMechanics.discoveryCollected(this.state, cityId, node.id)) continue;
+      const pulse = 0.5 + Math.sin(this.time * 2.2 + node.x * 0.01) * 0.5;
+      ctx.save();
+      ctx.translate(node.x, node.y);
+      const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, 56);
+      glow.addColorStop(0, node.kind === 'expedition' ? 'rgba(120, 220, 255, 0.34)' : 'rgba(245, 196, 81, 0.34)');
+      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 56, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = node.kind === 'expedition' ? 'rgba(120, 220, 255, 0.7)' : 'rgba(245, 196, 81, 0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 18 + pulse * 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(8, 12, 18, 0.9)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '14px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(node.icon, 0, 5);
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.font = '600 9px system-ui, sans-serif';
+      ctx.fillText(node.kind === 'expedition' ? 'EXPEDITION' : 'TREASURE', 0, 30);
+      ctx.textAlign = 'start';
+      ctx.restore();
+    }
+  }
+
+  /** Local events spawn, expire and pulse here; a tap resolves them. */
+  drawMapEvents(ctx, layout) {
+    if (!this.state) return;
+    const now = performance.now();
+    this.mapEvents = MapMechanics.syncMapEvents(this.state, layout, Date.now());
+    for (const [index, event] of this.mapEvents.entries()) {
+      const total = Math.max(1, event.expiresAt - event.spawnedAt);
+      const left = Math.max(0, Math.min(1, (event.expiresAt - Date.now()) / total));
+      const pulse = 0.5 + Math.sin(this.time * 3 + index) * 0.5;
+      ctx.save();
+      ctx.translate(event.x, event.y);
+      const glow = ctx.createRadialGradient(0, 0, 6, 0, 0, 64);
+      glow.addColorStop(0, 'rgba(255, 120, 90, 0.32)');
+      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 64, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 168, 120, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24 + pulse * 5, 0, Math.PI * 2);
+      ctx.stroke();
+      // Countdown arc so an expiring event is obvious.
+      ctx.strokeStyle = 'rgba(255, 236, 180, 0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 31, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * left);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(10, 14, 20, 0.92)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '17px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(event.icon, 0, 6);
+      ctx.fillStyle = '#ffd9a8';
+      ctx.font = '700 9px system-ui, sans-serif';
+      ctx.fillText(event.label.toUpperCase(), 0, 45);
+      ctx.textAlign = 'start';
+      ctx.restore();
+    }
+  }
+
   /** Shipping locks on the delta canals. */
   drawLocks(ctx, layout) {
     for (const [index, lock] of (layout?.locks ?? []).entries()) {
@@ -1659,6 +1891,27 @@ export class CityMap {
     const label = unlocked ? `${unlockedCount}/${count} open` : `${count} businesses`;
     const width = ctx.measureText(label).width;
     ctx.fillText(label, rect.x + rect.w - width - 26, rect.y + 30);
+
+    // Terrain badge on the district header: the zone's economic trait, plus a
+    // link mark once a built connector joins this district to another one.
+    if (unlocked && this.layout) {
+      const trait = MapMechanics.districtTerrain(this.layout.cityNumber, district.id);
+      const connected = this.state ? MapMechanics.districtConnected(this.state, this.cityId(), district.id) : false;
+      const badgeText = `${trait.icon} ${trait.label}${connected ? ' 🔗' : ''}`;
+      ctx.font = '600 10px system-ui, sans-serif';
+      const badgeW = ctx.measureText(badgeText).width + 18;
+      ctx.fillStyle = 'rgba(8, 12, 18, 0.72)';
+      roundRect(ctx, rect.x + 24, rect.y + 51, badgeW, 18, 9);
+      ctx.fill();
+      ctx.strokeStyle = `${theme.accent}77`;
+      ctx.lineWidth = 1;
+      roundRect(ctx, rect.x + 24, rect.y + 51, badgeW, 18, 9);
+      ctx.stroke();
+      ctx.fillStyle = theme.accent;
+      ctx.textAlign = 'center';
+      ctx.fillText(badgeText, rect.x + 24 + badgeW / 2, rect.y + 63.5);
+      ctx.textAlign = 'start';
+    }
 
     if (!unlocked) {
       this.drawLockedDistrict(ctx, district);
@@ -2242,16 +2495,35 @@ export class CityMap {
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.stroke();
+    const stage = MapMechanics.landmarkStage(this.state, this.cityId());
     const drawer = LANDMARK_DRAWERS[landmark.key];
     ctx.save();
     ctx.translate(x, y);
+    // Every stage physically grows the monument, so the skyline reads progress.
+    const grow = 1 + stage * 0.16;
+    ctx.scale(grow, grow);
     if (drawer) drawer(ctx, t, biome);
     else LANDMARK_DRAWERS.clocktower(ctx, t, biome);
     ctx.restore();
+    // Stage beacons ring the plaza and stage pips sit under the name.
+    for (let pylon = 0; pylon < stage; pylon += 1) {
+      const angle = t * 0.6 + (pylon / Math.max(1, stage)) * Math.PI * 2;
+      const px = x + Math.cos(angle) * (r * 0.72);
+      const py = y + Math.sin(angle) * (r * 0.36) + 6;
+      ctx.fillStyle = `${biome.accent}cc`;
+      ctx.beginPath();
+      ctx.arc(px, py, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.fillStyle = biome.accent;
     ctx.font = '700 10px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(landmark.name, x, y + r + 20);
+    if (stage > 0) {
+      ctx.font = '700 9px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.fillText('◆'.repeat(stage) + '◇'.repeat(Math.max(0, 3 - stage)), x, y + r + 33);
+    }
     ctx.textAlign = 'start';
     ctx.restore();
   }
@@ -2293,7 +2565,8 @@ export class CityMap {
     ctx.fillText(tip.perk, center, by + 66);
     ctx.fillStyle = 'rgba(255,255,255,0.42)';
     ctx.font = '500 9px system-ui, sans-serif';
-    ctx.fillText('tap for a tip', center, by + 87);
+    const stage = MapMechanics.landmarkStage(this.state, this.cityId());
+    ctx.fillText(`Stage ${stage}/3 · tap to upgrade`, center, by + 87);
     ctx.restore();
     ctx.textAlign = 'start';
   }

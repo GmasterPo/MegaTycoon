@@ -12,6 +12,7 @@ import { applyCityGenerationConfig as applyCityFromConfig } from '../js/data/con
  */
 
 import {
+  captureCitySnapshot,
   createInitialState,
   normalizeState,
   saveState,
@@ -128,6 +129,7 @@ import {
 } from '../js/map/layout.js';
 import { arrangeSlots, districtMetrics } from '../js/map/geometry.js';
 import { WorldCamera } from '../js/map/camera.js';
+import * as MapMech from '../js/map/mechanics.js';
 import { BUNKERS, BUNKER_CHALLENGE_MS, BUNKER_COOLDOWN_MS } from '../js/data/bunkers.js';
 import { prestigeInfo } from '../js/core/meta.js';
 
@@ -3986,6 +3988,210 @@ check('beta: one tap credits every currency once, clamped at the cap', () => {
   assert(balanceOf(nearly, 'gems') === 1e6, 'the cap is never passed');
   applyEconomyConfig({ maxCurrencyCap: 1e30 });
   applyBetaConfig({ beta_redeem_code_enabled: false, beta_redeem_code_reusable: false });
+});
+
+/* ------------------------------------------- spatial gameplay mechanics */
+
+check('map mechanics: every district carries its archetype terrain trait', () => {
+  const traitFor = (archetype) => {
+    const city = cityMapManifestSeed().cities.find((entry) => entry.archetype === archetype).number;
+    return [1, 2, 3].map((zone) => MapMech.districtTerrain(city, DISTRICTS[zone === 1 ? 0 : zone === 2 ? 2 : 5].id));
+  };
+  const waterfront = traitFor('archipelago');
+  assert(waterfront[0].id === 'waterfront' && waterfront[0].incomePct === 0.25 && waterfront[0].currency === 'cash', 'Waterfront pays +25% cash');
+  const canyon = traitFor('canyon_ridge');
+  assert(canyon[0].id === 'industrial_canyon' && canyon[0].upgradePct === 0.15, 'Industrial Canyon discounts upgrades 15%');
+  assert(canyon[1].id === 'high_mesa' && canyon[1].prestigePct === 0.3, 'High Mesa adds 30% prestige value');
+  for (const archetype of CITY_MAP_ARCHETYPES) {
+    const traits = traitFor(archetype.id).map((trait) => trait.id);
+    assert(new Set(traits).size === 3, `${archetype.id}: three distinct terrain traits`);
+    for (const trait of traitFor(archetype.id)) {
+      assert(trait.label && trait.icon && typeof trait.blurb === 'string', `${archetype.id}: ${trait.id} has a badge`);
+      assert(MapMech.terrainBadge(trait).includes(trait.label), `${archetype.id}: badge text names the trait`);
+    }
+  }
+  const state = createInitialState(T0);
+  const panel = UI.cityPanel(state, { type: 'district', id: 'area1' });
+  assert(panel.includes('terrain-badge'), 'the district header renders a terrain badge');
+});
+
+check('map mechanics: lands the three connector kinds across the manifest', () => {
+  const kinds = new Set();
+  for (let city = 1; city <= 25; city += 1) {
+    const layout = cityLayout(city, 0, CITY_MAP_OPTS);
+    assert(layout.transitLinks.length === 3, `city ${city}: three connectors`);
+    assert(new Set(layout.transitLinks.map((link) => link.id)).size === 3, `city ${city}: unique connector ids`);
+    for (const link of layout.transitLinks) {
+      kinds.add(link.kind);
+      assert(link.path.length >= 2, `city ${city}: ${link.id} has a drawn path`);
+      assert(link.gates.length === 2 && link.gates[0] !== link.gates[1], `city ${city}: ${link.id} joins two districts`);
+      assert(link.baseCost > 0 && DISTRICT_BY_ID[link.fromId] && DISTRICT_BY_ID[link.toId], `city ${city}: ${link.id} is priced and mapped`);
+      const zones = link.gates.map((id) => layout.districts[id].zoneIndex);
+      assert(zones[0] !== zones[1] || link.kind === 'bridge', `city ${city}: ${link.id} separates zones or bridges a shore`);
+    }
+  }
+  assert(kinds.has('bridge') && kinds.has('ferry') && kinds.has('monorail'), 'bridges, ferry docks and monorails all appear');
+});
+
+check('map mechanics: building a connector debits its price and lifts both districts', () => {
+  const state = createInitialState(T0);
+  addMoney(state, 'cash', 5_000_000);
+  const layout = cityLayout(1, 0, CITY_MAP_OPTS);
+  const link = layout.transitLinks[0];
+  const cityId = state.world.activeCityId;
+  const before = balanceOf(state, 'cash');
+  const beforeFactor = MapMech.mapBusinessFactor(state, { unlocked: true, districtId: link.fromId }, T0);
+  const quote = MapMech.transitQuote(state, cityId, link);
+  assert(!quote.built && !quote.locked, 'the first connector can be built immediately');
+  const built = MapMech.buildTransitLink(state, cityId, link, T0);
+  assert(built.ok, `built: ${built.reason}`);
+  assert(balanceOf(state, 'cash') === before - built.cost && built.cost === quote.cost, 'the build is a single debit at the quoted price');
+  assert(MapMech.transitBuilt(state, cityId, link.id), 'the connector is saved');
+  assert(MapMech.districtConnected(state, cityId, link.toId), 'the far district counts as connected');
+  const afterFactor = MapMech.mapBusinessFactor(state, { unlocked: true, districtId: link.fromId }, T0);
+  assert(afterFactor > beforeFactor, 'linked income beats unlinked income');
+  assert(Math.abs(afterFactor - (beforeFactor + MapMech.mapMechanics().transit.connectedDistrictBonus)) < 1e-9, 'the bonus is the configured multiplier');
+  assert(!MapMech.buildTransitLink(state, cityId, link, T0).ok, 'a connector is built once');
+  const saved = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(MapMech.transitBuilt(saved, cityId, link.id), 'built connectors survive a save round-trip');
+});
+
+check('map mechanics: landmark stages spend, grow the perk and stop at three', () => {
+  MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
+  const state = createInitialState(T0);
+  addMoney(state, 'cash', 1e12);
+  const cityId = state.world.activeCityId;
+  assert(MapMech.landmarkStage(state, cityId) === 0, 'a new city starts at stage 0');
+  assert(MapMech.landmarkUpgradeQuote(state, cityId).next?.step === 1, 'stage 1 is offered first');
+  const first = MapMech.upgradeLandmark(state, cityId, T0);
+  assert(first.ok && first.stage === 1, 'stage 1 buys');
+  assert(MapMech.landmarkPerks(state, cityId).incomePct === 0.08, 'stage 1 grants +8% city income');
+  const second = MapMech.upgradeLandmark(state, cityId, T0);
+  assert(second.ok && second.stage === 2, 'stage 2 buys');
+  assert(MapMech.mapOfflineMultiplier(state, cityId) === 1.2, 'stage 2 adds 20% offline income');
+  const third = MapMech.upgradeLandmark(state, cityId, T0);
+  assert(third.ok && third.stage === 3, 'stage 3 buys');
+  assert(Math.abs(MapMech.landmarkPerks(state, cityId).upgradePct - 0.1) < 1e-9, 'stage 3 discounts upgrades 10%');
+  assert(MapMech.upgradeLandmark(state, cityId, T0).reason === 'max-stage', 'the mega-project ends at stage 3');
+  const stages = MapMech.landmarkStages();
+  assert(stages.length === 3 && stages.every((stage, index) => stage.step === index + 1), 'three stages are configured');
+  const modal = UI.modalLandmark(state, cityId, 1);
+  assert(modal.includes('data-action="upgradeLandmark"') === false, 'a maxed landmark offers no upgrade button');
+  const fresh = createInitialState(T0);
+  assert(UI.modalLandmark(fresh, cityId, 1).includes('data-action="upgradeLandmark"'), 'the next stage is purchasable from the panel');
+});
+
+check('map mechanics: landmark and terrain maths reach real business income', () => {
+  MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
+  const state = createInitialState(T0);
+  addMoney(state, 'cash', 1e12);
+  const business = Object.values(state.businesses).find((item) => item.districtId === 'area1');
+  Biz.openBusiness(state, business.id, T0);
+  for (let index = 0; index < business.stations.length; index += 1) Biz.buyStation(state, business.id, index, T0);
+  const base = Biz.grossIncomeOf(state, state.businesses[business.id], T0);
+  MapMech.upgradeLandmark(state, state.world.activeCityId, T0);
+  const lifted = Biz.grossIncomeOf(state, state.businesses[business.id], T0);
+  assert(lifted > base, 'a landmark stage raises live gross income');
+  // The prestige ledger receives the High Mesa bonus without extra cash.
+  const canyonCity = cityMapManifestSeed().cities.find((city) => city.archetype === 'canyon_ridge').number;
+  const mesaLayer = MapMech.districtTerrain(canyonCity, 'area5');
+  assert(mesaLayer.id === 'high_mesa', 'area5 in a canyon city is High Mesa');
+  const canyonId = CITIES.find((city) => city.number === canyonCity).id;
+  assert(Math.abs(MapMech.mapPrestigeBonus(state, canyonId, 'area5', 100) - 30) < 1e-9, 'High Mesa adds 30 prestige value per 100 earned');
+  assert(MapMech.mapPrestigeBonus(state, state.world.activeCityId, 'area1', 100) === 0, 'a civic-core district earns no prestige bonus');
+});
+
+check('map mechanics: frontier nodes sit inside unlocked expansion territory and pay once', () => {
+  const state = createInitialState(T0);
+  state.districts.area3.unlocked = true;
+  state.districts.area4.unlocked = true;
+  state.districts.area5.unlocked = true;
+  const layout = cityLayout(1, 0, CITY_MAP_OPTS);
+  const nodes = MapMech.frontierNodes(layout, state);
+  assert(nodes.length === 4, `two nodes per outer zone: ${nodes.length}`);
+  assert(new Set(nodes.map((node) => node.id)).size === nodes.length, 'node ids are unique');
+  for (const node of nodes) {
+    const zone = layout.zones[node.zoneIndex];
+    assert(node.zoneId === zone.id, `${node.id} belongs to ${zone.id}`);
+    assert(node.x > 0 && node.y > 0, 'the node has a world position');
+    if (zone.ring) {
+      const distance = Math.hypot(node.x - zone.ring.x, node.y - zone.ring.y);
+      assert(distance >= zone.ring.r0 && distance <= zone.ring.r1, 'a ring node stays in its ring');
+    } else {
+      assert(zone.regions.some((region) => node.x >= region.x && node.x <= region.x + region.w && node.y >= region.y && node.y <= region.y + region.h), 'a region node stays in its zone');
+    }
+    assert(!layout.districtList.some((district) => node.x > district.rect.x && node.x < district.rect.x + district.rect.w && node.y > district.rect.y && node.y < district.rect.y + district.rect.h), 'a node never sits on a district');
+  }
+  const unlockedNodes = MapMech.frontierNodes(layout, state).filter((node) => node.unlocked);
+  assert(unlockedNodes.length === 2, 'only the opened zone reveals its nodes');
+  addMoney(state, 'gems', 0);
+  const gemsBefore = balanceOf(state, 'gems');
+  const collected = MapMech.collectDiscovery(state, state.world.activeCityId, unlockedNodes[0], T0);
+  assert(collected.ok && collected.gems > 0 && balanceOf(state, 'gems') === gemsBefore + collected.gems, 'collecting pays Gems');
+  assert(!MapMech.collectDiscovery(state, state.world.activeCityId, unlockedNodes[0], T0).ok, 'a cache pays once');
+  const saved = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(MapMech.discoveryCollected(saved, saved.world.activeCityId, unlockedNodes[0].id), 'collected nodes survive a save');
+});
+
+check('map mechanics: events spawn, pay Gems and switch on a real 2x overdrive', () => {
+  MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
+  const state = createInitialState(T0);
+  addMoney(state, 'gems', 0);
+  state.districts.area2.unlocked = true;
+  const layout = cityLayout(1, 0, CITY_MAP_OPTS);
+  const cityId = state.world.activeCityId;
+  state.mapMechanics.cities[cityId] = { ...MapMech.createMapMechanicsState().cities[cityId], nextEventAt: 0, spawnCount: 0, transit: {}, landmark: { stage: 0 }, discoveries: {}, events: {} };
+  const spawned = MapMech.syncMapEvents(state, layout, T0);
+  assert(spawned.length === 1, `one event spawns: ${spawned.length}`);
+  const event = spawned[0];
+  assert(['storm', 'bottleneck', 'power'].includes(event.kind), `known event kind: ${event.kind}`);
+  assert(event.expiresAt > T0 && event.label && event.icon, 'the event has a countdown and a label');
+  const factorBefore = MapMech.mapBusinessFactor(state, { unlocked: true, districtId: 'area1' }, T0);
+  const gemsBefore = balanceOf(state, 'gems');
+  const resolved = MapMech.resolveMapEvent(state, cityId, event.id, T0);
+  assert(resolved.ok && resolved.gems > 0 && balanceOf(state, 'gems') === gemsBefore + resolved.gems, 'resolving pays a Gem burst');
+  assert(resolved.overdrive.multiplier === 2, 'the burst switches on a 2x overdrive');
+  const factorAfter = MapMech.mapBusinessFactor(state, { unlocked: true, districtId: 'area1' }, T0);
+  assert(Math.abs(factorAfter - factorBefore * 2) < 1e-9, 'overdrive doubles live income');
+  assert(!MapMech.resolveMapEvent(state, cityId, event.id, T0).ok, 'an event resolves once');
+  assert(MapMech.activeOverdrive(state, resolved.overdrive.expiresAt + 1) === null, 'the overdrive expires on time');
+  const expired = MapMech.syncMapEvents(state, layout, T0 + 10 * 60_000);
+  assert(expired.length <= 2, 'a long gap does not flood the map with events');
+});
+
+check('map mechanics: game_config tunes connectors, traits, perks and event rewards', () => {
+  const rows = [
+    { key: 'map_mechanics_config', value: { transit: { connected_district_bonus: 0.5 }, traits: { waterfront: { income_pct: 0.4 } } } },
+    { key: 'map_mechanics_config.events.gem_reward', value: 25 },
+    { key: 'map_mechanics_config.landmark.stages', value: [{ name: 'Custom Beacon', cost: 1000, perk: { kind: 'income', value: 0.5, label: '+50% income' } }] },
+  ];
+  const parsed = MapMech.mapMechanicsFromRows(rows);
+  assert(parsed.transit.connected_district_bonus === 0.5 && parsed.events.gem_reward === 25, 'object and dotted rows merge');
+  assert(parsed.landmark.stages[0].name === 'Custom Beacon', 'landmark stages parse');
+  const applied = MapMech.applyMapMechanicsConfig(parsed);
+  assert(applied.transit.connectedDistrictBonus === 0.5, 'the transit bonus follows the row');
+  assert(applied.traits.waterfront.incomePct === 0.4, 'a terrain trait follows the row');
+  assert(applied.landmark.stages[0].perk.value === 0.5 && applied.landmark.stages.length === 3, 'stage overrides keep three stages');
+  assert(applied.events.gemReward === 25, 'event rewards follow the row');
+  const clamped = MapMech.normalizeMapMechanicsConfig({ transit: { connectedDistrictBonus: 99 }, events: { overdriveMultiplier: 99 } });
+  assert(clamped.transit.connectedDistrictBonus === 5 && clamped.events.overdriveMultiplier === 10, 'absurd tuning is clamped');
+  MapMech.applyMapMechanicsConfig(MapMech.MAP_MECHANICS_DEFAULTS);
+  assert(MapMech.mapMechanics().transit.connectedDistrictBonus === 0.18, 'defaults restore');
+});
+
+check('map mechanics: spatial progress is account-wide and excluded from city snapshots', () => {
+  const state = createInitialState(T0);
+  addMoney(state, 'cash', 1e9);
+  const link = cityLayout(1, 0, CITY_MAP_OPTS).transitLinks[0];
+  MapMech.buildTransitLink(state, state.world.activeCityId, link, T0);
+  MapMech.upgradeLandmark(state, state.world.activeCityId, T0);
+  const saved = normalizeState(JSON.parse(JSON.stringify(state)));
+  assert(saved.mapMechanics.cities[state.world.activeCityId].landmark.stage === 1, 'landmark stages load');
+  assert(MapMech.transitBuilt(saved, state.world.activeCityId, link.id), 'connectors load');
+  const snapshot = captureCitySnapshot(saved);
+  assert(snapshot.mapMechanics === undefined, 'a city snapshot never carries the account-wide map progress');
+  const broken = normalizeState({ mapMechanics: { cities: { notacity: { landmark: { stage: 9 } }, gameCity: { landmark: { stage: 9 } } } } });
+  assert(!broken.mapMechanics.cities.notacity, 'unknown cities are dropped');
 });
 
 /* ------------------------------------------------------------------ done */

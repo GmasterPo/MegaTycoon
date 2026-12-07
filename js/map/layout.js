@@ -186,6 +186,86 @@ function makeParks({ world, geometry, districtsById, occupied, rand }) {
 }
 
 /**
+ * One curved connector between two district anchors. The bend is seeded, so a
+ * prestige run re-routes the bridge, ferry lane or monorail just as it moves
+ * the districts themselves.
+ */
+function transitPath(from, to, kind, rand) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const length = Math.max(1, Math.hypot(dx, dy));
+  const nx = -dy / length;
+  const ny = dx / length;
+  const bend = (kind === 'ferry' ? 120 : 70) * (rand() < 0.5 ? -1 : 1);
+  const control = {
+    x: (from.x + to.x) / 2 + nx * bend,
+    y: (from.y + to.y) / 2 + ny * bend,
+  };
+  const points = [];
+  for (let step = 0; step <= 24; step += 1) {
+    const t = step / 24;
+    const one = 1 - t;
+    points.push({
+      x: one * one * from.x + 2 * one * t * control.x + t * t * to.x,
+      y: one * one * from.y + 2 * one * t * control.y + t * t * to.y,
+    });
+  }
+  return points;
+}
+
+/**
+ * The connectors a player can build in this city: a bridge, a ferry dock and a
+ * monorail link, each joining districts in different zones (or opposite ends of
+ * the same zone) so the geography gates the network.
+ */
+function makeTransitLinks(archetypeId, districtList, cityNumber, rand) {
+  const byZone = [0, 1, 2].map((index) => districtList.filter((district) => district.zoneIndex === index));
+  const pick = (zone, index = 0) => {
+    const members = byZone[zone] ?? [];
+    return members.length ? members[index % members.length] : null;
+  };
+  const specs = [];
+  const add = (kind, zone, from, to) => {
+    if (!from || !to || from.id === to.id) return;
+    specs.push({ kind, zone, from, to });
+  };
+  if (archetypeId === 'archipelago') {
+    add('bridge', 1, pick(0, 0), pick(1, 0));
+    add('ferry', 2, pick(1, 0), pick(2, 0));
+    add('bridge', 1, pick(0, 1), pick(1, 1));
+  } else if (archetypeId === 'grand_delta') {
+    add('bridge', 1, pick(0, 0), pick(1, 0));
+    add('ferry', 2, pick(1, 1), pick(2, 0));
+    add('bridge', 2, pick(1, 0), pick(2, 1));
+  } else if (archetypeId === 'canyon_ridge') {
+    add('monorail', 1, pick(0, 0), pick(1, 0));
+    add('monorail', 2, pick(1, 1), pick(2, 0));
+    add('bridge', 1, pick(0, 2), pick(1, 1));
+  } else if (archetypeId === 'arcology_ring') {
+    add('monorail', 1, pick(0, 0), pick(1, 0));
+    add('monorail', 2, pick(1, 1), pick(2, 0));
+    add('ferry', 2, pick(1, 0), pick(2, 1));
+  } else {
+    add('monorail', 1, pick(0, 0), pick(1, 0));
+    add('monorail', 2, pick(1, 1), pick(2, 0));
+    add('ferry', 2, pick(0, 1), pick(2, 1));
+  }
+  const labels = { bridge: 'Bridge', ferry: 'Ferry Dock', monorail: 'Monorail Link' };
+  return specs.map((spec, index) => ({
+    id: `${spec.kind}:${spec.from.id}:${spec.to.id}`,
+    kind: spec.kind,
+    label: labels[spec.kind] ?? 'Connector',
+    fromId: spec.from.id,
+    toId: spec.to.id,
+    gates: [spec.from.id, spec.to.id],
+    zone: spec.zone,
+    cityNumber,
+    path: transitPath(spec.from.anchor, spec.to.anchor, spec.kind, rand),
+    baseCost: Math.round(18_000 * Math.pow(1.7, spec.zone) * (1 + index * 0.18)),
+  }));
+}
+
+/**
  * The full deterministic map for one city at one prestige level.
  *
  * `options` is kept for tests and tooling: `districts` injects the live district
@@ -348,6 +428,7 @@ export function cityLayout(cityNumber, prestigeCount = 0, options = {}) {
   const rings = (geometry.rings ?? []).map((ring) => ({ ...ring }));
   const spokes = (geometry.spokes ?? []).map((spoke) => ({ ...spoke }));
   const bridges = (geometry.bridges ?? []).map((bridge) => ({ ...bridge }));
+  const transitLinks = makeTransitLinks(archetype.id, districtsById, city, rand);
   const trafficPaths = (geometry.trafficPaths ?? []).map((points) => points.map((point) => ({ ...point })));
   const vanPath = trafficPaths.reduce((best, points) => (
     polylineLength(points) > polylineLength(best) ? points : best
@@ -391,6 +472,7 @@ export function cityLayout(cityNumber, prestigeCount = 0, options = {}) {
     diagonals: [],
     ringRoads: rings,
     bridges,
+    transitLinks,
     trafficPaths,
     traffic: {
       horizontal: (geometry.roads ?? []).filter((road) => road.axis === 'h').map((road) => road.y + road.h / 2),

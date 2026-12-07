@@ -42,6 +42,7 @@ import { founderMonumentMultiplier } from './perks.js';
 import { prestigeIncomeFactor } from './meta.js';
 import { bunkerCurrencyMultiplier } from './bunkers.js';
 import { supplyBonusForBusiness, tradeMultiplier } from './trade.js';
+import { activeCityId, mapBusinessFactor, mapUpgradeMultiplier } from '../map/mechanics.js';
 
 const typeCache = new Map();
 
@@ -193,7 +194,10 @@ export function grossIncomeOf(state, business, now = Date.now(), options = {}) {
     ? { bonusPct: 0 }
     : supplyBonusForBusiness(state, business.id, now);
   const supplyMultiplier = 1 + (Number(supply?.bonusPct) || 0) / 100;
-  return productivityOf(state, business, now) * GAME.ratePerProductivity * vp * boost * prestige * rewardedIncomeMultiplier(state, now) * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business) * founderMonumentMultiplier(state) * supplyMultiplier;
+  // Terrain traits, built transit links, the city's landmark perk and an event
+  // overdrive all fold into one spatial multiplier, applied exactly once.
+  const spatial = mapBusinessFactor(state, business, now);
+  return productivityOf(state, business, now) * GAME.ratePerProductivity * vp * boost * prestige * rewardedIncomeMultiplier(state, now) * bunkerShop * cityIncomeFactor(state, business) * damageFactor(business) * founderMonumentMultiplier(state) * supplyMultiplier * spatial;
 }
 
 /**
@@ -435,13 +439,14 @@ export function stationRows(state, businessId, now = Date.now()) {
 export function businessUpgradeCost(state, businessId) {
   const business = state.businesses[businessId];
   const district = districtOf(businessId);
-  return exponentialCost({
+  const base = exponentialCost({
     base: 1500 * district.costScale * (1 + 0.25 * business.index),
     growth: 1.9,
     owned: business.level - 1,
     rounding: 'ceil',
     minCost: 1,
   });
+  return Math.max(1, Math.ceil(base * mapUpgradeMultiplier(state, activeCityId(state), district.id)));
 }
 
 /** Buy one business level (+15% output each). */
@@ -503,13 +508,14 @@ export function maxAllUpgrades(state, now = Date.now()) {
 export function slotUpgradeCost(state, businessId) {
   const business = state.businesses[businessId];
   const district = districtOf(businessId);
-  return exponentialCost({
+  const base = exponentialCost({
     base: 9000 * district.costScale,
     growth: 3,
     owned: business.slots - GAME.baseWorkerSlots,
     rounding: 'ceil',
     minCost: 1,
   });
+  return Math.max(1, Math.ceil(base * mapUpgradeMultiplier(state, activeCityId(state), district.id)));
 }
 
 /** Add a worker slot (max 5). */

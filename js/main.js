@@ -57,6 +57,7 @@ import * as Support from './core/incidentSupport.js';
 import { playSound } from './core/audio.js';
 import { CityMap } from './render/city.js';
 import { applyCityMapOverrides, loadCityMapManifest } from './map/cities.js';
+import * as MapMech from './map/mechanics.js';
 import { InteriorView } from './render/interior.js';
 import * as UI from './ui/screens.js';
 import * as WorldUI from './ui/worldScreens.js';
@@ -811,7 +812,50 @@ function exploreLandmark(pick) {
     sound('click');
     toast(`${banner.name} · ${banner.cityName} — ${Math.ceil((result.remainingMs ?? 0) / 1000)}s until the next tip`, '');
   }
+  // The same tap opens the mega-project: three stages, each a city-wide perk.
+  openLandmarkPanel(cityNumber);
   refresh(true);
+}
+
+/** The landmark stage panel for a city. */
+function openLandmarkPanel(cityNumber) {
+  const cityId = game.state.world?.activeCityId;
+  openModal(UI.modalLandmark(game.state, cityId, cityNumber));
+}
+
+/** Resolve a storm, bottleneck or power surge for Gems and overdrive. */
+function resolveMapEvent(pick) {
+  const result = MapMech.resolveMapEvent(game.state, game.state.world.activeCityId, pick.eventId);
+  if (!result.ok) {
+    toast('That event has already passed', 'warn');
+    refresh(true);
+    return;
+  }
+  sound('gold');
+  toast(`${result.event.label} resolved — +${formatNumber(result.gems)} Gems · ×${result.overdrive.multiplier} overdrive for ${durationLabel(result.overdrive.expiresAt - Date.now())}`, 'gold');
+  safeSave();
+  refresh(true);
+}
+
+/** Collect a frontier treasure or expedition cache. */
+function collectFrontier(node) {
+  const result = MapMech.collectDiscovery(game.state, game.state.world.activeCityId, node);
+  if (!result.ok) {
+    toast(result.reason === 'already-collected' ? 'This cache is already claimed' : 'Nothing to collect here', 'warn');
+    refresh(true);
+    return;
+  }
+  sound('gold');
+  toast(`${node.label} — +${formatNumber(result.gems)} Gems & ${money('cash', result.cash)}`, 'gold');
+  safeSave();
+  refresh(true);
+}
+
+/** A connector marker opens its own build panel. */
+function openTransitPanel(linkId) {
+  const link = game.cityMap?.transitLink(linkId);
+  if (!link) return;
+  openModal(UI.modalTransitLink(game.state, game.state.world.activeCityId, link));
 }
 
 function handlePick(pick) {
@@ -822,6 +866,18 @@ function handlePick(pick) {
   }
   if (pick.type === 'landmark') {
     exploreLandmark(pick);
+    return;
+  }
+  if (pick.type === 'map-event') {
+    resolveMapEvent(pick);
+    return;
+  }
+  if (pick.type === 'discovery') {
+    collectFrontier(pick.node);
+    return;
+  }
+  if (pick.type === 'transit') {
+    openTransitPanel(pick.linkId);
     return;
   }
   if (pick.type === 'forest-secret') {
@@ -2033,6 +2089,37 @@ const actions = {
     safeSave();
     focusDistrict(id);
   },
+  buildTransit(el) {
+    const link = game.cityMap?.transitLink(el.dataset.id);
+    if (!link) return;
+    const result = MapMech.buildTransitLink(game.state, game.state.world.activeCityId, link);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'The connector could not be built', 'bad');
+      return;
+    }
+    sound('gold');
+    toast(`${link.label} built — linked districts now earn +${Math.round(result.bonusPct * 100)}%`, 'gold');
+    safeSave();
+    // Repaint the map so the new bridge/ferry/monorail starts animating now.
+    game.cityMap?.setState(game.state);
+    openModal(UI.modalTransitLink(game.state, game.state.world.activeCityId, link));
+    refresh(true);
+  },
+  upgradeLandmark() {
+    const cityId = game.state.world.activeCityId;
+    const cityNumber = World.CITY_BY_ID[cityId]?.number ?? 1;
+    const result = MapMech.upgradeLandmark(game.state, cityId);
+    if (!result.ok) {
+      toast(REASONS[result.reason] ?? 'The landmark could not be upgraded', 'bad');
+      return;
+    }
+    sound('gold');
+    toast(`${result.stageInfo.icon} ${result.stageInfo.name} — ${result.stageInfo.perk.label}`, 'gold');
+    safeSave();
+    game.cityMap?.setState(game.state);
+    openModal(UI.modalLandmark(game.state, cityId, cityNumber));
+    refresh(true);
+  },
   toggleSound() {
     game.state.settings.sound = !game.state.settings.sound;
     safeSave();
@@ -2576,12 +2663,13 @@ function refreshGameConfig() {
       const beta = applyBetaConfig(config?.beta);
       const cityGeneration = applyCityGenerationConfig(config?.cityGeneration);
       const cityMapOverrides = applyCityMapOverrides(config?.cityMapOverrides);
+      const mapMechanics = MapMech.applyMapMechanicsConfig(config?.mapMechanics);
       // The active city repaints from the new map overrides; an archetype,
-      // palette or expansion-cost edit lands without a relaunch.
+      // palette, expansion-cost or mechanics edit lands without a relaunch.
       game.cityMap?.setState(game.state);
       console.log(
         `[game_config] ${config?.source ?? 'defaults'} → lifetime_offline_cap_hours=${economy.lifetimeOfflineCapMs / 3_600_000} · exchange_enabled=${currencyExchange.enabled} · supply_chain_enabled=${supplyChain.enabled} · beta_top_up=${beta.enabled && beta.reusable}`,
-        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain, prestige, beta, cityGeneration, cityMapOverrides },
+        { economy: config?.economy ?? null, applied: economy, currencyExchange, appliedExchange: currencyExchange, supplyChain, prestige, beta, cityGeneration, cityMapOverrides, mapMechanics },
       );
       return config;
     })
@@ -2595,6 +2683,7 @@ function refreshGameConfig() {
       applyBetaConfig(cached.beta);
       applyCityGenerationConfig(cached.cityGeneration);
       applyCityMapOverrides(cached.cityMapOverrides);
+      MapMech.applyMapMechanicsConfig(cached.mapMechanics);
       game.cityMap?.setState(game.state);
       console.warn('Remote game_config unavailable, using the cached tuning:', error?.message ?? error);
       return null;
@@ -2612,6 +2701,7 @@ async function start() {
   applyBetaConfig(cachedConfig.beta);
   applyCityGenerationConfig(cachedConfig.cityGeneration);
   applyCityMapOverrides(cachedConfig.cityMapOverrides);
+  MapMech.applyMapMechanicsConfig(cachedConfig.mapMechanics);
   // The server is authoritative when reachable: its save wins over the local
   // cache, which only exists for offline play and recovery.
   let server = null;

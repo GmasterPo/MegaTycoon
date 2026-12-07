@@ -33,6 +33,7 @@ import { createDamageState, normalizeIdleEventState } from '../data/idleEvents.j
 import { createWorldMeta, normalizeWorld, normalizeBunkers, applyActiveCityCurrency } from './meta.js';
 import { createBunkerMeta } from '../data/bunkers.js';
 import { CITY_BY_ID, FIRST_CITY_ID } from '../data/world.js';
+import { createMapMechanicsState, normalizeMapMechanicsState } from '../map/mechanics.js';
 
 export const STORAGE = resolveDefaultStorage();
 
@@ -110,6 +111,9 @@ export function createInitialState(now = Date.now()) {
     perks: createPerksState(),
     // Hidden forest props: collected per area (city), saved with the city.
     secrets: createSecretsState(),
+    // Spatial gameplay per city (transit links, landmark stages, frontier
+    // discoveries, local events) plus the account-wide event overdrive.
+    mapMechanics: createMapMechanicsState(),
     // Rewarded ads: today's counter and the temporary 2× income boost.
     rewardedAds: createRewardedAdsState(now),
     rewardedBoost: null,
@@ -239,6 +243,7 @@ export function normalizeState(raw = {}) {
   state.cityCurrency = CITY_BY_ID[state.world.activeCityId]?.currency ?? 'cash';
   applyActiveCityCurrency(state);
   state.bunkers = normalizeBunkers(raw.bunkers, now, state.world.prestigeLevel);
+  state.mapMechanics = normalizeMapMechanicsState(raw.mapMechanics);
   state.wallets = normalizeWallets(raw.wallets);
   state.settings = { ...base.settings, ...(raw.settings ?? {}) };
   state.stats = { ...base.stats, ...(raw.stats ?? {}) };
