@@ -10,7 +10,7 @@ import { cityGenerationConfig } from '../data/cityGen.js';
 import { cityLayout, cityPanBounds, cityZoneState, lockedZoneAt, lockedZoneDistrict } from '../map/layout.js';
 import { WorldCamera } from '../map/camera.js';
 import * as MapMechanics from '../map/mechanics.js';
-import { pointAlong, polylineLength } from '../map/geometry.js';
+import { districtHubSlot, pointAlong, polylineLength } from '../map/geometry.js';
 import { supplyRoutesForCity } from '../core/trade.js';
 import { hasLifetimeVip } from '../core/vip.js';
 import { ENVIRONMENT_BY_ID, FOUNDER_MONUMENT } from '../core/perks.js';
@@ -49,6 +49,327 @@ function mapBadge(ctx, buildingRect, icon, text, color, background = 'rgba(6, 9,
   ctx.textAlign = 'start';
 }
 
+/** Short storefront names keep narrow tiles readable without ellipses. */
+const SHORT_BUSINESS_NAMES = Object.freeze({
+  'Clothing Store': 'Clothing',
+  'Convenience Store': 'Market',
+  'Barber Shop': 'Barber',
+  'High-End Restaurant': 'Fine Dining',
+  'Entertainment Complex': 'Complex',
+  'Corporate Office': 'Office',
+  'Investment Firm': 'Investments',
+  'Logistics Center': 'Logistics',
+  'Jewelry Store': 'Jewelry',
+  'Premium Retail': 'Premium',
+  'Luxury Lounge': 'Lounge',
+  'Trading Center': 'Trading',
+  'Insurance House': 'Insurance',
+  'Media Studio': 'Media',
+  'Global HQ': 'Global HQ',
+  'Landmark Enterprise': 'Landmark',
+  'World Expo': 'Expo',
+  'Auto Plant': 'Auto Plant',
+});
+
+function shortBusinessName(definition) {
+  const name = definition?.name ?? 'Business';
+  return SHORT_BUSINESS_NAMES[name] ?? name;
+}
+
+function buildingStyleFor(definition) {
+  const name = definition?.name ?? '';
+  if (/Cinema|Theater|Concert|Media/i.test(name)) return 'cinema';
+  if (/Hotel|Yacht/i.test(name)) return 'hotel';
+  if (/Office|Skyscraper|HQ|Tower|Landmark/i.test(name)) return 'tower';
+  if (/Factory|Warehouse|Plant|Logistics|Steel|Mill/i.test(name)) return 'industrial';
+  if (/Bank|Investment|Trading|Insurance/i.test(name)) return 'bank';
+  if (/Restaurant|Cafe|Diner/i.test(name)) return 'restaurant';
+  if (/Store|Shop|Retail|Mall|Jewelry|Market/i.test(name)) return 'retail';
+  if (/Gym|Recovery|Studio/i.test(name)) return 'gym';
+  if (/Arcade|Club|Lounge|Complex|Expo|Hall/i.test(name)) return 'entertainment';
+  return 'default';
+}
+
+const LEVEL_TIERS = ['#7f9cf5', '#62c98a', '#f5c451', '#d16bf0', '#f2685f'];
+
+function levelTierOf(level) {
+  return Math.min(LEVEL_TIERS.length - 1, Math.floor(Math.max(1, level) / 5));
+}
+
+/** Set the largest font that fits the tile, falling back to a clean ellipsis. */
+function fitCanvasText(ctx, text, maxWidth, start = 9, min = 6.2, weight = '700') {
+  let label = String(text ?? '');
+  let size = start;
+  const apply = () => { ctx.font = `${weight} ${size}px system-ui, sans-serif`; };
+  apply();
+  while (size > min && ctx.measureText(label).width > maxWidth) {
+    size -= 0.5;
+    apply();
+  }
+  if (ctx.measureText(label).width > maxWidth) {
+    while (label.length > 4 && ctx.measureText(`${label}…`).width > maxWidth) label = label.slice(0, -1).trim();
+    label = `${label}…`;
+    apply();
+  }
+  return { label, size };
+}
+
+/** A compact level tag and the thin milestone progress rail at the tile base. */
+function drawLevelProgress(ctx, buildingRect, business, detail) {
+  if (detail < 0.18) return;
+  const level = Math.max(1, Number(business?.level) || 1);
+  const tier = levelTierOf(level);
+  const accent = LEVEL_TIERS[tier];
+  const progress = level % 5 === 0 ? 1 : (level % 5) / 5;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, 0.25 + detail * 0.75);
+
+  // A thin border and base rail make the tier readable without a floating chip.
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.2;
+  roundRect(ctx, buildingRect.x + 1, buildingRect.y + 1, buildingRect.w - 2, buildingRect.h - 2, 9);
+  ctx.stroke();
+
+  const tag = `L${level}`;
+  ctx.font = '800 8px system-ui, sans-serif';
+  const tagW = Math.max(18, ctx.measureText(tag).width + 9);
+  ctx.fillStyle = 'rgba(6, 10, 16, 0.9)';
+  roundRect(ctx, buildingRect.x + 6, buildingRect.y + 6, tagW, 13, 6);
+  ctx.fill();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = accent;
+  ctx.textAlign = 'center';
+  ctx.fillText(tag, buildingRect.x + 6 + tagW / 2, buildingRect.y + 14.5);
+  ctx.textAlign = 'start';
+
+  const railX = buildingRect.x + 6;
+  const railY = buildingRect.y + buildingRect.h - 4;
+  const railW = buildingRect.w - 12;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.fillRect(railX, railY, railW, 2.2);
+  ctx.fillStyle = accent;
+  ctx.fillRect(railX, railY, railW * progress, 2.2);
+  ctx.restore();
+}
+
+/**
+ * A tiny building illustration per template: awning shops, cinema marquees,
+ * stepped hotels, sawtooth factories and neoclassical banks. The silhouette is
+ * always drawn; windows, signs and animated lights fade in with semantic zoom.
+ */
+function drawMiniBuildingArt(ctx, buildingRect, definition, options) {
+  const { bodyY, bodyH, color, detail, active, time, index, crisis, roofColor, goldTrim } = options;
+  const x = buildingRect.x;
+  const y = bodyY;
+  const w = buildingRect.w;
+  const h = bodyH;
+  const style = buildingStyleFor(definition);
+  const detailed = detail > 0.3;
+  ctx.save();
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+  roundRect(ctx, x + 6, y + 7, w - 12, h, 8);
+  ctx.fill();
+  ctx.fillStyle = color;
+  roundRect(ctx, x + 4, y, w - 8, h, 7);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.fillRect(x + 10, y + 4, w - 20, 2);
+
+  // Door and base windows: the silhouette still reads when zoomed out.
+  const doorW = Math.min(22, w * 0.2);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  ctx.fillRect(x + w / 2 - doorW / 2, y + h - 13, doorW, 13);
+
+  const pulse = 0.5 + Math.sin(time * 2.3 + index * 1.7) * 0.3;
+  const glow = active ? pulse : 0.16;
+  if (detailed) {
+    const cols = Math.max(2, Math.floor((w - 18) / 15));
+    const rows = Math.max(1, Math.floor((h - 18) / 14));
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        const lit = active && ((row * 3 + col * 5 + index) % 4 !== 0);
+        ctx.fillStyle = lit ? `rgba(255, 239, 190, ${0.35 + glow * 0.35})` : 'rgba(9, 14, 21, 0.34)';
+        ctx.fillRect(x + 11 + col * 15, y + 12 + row * 14, 8, 6);
+      }
+    }
+  }
+
+  if (style === 'restaurant') {
+    const awningY = y + h * 0.46;
+    ctx.fillStyle = 'rgba(142, 52, 42, 0.95)';
+    roundRect(ctx, x + 5, awningY, w - 10, 7, 2);
+    ctx.fill();
+    if (detailed) {
+      for (let stripe = 0; stripe < 5; stripe += 1) {
+        ctx.fillStyle = stripe % 2 === 0 ? 'rgba(255, 244, 220, 0.82)' : 'rgba(142, 52, 42, 0.9)';
+        ctx.fillRect(x + 8 + stripe * ((w - 16) / 5), awningY + 1, (w - 16) / 5, 5);
+      }
+      ctx.fillStyle = 'rgba(255, 232, 190, 0.7)';
+      ctx.beginPath();
+      ctx.arc(x + 16, y + h - 18, 3, 0, Math.PI * 2);
+      ctx.arc(x + w - 16, y + h - 18, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (style === 'cinema') {
+    const marqueeY = y + 4;
+    ctx.fillStyle = 'rgba(24, 13, 20, 0.96)';
+    roundRect(ctx, x + 3, marqueeY, w - 6, 11, 3);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(245, 196, 81, 0.85)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    if (detailed) {
+      for (let bulb = 0; bulb < 6; bulb += 1) {
+        const on = active && Math.sin(time * 4 + bulb * 1.2 + index) > -0.1;
+        ctx.fillStyle = on ? '#ffe6a3' : 'rgba(245, 196, 81, 0.25)';
+        ctx.beginPath();
+        ctx.arc(x + 8 + bulb * ((w - 16) / 5), marqueeY + 10, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (style === 'hotel') {
+    const towerW = w * 0.58;
+    const towerX = x + (w - towerW) / 2;
+    const towerY = y - 6;
+    const towerH = h * 0.9;
+    ctx.fillStyle = color;
+    roundRect(ctx, towerX, towerY, towerW, towerH, 4);
+    ctx.fill();
+    ctx.fillStyle = roofColor;
+    roundRect(ctx, towerX, towerY, towerW, 5, 2);
+    ctx.fill();
+    if (detailed) {
+      for (let row = 0; row < 3; row += 1) {
+        for (let col = 0; col < 2; col += 1) {
+          const lit = active && Math.sin(time * 1.5 + row + col + index) > -0.2;
+          ctx.fillStyle = lit ? 'rgba(255, 238, 182, 0.6)' : 'rgba(8, 13, 20, 0.35)';
+          ctx.fillRect(towerX + 6 + col * 13, towerY + 10 + row * 13, 8, 6);
+        }
+      }
+      ctx.fillStyle = '#ffe6a3';
+      ctx.font = '800 6px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('HOTEL', x + w / 2, towerY + 9);
+      ctx.textAlign = 'start';
+    }
+  } else if (style === 'industrial') {
+    ctx.fillStyle = roofColor;
+    ctx.beginPath();
+    for (let tooth = 0; tooth < 3; tooth += 1) {
+      const tx = x + 6 + tooth * ((w - 12) / 3);
+      ctx.moveTo(tx, y);
+      ctx.lineTo(tx + (w - 12) / 6, y - 7);
+      ctx.lineTo(tx + (w - 12) / 3, y);
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.fillStyle = 'rgba(42, 48, 56, 0.95)';
+    ctx.fillRect(x + w - 15, y - 12, 7, 16);
+    if (detailed && active) {
+      for (let smoke = 0; smoke < 3; smoke += 1) {
+        const sy = y - 12 - ((time * 8 + smoke * 8) % 20);
+        ctx.fillStyle = `rgba(190, 200, 210, ${Math.max(0, 0.28 - smoke * 0.07)})`;
+        ctx.beginPath();
+        ctx.arc(x + w - 11, sy, 3 + smoke, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (style === 'bank') {
+    ctx.fillStyle = roofColor;
+    ctx.beginPath();
+    ctx.moveTo(x + 10, y + 2);
+    ctx.lineTo(x + w / 2, y - 9);
+    ctx.lineTo(x + w - 10, y + 2);
+    ctx.closePath();
+    ctx.fill();
+    if (detailed) {
+      ctx.strokeStyle = 'rgba(255, 244, 214, 0.38)';
+      ctx.lineWidth = 1;
+      for (let col = 0; col < 4; col += 1) {
+        const cx = x + 14 + col * ((w - 28) / 3);
+        ctx.beginPath();
+        ctx.moveTo(cx, y + 5);
+        ctx.lineTo(cx, y + h - 14);
+        ctx.stroke();
+      }
+    }
+  } else if (style === 'retail') {
+    const awningY = y + h * 0.56;
+    ctx.fillStyle = 'rgba(38, 70, 104, 0.95)';
+    roundRect(ctx, x + 5, awningY, w - 10, 6, 2);
+    ctx.fill();
+    if (detailed) {
+      ctx.fillStyle = 'rgba(210, 237, 255, 0.35)';
+      ctx.fillRect(x + 10, y + 13, w - 20, Math.max(8, h * 0.3));
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+      ctx.fillRect(x + 14, y + 18, 2, 8);
+    }
+  } else if (style === 'gym') {
+    ctx.fillStyle = roofColor;
+    ctx.fillRect(x + 9, y + 2, w - 18, 5);
+    ctx.fillStyle = 'rgba(8, 14, 20, 0.45)';
+    ctx.fillRect(x + w - 24, y + 3, 9, 4);
+    if (detailed) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(x + 12, y + 12);
+      ctx.lineTo(x + w - 12, y + 12);
+      ctx.stroke();
+    }
+  } else if (style === 'tower') {
+    ctx.fillStyle = color;
+    roundRect(ctx, x + w * 0.25, y - 9, w * 0.5, h * 0.96, 3);
+    ctx.fill();
+    ctx.fillStyle = roofColor;
+    ctx.fillRect(x + w * 0.25, y - 9, w * 0.5, 4);
+    if (detailed) {
+      ctx.fillStyle = active ? `rgba(180, 230, 255, ${0.26 + glow * 0.25})` : 'rgba(150, 180, 210, 0.12)';
+      for (let row = 0; row < 3; row += 1) {
+        ctx.fillRect(x + w * 0.3, y - 2 + row * 12, w * 0.4, 2);
+      }
+    }
+  } else if (style === 'entertainment') {
+    ctx.fillStyle = 'rgba(20, 12, 26, 0.9)';
+    roundRect(ctx, x + 6, y + 4, w - 12, 8, 3);
+    ctx.fill();
+    if (detailed) {
+      ctx.strokeStyle = active
+        ? `rgba(209, 107, 240, ${0.45 + pulse * 0.4})`
+        : 'rgba(209, 107, 240, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x + 9, y + 8);
+      ctx.lineTo(x + w - 9, y + 8);
+      ctx.stroke();
+    }
+  }
+
+  if (detailed) {
+    ctx.fillStyle = 'rgba(6, 10, 16, 0.78)';
+    roundRect(ctx, x + w / 2 - 9, y + 3, 18, 12, 4);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(definition?.icon ?? '🏢', x + w / 2, y + 13);
+    ctx.textAlign = 'start';
+  }
+
+  if (goldTrim) {
+    ctx.strokeStyle = 'rgba(245, 196, 81, 0.6)';
+    ctx.lineWidth = 1.4;
+    roundRect(ctx, x + 4, y, w - 8, h, 7);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /** The layout the active city is drawn with, shared with `buildingRects`. */
 let ACTIVE_LAYOUT = null;
 
@@ -81,6 +402,13 @@ export function buildingRects(district, layout = ACTIVE_LAYOUT) {
   return rects;
 }
 
+/** The interactive hub cell that completes a five-business district block. */
+export function districtHubRect(district, layout = ACTIVE_LAYOUT) {
+  const record = layout?.districts?.[district.id];
+  if (record?.hub) return record.hub;
+  return districtHubSlot(buildingRects(district, layout), district.businessCount);
+}
+
 function computeBuildingRects(district, plot = null) {
   const n = district.businessCount;
   const pad = 26;
@@ -89,15 +417,22 @@ function computeBuildingRects(district, plot = null) {
   const insetY = Math.max(0, Math.min(10, Math.floor(Number(plot?.insetY) || 0)));
   const usableW = district.rect.w - pad * 2 - insetX * 2;
   const usableH = district.rect.h - header - pad * 2 - insetY * 2;
-  const cols = Math.ceil(Math.sqrt(n));
-  const rows = Math.ceil(n / cols);
+  const cols = n === 5 ? 3 : Math.ceil(Math.sqrt(n));
+  const rows = n === 5 ? 2 : Math.ceil(n / cols);
   const cellW = usableW / cols;
   const cellH = usableH / rows;
   const gap = Math.min(18, Math.max(8, cellW * 0.14));
+  const fiveSlotPositions = [[0, 0], [1, 0], [2, 0], [1, 1], [2, 1]];
   return Array.from({ length: n }, (_, index) => {
-    const slot = plotOrder(index, cols, rows, plot?.flow);
-    const col = slot % cols;
-    const row = Math.floor(slot / cols);
+    let col;
+    let row;
+    if (n === 5) {
+      [col, row] = fiveSlotPositions[index];
+    } else {
+      const slot = plotOrder(index, cols, rows, plot?.flow);
+      col = slot % cols;
+      row = Math.floor(slot / cols);
+    }
     return {
       x: district.rect.x + pad + insetX + col * cellW + gap / 2,
       y: district.rect.y + header + pad + insetY + row * cellH + gap / 2,
@@ -280,6 +615,13 @@ export class CityMap {
     }));
   }
 
+  /** 0 when zoomed out, 1 at reading zoom: labels fade in between. */
+  detailAlpha() {
+    const scale = Number(this.camera?.scale) || 0;
+    const t = Math.max(0, Math.min(1, (scale - 0.6) / 0.18));
+    return t * t * (3 - 2 * t);
+  }
+
   /** The locked Lifetime-VIP sky, or the natural cycle for everyone else. */
   environment() {
     return ENVIRONMENT_BY_ID.get(this.state?.perks?.environment) ?? ENVIRONMENT_BY_ID.get('auto');
@@ -315,15 +657,23 @@ export class CityMap {
     ctx.restore();
   }
 
-  /** Ambient particles: rain streaks or drifting snowflakes. */
+  /**
+   * Ambient particles: rain streaks or drifting snowflakes. The particles are
+   * seeded in screen space, then painted in world space before the district
+   * cards so weather stays behind the map UI and the buildings it crosses.
+   */
   drawWeather(ctx, dtMs) {
     const kind = this.environment()?.particles;
     if (!kind) return;
     const dt = Math.max(0, Math.min(80, dtMs)) / 1000;
+    const scale = Math.max(0.01, this.camera.scale);
+    const inv = 1 / scale;
+    const worldX = (screenX) => this.camera.x + (screenX - this.width / 2) * inv;
+    const worldY = (screenY) => this.camera.y + (screenY - this.height / 2) * inv;
     ctx.save();
     if (kind === 'rain') {
       ctx.strokeStyle = 'rgba(150, 200, 255, 0.5)';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.2 * inv;
       ctx.beginPath();
       for (const drop of this.weather) {
         drop.y += drop.speed * dt * 0.95;
@@ -332,10 +682,10 @@ export class CityMap {
           drop.y = -0.05;
           drop.x = (drop.x + 0.37) % 1;
         }
-        const x = drop.x * this.width;
-        const y = drop.y * this.height;
+        const x = worldX(drop.x * this.width);
+        const y = worldY(drop.y * this.height);
         ctx.moveTo(x, y);
-        ctx.lineTo(x - 4, y + 16 + drop.speed * 6);
+        ctx.lineTo(x - 4 * inv, y + (16 + drop.speed * 6) * inv);
       }
       ctx.stroke();
     } else if (kind === 'snow') {
@@ -346,9 +696,9 @@ export class CityMap {
           flake.y = -0.02;
           flake.x = (flake.x + 0.53) % 1;
         }
-        const x = flake.x * this.width + Math.sin(this.time * 0.5 + flake.size * 6) * 8;
+        const x = worldX(flake.x * this.width + Math.sin(this.time * 0.5 + flake.size * 6) * 8);
         ctx.beginPath();
-        ctx.arc(x, flake.y * this.height, flake.size, 0, Math.PI * 2);
+        ctx.arc(x, worldY(flake.y * this.height), flake.size * inv, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -938,6 +1288,13 @@ export class CityMap {
     }
     for (const district of DISTRICTS) {
       if (!this.state.districts[district.id]?.unlocked) continue;
+      const hub = districtHubRect(district, this.layout);
+      if (hub && x >= hub.x && x <= hub.x + hub.w && y >= hub.y && y <= hub.y + hub.h) {
+        return { type: 'district-hub', id: district.id };
+      }
+    }
+    for (const district of DISTRICTS) {
+      if (!this.state.districts[district.id]?.unlocked) continue;
       const rects = buildingRects(district, this.layout);
       for (let index = rects.length - 1; index >= 0; index -= 1) {
         const rect = rects[index];
@@ -1002,6 +1359,9 @@ export class CityMap {
     this.drawFerries(ctx, layout);
     this.drawTransit(ctx, layout);
     this.drawScenery(ctx, layout);
+    // Weather belongs to the map, not the interface: paint it before the
+    // district cards and buildings so rain never covers their labels or taps.
+    this.drawWeather(ctx, dtMs);
 
     const view = this.viewBounds();
     const visible = (district) => {
@@ -1029,10 +1389,9 @@ export class CityMap {
     this.drawParticles(ctx);
 
     ctx.restore();
-    // Locked environment tint and particles live in screen space so they cover
-    // the city without changing the camera or a single gameplay timer.
+    // The locked environment tint stays in screen space so it covers the city
+    // without changing the camera or a single gameplay timer.
     this.drawEnvironmentOverlay(ctx);
-    this.drawWeather(ctx, dtMs);
   }
 
   drawGround(ctx, layout) {
@@ -1555,16 +1914,57 @@ export class CityMap {
     for (const item of MapMechanics.scavengerCollectibles(layout, this.state)) {
       if (!item.unlocked || item.collected) continue;
       const pulse = 0.5 + Math.sin(this.time * 1.8 + item.x * 0.02) * 0.5;
+      const isKey = item.icon === '🔑' || item.icon === '🗝️';
       ctx.save();
       ctx.translate(item.x, item.y);
       ctx.globalAlpha = 0.58 + pulse * 0.22;
-      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 26);
-      glow.addColorStop(0, 'rgba(255, 236, 180, 0.32)');
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 32);
+      glow.addColorStop(0, isKey ? 'rgba(120, 210, 255, 0.22)' : 'rgba(255, 236, 180, 0.32)');
       glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.arc(0, 0, 32, 0, Math.PI * 2);
       ctx.fill();
+
+      if (isKey) {
+        // A fenced blueprint plot: the key is an expansion lead, not loose loot.
+        ctx.fillStyle = 'rgba(8, 18, 26, 0.9)';
+        roundRect(ctx, -21, -10, 42, 20, 3);
+        ctx.fill();
+        ctx.save();
+        roundRect(ctx, -21, -10, 42, 20, 3);
+        ctx.clip();
+        ctx.strokeStyle = 'rgba(122, 178, 220, 0.24)';
+        ctx.lineWidth = 0.6;
+        for (let gx = -18; gx < 20; gx += 7) {
+          ctx.beginPath();
+          ctx.moveTo(gx, -10);
+          ctx.lineTo(gx, 10);
+          ctx.stroke();
+        }
+        for (let gy = -8; gy < 10; gy += 7) {
+          ctx.beginPath();
+          ctx.moveTo(-21, gy);
+          ctx.lineTo(21, gy);
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.strokeStyle = 'rgba(245, 196, 81, 0.9)';
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([3, 2]);
+        roundRect(ctx, -21, -10, 42, 20, 3);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(245, 196, 81, 0.95)';
+        for (const [px, py] of [[-21, -10], [18.5, -10], [-21, 7.5], [18.5, 7.5]]) ctx.fillRect(px, py, 2.5, 2.5);
+        ctx.font = '12px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(item.icon, 0, 4);
+        ctx.textAlign = 'start';
+        ctx.restore();
+        continue;
+      }
+
       ctx.fillStyle = 'rgba(10, 14, 20, 0.88)';
       ctx.beginPath();
       ctx.arc(0, 0, 11, 0, Math.PI * 2);
@@ -1905,9 +2305,91 @@ export class CityMap {
     }
   }
 
+  /** Bottom-left civic hub: a fenced blueprint tile with the terrain bonus. */
+  drawDistrictHub(ctx, district, hub, detail) {
+    const trait = MapMechanics.districtTerrainForCityId(this.cityId(), district.id);
+    const theme = district.theme;
+    const connected = MapMechanics.districtConnected(this.state, this.cityId(), district.id);
+    const managerTier = Math.max(0, Number(this.state?.world?.cities?.[this.cityId()]?.manager?.tier) || 0);
+    ctx.save();
+
+    ctx.fillStyle = 'rgba(7, 12, 19, 0.94)';
+    roundRect(ctx, hub.x, hub.y, hub.w, hub.h, 8);
+    ctx.fill();
+
+    // Blueprint grid inside the fenced plot.
+    ctx.save();
+    roundRect(ctx, hub.x + 2, hub.y + 2, hub.w - 4, hub.h - 4, 7);
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(122, 178, 220, 0.16)';
+    ctx.lineWidth = 0.7;
+    for (let gx = hub.x + 8; gx < hub.x + hub.w - 4; gx += 10) {
+      ctx.beginPath();
+      ctx.moveTo(gx, hub.y + 4);
+      ctx.lineTo(gx, hub.y + hub.h - 4);
+      ctx.stroke();
+    }
+    for (let gy = hub.y + 8; gy < hub.y + hub.h - 4; gy += 10) {
+      ctx.beginPath();
+      ctx.moveTo(hub.x + 4, gy);
+      ctx.lineTo(hub.x + hub.w - 4, gy);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Fence posts and dashed rails make this read as a surveyed plot.
+    ctx.strokeStyle = 'rgba(245, 196, 81, 0.7)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 3]);
+    roundRect(ctx, hub.x + 2, hub.y + 2, hub.w - 4, hub.h - 4, 7);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(245, 196, 81, 0.9)';
+    for (const [px, py] of [[hub.x + 3, hub.y + 3], [hub.x + hub.w - 5, hub.y + 3], [hub.x + 3, hub.y + hub.h - 5], [hub.x + hub.w - 5, hub.y + hub.h - 5]]) {
+      ctx.fillRect(px, py, 2.5, 2.5);
+    }
+
+    ctx.font = '19px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(trait.icon, hub.x + hub.w / 2, hub.y + hub.h * 0.36);
+
+    if (detail > 0.06) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, detail);
+      const label = fitCanvasText(ctx, trait.label.toUpperCase(), hub.w - 12, 8.5, 5.8, '800');
+      ctx.fillStyle = theme.accent;
+      ctx.fillText(label.label, hub.x + hub.w / 2, hub.y + hub.h - 8);
+      ctx.textAlign = 'start';
+      ctx.textBaseline = 'alphabetic';
+      if (connected) {
+        ctx.font = '9px system-ui, sans-serif';
+        ctx.fillStyle = '#ffe2a1';
+        ctx.fillText('🔗', hub.x + hub.w - 15, hub.y + 13);
+      }
+      ctx.restore();
+    }
+    if (detail > 0.28) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, detail);
+      ctx.font = '700 6px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+      ctx.textAlign = 'center';
+      ctx.fillText('DISTRICT HUB', hub.x + hub.w / 2, hub.y + 11);
+      if (managerTier > 0) {
+        ctx.fillStyle = '#f5c451';
+        ctx.fillText(`👔 T${managerTier}`, hub.x + hub.w / 2, hub.y + hub.h - 19);
+      }
+      ctx.textAlign = 'start';
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   drawDistrict(ctx, district, unlocked) {
     const { theme } = district;
     const rect = this.districtArea(district);
+    const detail = this.detailAlpha();
     ctx.save();
 
     ctx.shadowColor = 'rgba(0,0,0,0.45)';
@@ -1946,38 +2428,23 @@ export class CityMap {
     const unlockedCount = this.state
       ? Object.values(this.state.businesses).filter((business) => business.districtId === district.id && business.unlocked).length
       : 0;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, 0.25 + detail * 0.75);
     ctx.font = '600 12px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
     const label = unlocked ? `${unlockedCount}/${count} open` : `${count} businesses`;
     const width = ctx.measureText(label).width;
     ctx.fillText(label, rect.x + rect.w - width - 26, rect.y + 30);
-
-    // Terrain badge on the district header: the zone's economic trait, plus a
-    // link mark once a built connector joins this district to another one.
-    if (unlocked && this.layout) {
-      const trait = MapMechanics.districtTerrain(this.layout.cityNumber, district.id);
-      const connected = this.state ? MapMechanics.districtConnected(this.state, this.cityId(), district.id) : false;
-      const badgeText = `${trait.icon} ${trait.label}${connected ? ' 🔗' : ''}`;
-      ctx.font = '600 10px system-ui, sans-serif';
-      const badgeW = ctx.measureText(badgeText).width + 18;
-      ctx.fillStyle = 'rgba(8, 12, 18, 0.72)';
-      roundRect(ctx, rect.x + 24, rect.y + 51, badgeW, 18, 9);
-      ctx.fill();
-      ctx.strokeStyle = `${theme.accent}77`;
-      ctx.lineWidth = 1;
-      roundRect(ctx, rect.x + 24, rect.y + 51, badgeW, 18, 9);
-      ctx.stroke();
-      ctx.fillStyle = theme.accent;
-      ctx.textAlign = 'center';
-      ctx.fillText(badgeText, rect.x + 24 + badgeW / 2, rect.y + 63.5);
-      ctx.textAlign = 'start';
-    }
+    ctx.restore();
 
     if (!unlocked) {
       this.drawLockedDistrict(ctx, district);
       ctx.restore();
       return;
     }
+
+    const hub = districtHubRect(district, this.layout);
+    if (hub) this.drawDistrictHub(ctx, district, hub, detail);
 
     const rects = buildingRects(district, this.layout);
     const state = this.state;
@@ -2030,13 +2497,18 @@ export class CityMap {
         ctx.font = '15px system-ui';
         ctx.fillText('🔒', buildingRect.x + buildingRect.w / 2, buildingRect.y + buildingRect.h / 2 - 3);
 
-        ctx.fillStyle = 'rgba(255,255,255,0.78)';
-        ctx.font = '700 10px system-ui, sans-serif';
-        ctx.fillText(truncate(closedDef?.name ?? 'Business', Math.max(8, Math.floor(buildingRect.w / 7))), buildingRect.x + buildingRect.w / 2, buildingRect.y + buildingRect.h / 2 + 22);
-        ctx.fillStyle = founded ? '#f5c451' : '#8ef0b6';
-        ctx.font = '700 10px system-ui, sans-serif';
-        ctx.fillText(founded ? this.money(district.currency, closedDef?.unlockCost ?? 0) : 'FOUNDING CHOICE', buildingRect.x + buildingRect.w / 2, buildingRect.y + buildingRect.h / 2 + 38);
-        ctx.textAlign = 'start';
+        if (detail > 0.06) {
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, detail * 1.15);
+          const closedLabel = fitCanvasText(ctx, shortBusinessName(closedDef), buildingRect.w - 16, 10, 6.4, '700');
+          ctx.fillStyle = 'rgba(255,255,255,0.82)';
+          ctx.fillText(closedLabel.label, buildingRect.x + buildingRect.w / 2, buildingRect.y + buildingRect.h / 2 + 22);
+          ctx.fillStyle = founded ? '#f5c451' : '#8ef0b6';
+          ctx.font = '700 9px system-ui, sans-serif';
+          ctx.fillText(founded ? this.money(district.currency, closedDef?.unlockCost ?? 0) : 'FOUNDING CHOICE', buildingRect.x + buildingRect.w / 2, buildingRect.y + buildingRect.h / 2 + 36);
+          ctx.textAlign = 'start';
+          ctx.restore();
+        }
 
         if (selected || hovered) {
           ctx.strokeStyle = selected ? '#f5c451' : 'rgba(245,196,81,0.6)';
@@ -2048,88 +2520,32 @@ export class CityMap {
       }
 
       const definition = BUSINESS_BY_ID[id];
-      const icon = definition?.icon ?? '🏢';
       const crisis = crisisOf(business);
+      const active = crisis === 'normal' && Number(business?.level) > 0;
 
-      // Building body
+      // Mini-building illustration: each template gets its own silhouette.
       const bodyH = buildingRect.h * 0.72;
       const bodyY = buildingRect.y + buildingRect.h - bodyH;
       const color = crisis === 'destroyed' ? '#2b2522' : crisis === 'foreclosed' ? '#4b4336' : definition?.color ?? '#7f8ea3';
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      roundRect(ctx, buildingRect.x + 6, bodyY + 8, buildingRect.w - 12, bodyH, 8);
-      ctx.fill();
-      ctx.fillStyle = color;
-      roundRect(ctx, buildingRect.x + 4, bodyY, buildingRect.w - 8, bodyH, 8);
-      ctx.fill();
-
-      // Founder's Gold Trim: a subtle gold edge on every open building.
-      if (this.goldTrim()) {
-        ctx.strokeStyle = 'rgba(245, 196, 81, 0.6)';
-        ctx.lineWidth = 1.5;
-        roundRect(ctx, buildingRect.x + 4, bodyY, buildingRect.w - 8, bodyH, 8);
-        ctx.stroke();
-      }
-
-      // Neon window/streetlight glow for the locked night presets.
-      const environment = this.state?.perks?.environment;
-      if (environment === 'cyber' || environment === 'rain') {
-        const cx = buildingRect.x + buildingRect.w / 2;
-        const halo = ctx.createRadialGradient(cx, bodyY + bodyH * 0.6, 2, cx, bodyY + bodyH * 0.6, buildingRect.w * 0.62);
-        halo.addColorStop(0, 'rgba(140, 220, 255, 0.22)');
-        halo.addColorStop(1, 'rgba(140, 220, 255, 0)');
-        ctx.fillStyle = halo;
-        ctx.beginPath();
-        ctx.ellipse(cx, bodyY + bodyH * 0.6, buildingRect.w * 0.6, bodyH * 0.55, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(245, 196, 81, 0.2)';
-        ctx.beginPath();
-        ctx.ellipse(cx, bodyY + bodyH + 4, buildingRect.w * 0.55, 6, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Roof highlight + windows, tinted by the city's own palette.
-      ctx.fillStyle = this.layout?.biome?.roof ?? 'rgba(255,255,255,0.18)';
-      roundRect(ctx, buildingRect.x + 8, bodyY + 6, buildingRect.w - 16, Math.max(6, bodyH * 0.16), 4);
-      ctx.fill();
-
-      const cols = Math.max(2, Math.floor((buildingRect.w - 20) / 16));
-      const rows = Math.max(1, Math.floor((bodyH - 22) / 16));
-      for (let row = 0; row < rows; row += 1) {
-        for (let col = 0; col < cols; col += 1) {
-          const wx = buildingRect.x + 12 + col * 16;
-          const wy = bodyY + 16 + row * 16;
-          if (wx + 8 > buildingRect.x + buildingRect.w - 12) continue;
-          const lit = crisis !== 'destroyed' && (row * 7 + col * 11 + index) % 5 !== 0;
-          ctx.fillStyle = lit ? 'rgba(255, 238, 190, 0.5)' : 'rgba(15, 20, 28, 0.34)';
-          ctx.fillRect(wx, wy, 9, 7);
-        }
-      }
-
-      // Entry
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      const doorW = Math.min(26, buildingRect.w * 0.22);
-      ctx.fillRect(buildingRect.x + buildingRect.w / 2 - doorW / 2, bodyY + bodyH - 14, doorW, 14);
-
-      // Icon sign
-      ctx.font = `${Math.max(16, Math.min(30, buildingRect.w * 0.26))}px system-ui`;
-      ctx.textAlign = 'center';
-      ctx.fillText(icon, buildingRect.x + buildingRect.w / 2, buildingRect.y + 26);
-      ctx.textAlign = 'start';
-
-      // Level badge
-      const level = business?.level ?? 1;
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      roundRect(ctx, buildingRect.x + 8, buildingRect.y + 8, 34, 18, 9);
-      ctx.fill();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = '700 11px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(`L${level}`, buildingRect.x + 25, buildingRect.y + 17);
-      ctx.textAlign = 'start';
+      drawMiniBuildingArt(ctx, buildingRect, definition, {
+        bodyY,
+        bodyH,
+        color,
+        detail,
+        active,
+        time: this.time,
+        index,
+        crisis,
+        roofColor: this.layout?.biome?.roof ?? 'rgba(255,255,255,0.18)',
+        goldTrim: this.goldTrim(),
+      });
+      drawLevelProgress(ctx, buildingRect, business, detail);
 
       // VP badge (permanent, business-specific progression)
       const vpLevel = business?.vp?.level ?? 0;
-      if (vpLevel > 0) {
+      if (vpLevel > 0 && detail > 0.18) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, detail);
         ctx.fillStyle = 'rgba(38, 28, 8, 0.88)';
         roundRect(ctx, buildingRect.x + 46, buildingRect.y + 8, 40, 18, 9);
         ctx.fill();
@@ -2141,6 +2557,7 @@ export class CityMap {
         ctx.textAlign = 'center';
         ctx.fillText(`VP${vpLevel}`, buildingRect.x + 66, buildingRect.y + 20.5);
         ctx.textAlign = 'start';
+        ctx.restore();
       }
 
       // Active VIP boost: gold aura and lightning pip.
@@ -2202,9 +2619,8 @@ export class CityMap {
         ctx.fill();
       }
 
-      // Nameplate: a custom Lifetime-VIP name is always shown; hovering or
-      // selecting it draws the gold landmark plate, and a selected building
-      // also shows its optional plaque note above it.
+      // Nameplate: short titles fit narrow tiles; semantic zoom fades the text
+      // and its backing plate until only the building silhouette remains.
       const customName = typeof business?.customName === 'string' ? business.customName : '';
       const plaque = typeof business?.plaque === 'string' ? business.plaque : '';
       const landmark = Boolean(customName) && (selected || hovered);
@@ -2221,24 +2637,31 @@ export class CityMap {
         ctx.fillText(note, plateCenter, bodyY + bodyH - 24.5);
         ctx.textAlign = 'start';
       }
-      ctx.fillStyle = landmark ? 'rgba(36, 27, 8, 0.92)' : 'rgba(0,0,0,0.55)';
-      roundRect(ctx, buildingRect.x + 6, bodyY + bodyH - 19, buildingRect.w - 12, 15, 4);
-      ctx.fill();
-      if (landmark) {
-        ctx.strokeStyle = 'rgba(245, 196, 81, 0.85)';
-        ctx.lineWidth = 1;
+      if (detail > 0.06) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, detail * 1.15);
+        ctx.fillStyle = landmark ? 'rgba(36, 27, 8, 0.92)' : 'rgba(0,0,0,0.55)';
         roundRect(ctx, buildingRect.x + 6, bodyY + bodyH - 19, buildingRect.w - 12, 15, 4);
-        ctx.stroke();
+        ctx.fill();
+        if (landmark) {
+          ctx.strokeStyle = 'rgba(245, 196, 81, 0.85)';
+          ctx.lineWidth = 1;
+          roundRect(ctx, buildingRect.x + 6, bodyY + bodyH - 19, buildingRect.w - 12, 15, 4);
+          ctx.stroke();
+        }
+        const plate = customName || shortBusinessName(BUSINESS_BY_ID[id]);
+        const label = fitCanvasText(ctx, landmark ? `★ ${plate}` : plate, buildingRect.w - 18, 9, 6.2, '700');
+        ctx.fillStyle = landmark ? '#f5c451' : 'rgba(255,255,255,0.9)';
+        ctx.textAlign = 'center';
+        ctx.fillText(label.label, plateCenter, bodyY + bodyH - 11.5);
+        ctx.textAlign = 'start';
+        ctx.restore();
       }
-      const plate = customName || BUSINESS_BY_ID[id]?.name || '';
-      ctx.fillStyle = landmark ? '#f5c451' : 'rgba(255,255,255,0.9)';
-      ctx.font = '700 9px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(truncate(landmark ? `★ ${plate}` : plate, Math.max(6, Math.floor(buildingRect.w / 6.4))), plateCenter, bodyY + bodyH - 11.5);
-      ctx.textAlign = 'start';
 
       // Owned badge (crisis badges take this corner when the building is in trouble)
-      if (business?.owned && crisis === 'normal') {
+      if (business?.owned && crisis === 'normal' && detail > 0.18) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, detail);
         ctx.fillStyle = 'rgba(6, 9, 14, 0.72)';
         roundRect(ctx, buildingRect.x + buildingRect.w - 26, buildingRect.y + 6, 20, 18, 9);
         ctx.fill();
@@ -2247,6 +2670,7 @@ export class CityMap {
         ctx.textAlign = 'center';
         ctx.fillText('★', buildingRect.x + buildingRect.w - 16, buildingRect.y + 16);
         ctx.textAlign = 'start';
+        ctx.restore();
       }
 
       // Crisis indicators: one compact badge per state, never a wall of icons.

@@ -143,16 +143,43 @@ function maxAllButton(state) {
 
 /* ------------------------------------------------------------------ HUD */
 
-export function hudCurrencies(state) {
-  return unlockedCurrencies(state)
-    .map((id) => {
-      const meta = CURRENCIES[id];
-      const exact = Math.round(balanceOf(state, id)).toLocaleString('en-US');
-      return `<button type="button" class="hud-currency" data-action="currencyInfo" data-currency="${id}" style="--c:${meta.color}" title="${esc(meta.name)}: ${exact}">
-        <i>${meta.symbol}</i><span>${formatNumber(balanceOf(state, id))}</span>
+export function hudCurrencies(state, drawerOpen = false) {
+  const activeDistrict = DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0];
+  const ids = ['gems', activeDistrict.currency].filter((id, index, list) => list.indexOf(id) === index);
+  const pills = ids.map((id) => {
+    const meta = CURRENCIES[id];
+    const exact = Math.round(balanceOf(state, id)).toLocaleString('en-US');
+    return `<span class="hud-currency" style="--c:${meta.color}" title="${esc(meta.name)}: ${exact}">
+      <i>${meta.symbol}</i><span>${formatNumber(balanceOf(state, id))}</span>
+    </span>`;
+  }).join('');
+  return `<button type="button" class="hud-wallet" data-action="toggleCurrencyDrawer" aria-expanded="${drawerOpen ? 'true' : 'false'}" aria-controls="hud-currency-drawer" title="Premium and ${esc(activeDistrict.name)} balances — tap for all districts">
+    <span class="hud-wallet-pills">${pills}</span>
+    <span class="hud-wallet-chevron" aria-hidden="true">${drawerOpen ? '▴' : '▾'}</span>
+  </button>`;
+}
+
+/** Expandable ledger of every district wallet plus the premium balance. */
+export function hudCurrencyDrawer(state) {
+  const activeDistrict = DISTRICT_BY_ID[state.currentDistrictId] ?? DISTRICTS[0];
+  const ids = ['gems', ...DISTRICTS.map((district) => district.currency)]
+    .filter((id, index, list) => list.indexOf(id) === index);
+  return `<div class="hud-drawer-head"><strong>District balances</strong><small>${esc(activeDistrict.name)} active</small></div>
+    <div class="hud-drawer-list">${ids.map((id) => {
+      const meta = CURRENCIES[id] ?? CURRENCIES.cash;
+      const district = DISTRICTS.find((entry) => entry.currency === id) ?? null;
+      const unlocked = !district || Boolean(state.districts?.[district.id]?.unlocked);
+      const isActive = district?.id === activeDistrict.id;
+      const label = district ? district.name.replace(' District', '') : meta.name;
+      const detail = district
+        ? (unlocked ? `${district.name} · ${meta.name}` : `${district.name} · locked`)
+        : 'Premium currency';
+      return `<button type="button" class="hud-drawer-row ${isActive ? 'is-active' : ''} ${unlocked ? '' : 'is-locked'}" data-action="currencyInfo" data-currency="${id}" style="--c:${meta.color}" ${unlocked ? '' : 'disabled'}>
+        <span class="hud-drawer-symbol">${meta.symbol}</span>
+        <span class="hud-drawer-copy"><strong>${esc(label)}</strong><small>${esc(detail)}</small></span>
+        <span class="hud-drawer-value"><b>${formatNumber(balanceOf(state, id))}</b>${isActive ? '<em>ACTIVE</em>' : unlocked ? '' : '<em>LOCKED</em>'}</span>
       </button>`;
-    })
-    .join('');
+    }).join('')}</div>`;
 }
 
 export function hudRate(state) {
@@ -2506,6 +2533,27 @@ export function modalMapEvent(state, eventId, now = Date.now()) {
     <div class="panel-actions">
       <button type="button" class="btn primary" data-action="resolveMappedEvent" data-id="${esc(eventId)}" ${quote.active ? '' : 'disabled'}>Resolve event</button>
       <button type="button" class="btn ghost" data-action="closeModal">Later</button>
+    </div>
+  </div>`;
+}
+
+/** A fenced blueprint plot: the golden key is an expansion lead, not loose loot. */
+export function modalBlueprintPlot(state, item) {
+  const district = DISTRICT_BY_ID[item?.districtId];
+  const trait = MapMech.districtTerrainForCityId(state.world?.activeCityId, item?.districtId);
+  const progress = MapMech.scavengerProgress(state, state.world?.activeCityId);
+  return `<div class="modal-card map-sheet">
+    <div class="card-head"><h3>🔑 Fenced blueprint plot</h3><button type="button" class="icon-btn" data-action="closeModal">✕</button></div>
+    <div class="map-sheet-preview"><span aria-hidden="true">🔑</span><div><strong>Expansion survey</strong><small>Stakes and survey lines mark a possible expansion. The key is the claim token.</small></div></div>
+    <div class="stat-row">
+      ${stat('District', esc(district?.name ?? 'Unknown'))}
+      ${stat('Terrain', `${trait.icon} ${trait.label}`)}
+      ${stat('Set progress', `${progress.found}/${progress.required}`)}
+    </div>
+    <p class="muted small">${esc(trait.blurb)} Claim the key to add it to the city stamp set and earn Gems. The set completes when every collectible in this city is found.</p>
+    <div class="panel-actions">
+      <button type="button" class="btn gold" data-action="claimBlueprintKey" data-id="${esc(item?.id ?? '')}" data-district="${esc(item?.districtId ?? '')}">Claim key</button>
+      <button type="button" class="btn ghost" data-action="closeModal">Not yet</button>
     </div>
   </div>`;
 }

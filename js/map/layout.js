@@ -15,6 +15,7 @@ import { ARCHETYPE_WORLD, CITY_MAP_ARCHETYPE_BY_ID, buildArchetype } from './arc
 import { cityMapEntry, cityMapVersion } from './cities.js';
 import {
   arrangeSlots,
+  districtHubSlot,
   districtMetrics,
   padBounds,
   pointInRect,
@@ -348,6 +349,7 @@ export function cityLayout(cityNumber, prestigeCount = 0, options = {}) {
     const anchor = resolveAnchor(preferred, size, placed, world, rand);
     const area = rect(anchor.x - size.w / 2, anchor.y - size.h / 2, size.w, size.h);
     placed.push({ area, districtId: district.id });
+    const slots = arrangeSlots(area, district.businessCount, district.shape);
     const record = {
       id: district.id,
       order: district.order,
@@ -356,7 +358,8 @@ export function cityLayout(cityNumber, prestigeCount = 0, options = {}) {
       shape: district.shape,
       rect: area,
       anchor,
-      slots: arrangeSlots(area, district.businessCount, district.shape),
+      slots,
+      hub: districtHubSlot(slots, district.businessCount),
       businessCount: district.businessCount,
     };
     districtMap[district.id] = record;

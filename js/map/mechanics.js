@@ -822,21 +822,38 @@ function scavengerSpots(layout) {
   const rand = seededRandom(hashSeed('scavenger', layout.cityNumber, layout.seed));
   const spots = [];
   for (const district of layout.districtList ?? []) {
+    const hub = layout.districts?.[district.id]?.hub ?? district.hub;
+    const clearOfPlots = (x, y, pad = 12) => {
+      if ((district.slots ?? []).some((slot) => (
+        x > slot.x - pad && x < slot.x + slot.w + pad && y > slot.y - pad && y < slot.y + slot.h + pad
+      ))) return false;
+      if (hub && x > hub.x - pad && x < hub.x + hub.w + pad && y > hub.y - pad && y < hub.y + hub.h + pad) return false;
+      return true;
+    };
     let spot = null;
     for (let attempt = 0; attempt < 60 && !spot; attempt += 1) {
       const x = district.rect.x + 26 + rand() * Math.max(1, district.rect.w - 52);
       const y = district.rect.y + 72 + rand() * Math.max(1, district.rect.h - 96);
-      if ((district.slots ?? []).some((slot) => (
-        x > slot.x - 12 && x < slot.x + slot.w + 12 && y > slot.y - 12 && y < slot.y + slot.h + 12
-      ))) continue;
+      if (!clearOfPlots(x, y)) continue;
       const landmark = layout.landmark;
       if (landmark && Math.hypot(x - landmark.x, y - landmark.y) < landmark.r + 40) continue;
       spot = { x, y };
     }
+    if (!spot) {
+      // A full city block leaves no room between tiles. Use the thin civic
+      // strip below the two bottom plots, then the header band as a last resort.
+      const candidates = [
+        { x: district.rect.x + district.rect.w / 2, y: district.rect.y + district.rect.h - 8 },
+        { x: district.rect.x + 26, y: district.rect.y + district.rect.h - 8 },
+        { x: district.rect.x + district.rect.w - 26, y: district.rect.y + district.rect.h - 8 },
+        { x: district.rect.x + district.rect.w / 2, y: district.rect.y + 44 },
+      ];
+      spot = candidates.find((candidate) => clearOfPlots(candidate.x, candidate.y, 7)) ?? candidates[0];
+    }
     spots.push({
       districtId: district.id,
-      x: spot?.x ?? district.rect.x + district.rect.w / 2,
-      y: spot?.y ?? district.rect.y + district.rect.h - 20,
+      x: spot.x,
+      y: spot.y,
     });
   }
   SCAVENGER_CACHE.set(layout, spots);

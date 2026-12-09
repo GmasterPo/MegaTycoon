@@ -53,7 +53,12 @@ export function districtMetrics(count, shape = 'block') {
  */
 export function arrangeSlots(rect, count, shape = 'block') {
   const n = Math.max(1, Math.floor(Number(count) || 1));
-  const { cols, rows } = slotGrid(n, shape);
+  const { cols: defaultCols, rows: defaultRows } = slotGrid(n, shape);
+  // Five plots use a six-cell city block: three shops on top and two below,
+  // leaving the bottom-left cell for the interactive district hub.
+  const fiveBlock = n === 5;
+  const cols = fiveBlock ? 3 : defaultCols;
+  const rows = fiveBlock ? 2 : defaultRows;
   const usableW = Math.max(1, rect.w - PAD * 2);
   const usableH = Math.max(1, rect.h - HEADER - PAD * 2);
   const cellW = usableW / cols;
@@ -64,7 +69,11 @@ export function arrangeSlots(rect, count, shape = 'block') {
   for (let row = 0; row < rows; row += 1) {
     for (let col = 0; col < cols; col += 1) order.push({ row, col });
   }
-  if (shape === 'lshape' && cols > 1 && rows > 1) {
+  if (fiveBlock) {
+    order.splice(0, order.length,
+      { row: 0, col: 0 }, { row: 0, col: 1 }, { row: 0, col: 2 },
+      { row: 1, col: 1 }, { row: 1, col: 2 });
+  } else if (shape === 'lshape' && cols > 1 && rows > 1) {
     // Walk the top row, then the right column, then the bottom row backwards:
     // the first `n` cells form an L and the missing corner stays open.
     const ordered = [];
@@ -101,6 +110,14 @@ export function arrangeSlots(rect, count, shape = 'block') {
 
 export function rect(x, y, w, h) {
   return { x, y, w, h };
+}
+
+/** The bottom-left hub cell that completes a five-business district block. */
+export function districtHubSlot(slots, count) {
+  if (count !== 5 || !Array.isArray(slots) || slots.length < 5) return null;
+  const step = slots[1].x - slots[0].x;
+  if (!(step > 0)) return null;
+  return { x: slots[3].x - step, y: slots[3].y, w: slots[3].w, h: slots[3].h };
 }
 
 export function centerOf(rectLike) {

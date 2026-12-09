@@ -74,6 +74,7 @@ const game = {
   speed: 1,
   panelOpen: window.innerWidth > 820,
   objectiveOpen: false,
+  currencyDrawerOpen: false,
   lastFrame: performance.now(),
   lastTick: Date.now(),
   lastRefresh: 0,
@@ -572,9 +573,18 @@ function setHTML(element, html) {
 
 function renderHud() {
   const state = game.state;
-  setHTML($('hud-currencies'), UI.hudCurrencies(state));
+  setHTML($('hud-currencies'), UI.hudCurrencies(state, game.currencyDrawerOpen));
   setHTML($('hud-rate'), UI.hudRate(state));
   setHTML($('hud-explorer'), UI.hudExplorer(state));
+  const drawer = $('hud-currency-drawer');
+  if (drawer) {
+    // Balances refresh every tick; keep the player's scroll position while the
+    // ledger is open instead of snapping back to the premium row.
+    const drawerScroll = drawer.scrollTop;
+    setHTML(drawer, UI.hudCurrencyDrawer(state));
+    drawer.scrollTop = drawerScroll;
+    drawer.hidden = !game.currencyDrawerOpen;
+  }
   setHTML($('map-alert'), UI.mapAlert(state, game.cityMap));
 }
 
@@ -625,6 +635,7 @@ function refresh(force = false) {
   if (panel) {
     setHTML(panel, `${WorldUI.managerPlacementCard(state)}${UI.cityPanel(state, game.selection)}`);
     panel.hidden = !game.panelOpen;
+    $('screen-city')?.classList.toggle('has-panel', Boolean(game.panelOpen));
   }
 
   switch (game.screen) {
@@ -700,6 +711,7 @@ function refresh(force = false) {
 
 function showScreen(name) {
   game.screen = name;
+  game.currencyDrawerOpen = false;
   document.querySelectorAll('.screen').forEach((section) => section.classList.toggle('is-active', section.dataset.screen === name));
   document.querySelectorAll('.nav-btn').forEach((button) => button.classList.toggle('is-active', button.dataset.screen === name));
   if (name === 'city') {
@@ -724,6 +736,7 @@ function showScreen(name) {
 function focusDistrict(districtId, openPanel = true) {
   const district = DISTRICT_BY_ID[districtId];
   if (!district) return;
+  game.currencyDrawerOpen = false;
   if (game.state.districts[districtId]?.unlocked) game.state.currentDistrictId = districtId;
   game.selection = { type: 'district', id: districtId };
   game.panelOpen = openPanel;
@@ -913,7 +926,18 @@ function handlePick(pick) {
     return;
   }
   if (pick.type === 'scavenger') {
-    collectScavengerPick(pick.item);
+    const item = pick.item;
+    if (item?.icon === '🔑' || item?.icon === '🗝️') {
+      openModal(UI.modalBlueprintPlot(game.state, item));
+      return;
+    }
+    collectScavengerPick(item);
+    return;
+  }
+  if (pick.type === 'district-hub') {
+    const trait = MapMech.districtTerrainForCityId(game.state.world.activeCityId, pick.id);
+    focusDistrict(pick.id);
+    toast(`${trait.icon} ${trait.label} — ${trait.blurb}`);
     return;
   }
   if (pick.type === 'district' && (pick.locked || !game.state.districts[pick.id]?.unlocked)) {
@@ -1122,6 +1146,10 @@ const googleMessage = (result) => GOOGLE_ERRORS[result?.reason] ?? 'Cloud sign-i
 const actions = {
   toggleObjective() {
     game.objectiveOpen = !game.objectiveOpen;
+    refresh(true);
+  },
+  toggleCurrencyDrawer() {
+    game.currencyDrawerOpen = !game.currencyDrawerOpen;
     refresh(true);
   },
   async linkGoogle() {
@@ -1897,6 +1925,8 @@ const actions = {
     refresh(true);
   },
   currencyInfo(el) {
+    game.currencyDrawerOpen = false;
+    refresh(true);
     openModal(UI.modalCurrency(game.state, el.dataset.currency));
   },
   travelCity(el) {
@@ -2146,6 +2176,13 @@ const actions = {
     if (!node) return;
     closeModal();
     collectFrontier(node);
+  },
+  claimBlueprintKey(el) {
+    const id = el.dataset.id;
+    const districtId = el.dataset.district;
+    if (!id || !districtId) return;
+    closeModal();
+    collectScavengerPick({ id, districtId, icon: '🔑' });
   },
   openStampBook() {
     openModal(UI.modalStampBook(game.state));
@@ -2564,6 +2601,14 @@ function loop(frameTime) {
 
 function bindEvents() {
   window.addEventListener('pointerdown', () => { game.lastPointerAt = Date.now(); }, { passive: true });
+  // The wallet drawer is an overlay, so any tap outside its header or panel
+  // closes it before the tap reaches the map or a navigation button.
+  document.addEventListener('pointerdown', (event) => {
+    if (!game.currencyDrawerOpen) return;
+    if (event.target.closest('#hud-currencies, #hud-currency-drawer')) return;
+    game.currencyDrawerOpen = false;
+    refresh(true);
+  }, true);
   window.addEventListener('online', () => {
     game.serverOnline = true;
     queueServerSave();
@@ -2597,6 +2642,11 @@ function bindEvents() {
       return;
     }
     if (event.key === 'Escape') {
+      if (game.currencyDrawerOpen) {
+        game.currencyDrawerOpen = false;
+        refresh(true);
+        return;
+      }
       const modal = $('modal');
       if (modal && !modal.hidden) closeModal();
       return;
