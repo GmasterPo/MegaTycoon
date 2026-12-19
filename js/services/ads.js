@@ -2,10 +2,10 @@
  * Rewarded advertising.
  *
  * Zero dependencies, plain ES module: the game never imports Capacitor. Inside
- * the native Android shell every placement loads a real AdMob rewarded ad
- * (`USE_TEST_ADS` picks Google's official test unit), and a reward is only
- * granted after the SDK reports it. A browser, or a native ad that fails to
- * load/show, falls back to the 5-second on-screen debug overlay.
+ * the native Android or iOS shell every placement loads a real AdMob rewarded
+ * ad (`USE_TEST_ADS` picks Google's official test unit for that platform), and
+ * a reward is only granted after the SDK reports it. A browser, or a native ad
+ * that fails to load/show, falls back to the 5-second on-screen debug overlay.
  *
  * VIP players never watch an ad: `showRewardedAd` resolves immediately with
  * `skippedViaVip`, which is what the "Instant Claim (VIP)" buttons rely on.
@@ -26,24 +26,31 @@ export const AD_PLACEMENTS = Object.freeze({
   FREE_GEMS: 'free_gems',
 });
 
+const KNOWN_PLACEMENTS = new Set(Object.values(AD_PLACEMENTS));
+
 /**
  * Test-mode switch.
  *
- * True serves Google's official Android test unit on every placement: the real
- * AdMob rewarded modal, no revenue and no policy risk. Flip it to false once
- * the live ids in `LIVE_AD_UNITS` are real, and `AdMob.initialize` stops
- * marking the build as a test client.
+ * True serves Google's official test unit for the current platform on every
+ * placement: the real AdMob rewarded modal, no revenue and no policy risk.
+ * Flip it to false once the live ids in `LIVE_ANDROID_AD_UNITS` and
+ * `LIVE_IOS_AD_UNITS` are real, and `AdMob.initialize` stops marking the build
+ * as a test client.
  */
 export const USE_TEST_ADS = true;
 
-/** Google's official Android rewarded test unit. */
-const TEST_REWARDED_AD_UNIT = 'ca-app-pub-3940256099942544/5224354917';
+/** Google's official rewarded test units. Android and iOS use different ids. */
+const TEST_REWARDED_AD_UNIT = Object.freeze({
+  android: 'ca-app-pub-3940256099942544/5224354917',
+  ios: 'ca-app-pub-3940256099942544/1712485313',
+});
 
 /**
- * Live rewarded unit ids, one per placement. Placeholders until the units are
- * created in the AdMob console; replace each one and set `USE_TEST_ADS` false.
+ * Live Android rewarded unit ids, one per placement. Placeholders until the
+ * units are created in the AdMob console; replace each one and set
+ * `USE_TEST_ADS` false.
  */
-const LIVE_AD_UNITS = Object.freeze({
+const LIVE_ANDROID_AD_UNITS = Object.freeze({
   [AD_PLACEMENTS.OFFLINE_DOUBLE]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
   [AD_PLACEMENTS.TEMP_INCOME_BOOST]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
   [AD_PLACEMENTS.FREE_CASH_CRATE]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
@@ -51,14 +58,15 @@ const LIVE_AD_UNITS = Object.freeze({
 });
 
 /**
- * Ad unit ids per placement: the test unit while `USE_TEST_ADS` is on, else the
- * matching live id. A browser still resolves no unit, which keeps the overlay.
+ * Live iOS rewarded unit ids, one per placement.
+ * TODO: Replace each placeholder with the production iOS ad unit ids from the
+ * AdMob console before shipping, and set `USE_TEST_ADS` false.
  */
-const AD_UNITS = Object.freeze({
-  [AD_PLACEMENTS.OFFLINE_DOUBLE]: USE_TEST_ADS ? TEST_REWARDED_AD_UNIT : LIVE_AD_UNITS[AD_PLACEMENTS.OFFLINE_DOUBLE],
-  [AD_PLACEMENTS.TEMP_INCOME_BOOST]: USE_TEST_ADS ? TEST_REWARDED_AD_UNIT : LIVE_AD_UNITS[AD_PLACEMENTS.TEMP_INCOME_BOOST],
-  [AD_PLACEMENTS.FREE_CASH_CRATE]: USE_TEST_ADS ? TEST_REWARDED_AD_UNIT : LIVE_AD_UNITS[AD_PLACEMENTS.FREE_CASH_CRATE],
-  [AD_PLACEMENTS.FREE_GEMS]: USE_TEST_ADS ? TEST_REWARDED_AD_UNIT : LIVE_AD_UNITS[AD_PLACEMENTS.FREE_GEMS],
+const LIVE_IOS_AD_UNITS = Object.freeze({
+  [AD_PLACEMENTS.OFFLINE_DOUBLE]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
+  [AD_PLACEMENTS.TEMP_INCOME_BOOST]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
+  [AD_PLACEMENTS.FREE_CASH_CRATE]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
+  [AD_PLACEMENTS.FREE_GEMS]: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',
 });
 
 /** `RewardAdPluginEvents` values, copied so `js/` needs no Capacitor import. */
@@ -92,19 +100,33 @@ function nativePlugin() {
   return plugin && typeof plugin === 'object' ? plugin : null;
 }
 
-/** True only inside the Capacitor Android shell (false in every browser). */
-function isNativeAndroid() {
+/** Native platform reported by Capacitor ('android', 'ios' or 'web'). */
+function capacitorPlatform() {
   const bridge = globalThis.Capacitor ?? globalThis.window?.Capacitor;
   try {
-    return Boolean(bridge?.isNativePlatform?.() && bridge?.getPlatform?.() === 'android');
+    if (!bridge?.isNativePlatform?.()) return 'web';
+    return bridge.getPlatform?.() === 'ios' ? 'ios' : 'android';
   } catch {
-    return false;
+    return 'web';
   }
 }
 
-/** The rewarded unit for a placement: a real id natively, '' on the web. */
+/**
+ * The rewarded unit for a placement on this platform, or '' on the web.
+ *
+ * TODO: Replace the iOS live placeholders in LIVE_IOS_AD_UNITS with production
+ * iOS ad unit ids before shipping. Never pass an Android unit id to iOS (or
+ * the reverse): each platform has its own AdMob ad units.
+ */
 function adUnitFor(placement) {
-  return isNativeAndroid() ? AD_UNITS[placement] ?? '' : '';
+  const platform = capacitorPlatform();
+  if (platform === 'ios') {
+    return USE_TEST_ADS ? TEST_REWARDED_AD_UNIT.ios : LIVE_IOS_AD_UNITS[placement] ?? '';
+  }
+  if (platform === 'android') {
+    return USE_TEST_ADS ? TEST_REWARDED_AD_UNIT.android : LIVE_ANDROID_AD_UNITS[placement] ?? '';
+  }
+  return '';
 }
 
 let vipCheck = () => false;
@@ -152,7 +174,7 @@ export function initAds({ isVip } = {}) {
  * ad), Mock Mode always can, and an unknown placement never can.
  */
 export function isRewardedAdReady(placement = AD_PLACEMENTS.OFFLINE_DOUBLE) {
-  if (!(placement in AD_UNITS)) return false;
+  if (!KNOWN_PLACEMENTS.has(placement)) return false;
   if (isVipActive()) return true;
   return Boolean(nativePlugin()) || advertisedMode === 'mock';
 }
@@ -236,7 +258,7 @@ async function showNativeRewardedAd(plugin, adId) {
  * player cancels or the ad cannot be shown.
  */
 export async function showRewardedAd(placement = AD_PLACEMENTS.OFFLINE_DOUBLE) {
-  if (!(placement in AD_UNITS)) {
+  if (!KNOWN_PLACEMENTS.has(placement)) {
     return { rewarded: false, reason: 'unknown-placement', placement };
   }
   // VIP Ad-Skip: no ad is shown, the reward is granted at once.

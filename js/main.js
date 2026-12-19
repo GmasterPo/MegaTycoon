@@ -1131,7 +1131,7 @@ function showOffline(report) {
 
 /** Plain explanations for every native Google Sign-In failure. */
 const GOOGLE_ERRORS = {
-  'not-native': 'Google Sign-In only works in the Android app',
+  'not-native': 'Google Sign-In only works in the Android or iOS app',
   'google-no-id-token': 'Google did not return an ID token',
   'google-failed': 'Google Sign-In failed — nothing was changed',
   'cancelled': '',

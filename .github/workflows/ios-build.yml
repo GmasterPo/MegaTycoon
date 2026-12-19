@@ -1,0 +1,70 @@
+name: iOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: mobile-wrapper
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: mobile-wrapper/package-lock.json
+
+      - name: Install wrapper dependencies
+        run: npm ci
+
+      # prepare-web reads no environment variables: the Supabase URL and
+      # publishable key are bundled in js/net/server.js.
+      - name: Prepare web bundle
+        run: npm run prepare-web
+
+      - name: Sync Capacitor iOS project
+        run: npx cap sync ios
+
+      - name: Build unsigned app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/App/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="ios/App/build/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
+          rm -rf ios/App/output
+          mkdir -p ios/App/output/Payload
+          cp -R "$APP_PATH" ios/App/output/Payload/App.app
+          (cd ios/App/output && zip -qry ../../../tycoon-unsigned.ipa Payload)
+          test -f tycoon-unsigned.ipa
+          unzip -l tycoon-unsigned.ipa | grep -q 'Payload/App.app/Info.plist'
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: tycoon-unsigned-ipa
+          path: mobile-wrapper/tycoon-unsigned.ipa
+          if-no-files-found: error

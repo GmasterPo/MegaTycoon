@@ -23,6 +23,12 @@ export const CONFIG = {
   USE_LIVE_PLUGIN: false,
   /** RevenueCat public SDK key for the Android app (safe to ship, not a secret). */
   REVENUECAT_ANDROID_KEY: 'goog_YOUR_PUBLIC_SDK_KEY_HERE',
+  /**
+   * RevenueCat public SDK key for the iOS app (safe to ship, not a secret).
+   * TODO: Replace with the production iOS public SDK key (appl_...) before
+   * enabling live billing on iOS. Never reuse an Android goog_ key on iOS.
+   */
+  REVENUECAT_IOS_KEY: 'appl_YOUR_PUBLIC_SDK_KEY_HERE',
   /** How long a mocked purchase takes, so the loading state is visible. */
   MOCK_DELAY_MS: 800,
 };
@@ -96,6 +102,17 @@ function nativePlugin() {
   return native && purchases ? purchases : null;
 }
 
+/** Native platform reported by Capacitor ('android', 'ios' or 'web'). */
+function nativePlatform() {
+  const bridge = appWindow()?.Capacitor;
+  try {
+    if (!bridge?.isNativePlatform?.()) return 'web';
+    return bridge.getPlatform?.() === 'ios' ? 'ios' : 'android';
+  } catch {
+    return 'web';
+  }
+}
+
 function liveTransactionId(result, sku) {
   return String(
     result?.transaction?.transactionIdentifier ??
@@ -140,9 +157,19 @@ class BillingService {
     const purchases = nativePlugin();
     if (!purchases || typeof purchases.configure !== 'function') return { mode: 'mock' };
 
+    // Keep each store on its own public SDK key: Apple gets appl_, Google Play
+    // gets goog_. TODO: Replace the iOS key before enabling live billing on iOS.
+    const ios = nativePlatform() === 'ios';
+    const apiKey = ios ? CONFIG.REVENUECAT_IOS_KEY : CONFIG.REVENUECAT_ANDROID_KEY;
+    const prefix = ios ? 'appl_' : 'goog_';
+    if (!apiKey || apiKey.includes('YOUR_PUBLIC_SDK_KEY_HERE') || !apiKey.startsWith(prefix)) {
+      console.warn(`Billing: RevenueCat ${ios ? 'iOS' : 'Android'} key is a placeholder or wrong for this platform, staying in Mock Mode`);
+      return { mode: 'mock' };
+    }
+
     try {
       await purchases.configure({
-        apiKey: CONFIG.REVENUECAT_ANDROID_KEY,
+        apiKey,
         appUserID: userId ? String(userId) : null,
       });
     } catch (error) {

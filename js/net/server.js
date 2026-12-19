@@ -353,6 +353,10 @@ function timestampOf(value) {
   return 0;
 }
 
+/**
+ * Persistent auth/session storage. In the Capacitor iOS WKWebView this is the
+ * app's local storage, so the Supabase session survives app restarts.
+ */
 function storage() {
   try {
     return globalThis.localStorage ?? null;
@@ -922,7 +926,19 @@ export async function recordPurchase(transactionId, productId) {
  * never from an imported module: `js/` stays dependency-free and a browser
  * reports `not-native` instead of failing to load.
  */
+/**
+ * Web/server Google OAuth client ID, used by Android and as the server client
+ * ID on iOS.
+ */
 export const GOOGLE_WEB_CLIENT_ID = '806547347284-btsaa3a6atf95dkuvg0qr7mu9svgsprd.apps.googleusercontent.com';
+
+/**
+ * iOS Google OAuth client ID.
+ * TODO: Replace with the production iOS OAuth client ID. Its prefix must match
+ * the reversed client ID URL scheme in mobile-wrapper/ios/App/App/Info.plist
+ * (com.googleusercontent.apps.<prefix>).
+ */
+export const GOOGLE_IOS_CLIENT_ID = 'REPLACE_WITH_IOS_CLIENT_ID.apps.googleusercontent.com';
 
 let accountCache = { isAnonymous: true, email: null, userId: null };
 let accountPromise = null;
@@ -947,18 +963,36 @@ function socialLogin() {
   }
 }
 
+/** Native platform reported by Capacitor ('android', 'ios' or 'web'). */
+function nativePlatform() {
+  try {
+    const bridge = globalThis.Capacitor ?? globalThis.window?.Capacitor;
+    if (!bridge?.isNativePlatform?.()) return 'web';
+    return bridge.getPlatform?.() === 'ios' ? 'ios' : 'android';
+  } catch {
+    return 'web';
+  }
+}
+
 /**
  * `SocialLogin.login({ provider: 'google' })` resolves to
  * `{ result: { idToken, accessToken: { token } | null, profile } }` on Android
- * (Credential Manager). The plugin is initialized once, lazily; a failed
+ * (Credential Manager) and iOS (Google Sign-In). The plugin is initialized
+ * once, lazily with the client IDs for the current platform; a failed
  * initialization is retried on the next attempt instead of being cached.
  */
 async function googleTokens() {
   const plugin = socialLogin();
   if (!plugin || typeof plugin.login !== 'function') throw new Error('google-not-native');
   if (!googleInit) {
+    // iOS needs its own OAuth client ID and the web client ID as the server
+    // client. Android uses only webClientId. TODO: Replace the iOS placeholder
+    // with the production iOS client ID before shipping iOS sign-in.
+    const google = nativePlatform() === 'ios'
+      ? { iOSClientId: GOOGLE_IOS_CLIENT_ID, iOSServerClientId: GOOGLE_WEB_CLIENT_ID }
+      : { webClientId: GOOGLE_WEB_CLIENT_ID };
     googleInit = Promise.resolve(
-      plugin.initialize({ google: { webClientId: GOOGLE_WEB_CLIENT_ID } }),
+      plugin.initialize({ google }),
     ).catch((error) => {
       googleInit = null;
       throw error;
