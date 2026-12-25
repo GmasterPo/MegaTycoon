@@ -1,0 +1,28 @@
+name: Supabase Keepalive
+
+on:
+  schedule:
+    - cron: '0 12 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase keep_alive table
+        run: |
+          URL=$(echo -n "${{ secrets.SUPABASE_URL }}" | tr -d '[:space:]')
+          KEY=$(echo -n "${{ secrets.SUPABASE_ANON_KEY }}" | tr -d '[:space:]')
+          STATUS=$(curl -sS -o /tmp/response.txt -w "%{http_code}" \
+            -H "apikey: $KEY" \
+            "$URL/rest/v1/keep_alive?select=id&limit=1") || STATUS="000"
+          echo "HTTP status: $STATUS"
+          if [ "$STATUS" != "200" ]; then
+            if [ -f /tmp/response.txt ]; then
+              cat /tmp/response.txt
+            fi
+            exit 1
+          fi
